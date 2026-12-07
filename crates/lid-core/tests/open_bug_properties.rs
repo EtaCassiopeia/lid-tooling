@@ -241,7 +241,6 @@ proptest! {
     /// An example spec line inside a fenced code block is documentation,
     /// not a spec.
     #[test]
-    #[ignore = "#73: spec lines inside fenced code blocks are loaded as specs"]
     fn fenced_examples_are_not_specs(
         model in arb_repo(),
         number in 1u16..8,
@@ -257,7 +256,6 @@ proptest! {
 
     /// A spec line inside an HTML comment is commented out, not a spec.
     #[test]
-    #[ignore = "#73: spec lines inside HTML comments are loaded as specs"]
     fn commented_out_spec_lines_are_not_specs(model in arb_repo(), number in 1u16..8) {
         let (baseline, variant) = twin_repos(&model);
         append_to_specs(

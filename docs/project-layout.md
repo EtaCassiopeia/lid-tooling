@@ -96,6 +96,8 @@ The `prefix:` field is optional. When present, `lidc check` (`spec-id-format` ch
 | `[x]` | Implemented — must have at least one `@spec` citation |
 | `[D]` | Deferred — must not have `@spec` citations |
 
+Spec-shaped lines inside fenced code blocks (```` ``` ```` or `~~~`) or HTML comments (`<!-- … -->`) are examples or commented-out text, not specs: they are not loaded, checked or rewritten. A fence or comment that is never closed hides nothing.
+
 ### Spec ID format
 
 `<PREFIX>-<NNN>` where `<PREFIX>` is typically the uppercase segment name (or a project-wide namespace prefix like `USH-AUTH`) and `<NNN>` is a zero-padded number. Examples: `AUTH-001`, `PAY-042`, `USH-AUTH-015`.

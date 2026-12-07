@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
-use lid_core::parse::markdown::find_spec_line_match;
+use lid_core::parse::markdown::{find_spec_line_match, spec_line_matches};
 use lid_core::parse::source::find_citations_in_line;
 use lid_core::{DocStore, LidRepo, SpecId, model::SpecCitation};
 use thiserror::Error;
@@ -121,10 +121,7 @@ pub fn rename_at_position(
         let Some((uri, content)) = read_path(store, &spec_file.path) else {
             continue;
         };
-        for (line_idx, line) in content.lines().enumerate() {
-            let Some(m) = find_spec_line_match(line) else {
-                continue;
-            };
+        for (line_idx, m) in spec_line_matches(&content) {
             if m.id != old_id {
                 continue;
             }
@@ -332,6 +329,29 @@ mod tests {
                 assert_eq!(e.new_text, "AUTH-LOGIN-001");
             }
         }
+    }
+
+    #[test]
+    fn rename_leaves_fenced_example_in_spec_file_alone() {
+        let spec = "```\n- [x] **AUTH-001**: example\n```\n<!--\n- [x] **AUTH-001**: old\n-->\n- [x] **AUTH-001**: text\n";
+        let source = "// @spec AUTH-001\n";
+        let (_dir, repo) = make_repo_on_disk(spec, 7, source, 1);
+
+        let edit = rename_at_position(
+            &repo,
+            &DocStore::new(),
+            "// @spec AUTH-001\n",
+            position(0, 12),
+            "AUTH-LOGIN-001",
+        )
+        .unwrap();
+        let changes = edit.changes.unwrap();
+        let spec_uri = Url::from_file_path(&repo.specs[0].path).unwrap();
+        let spec_lines: Vec<u32> = changes[&spec_uri]
+            .iter()
+            .map(|e| e.range.start.line)
+            .collect();
+        assert_eq!(spec_lines, vec![6]);
     }
 
     #[test]
