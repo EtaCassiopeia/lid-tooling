@@ -158,7 +158,7 @@ mod tests {
         );
 
         let findings = ImplementingArtifactsCheck.run(&repo);
-        assert!(findings.is_empty());
+        assert!(findings.is_empty(), "{findings:?}");
     }
 
     #[test]

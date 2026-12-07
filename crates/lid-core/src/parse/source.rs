@@ -221,21 +221,21 @@ fn three() {}
     fn ignores_lines_without_at_spec_keyword() {
         // AUTH-001 appears but no `@spec` marker — should not be captured.
         let out = scan("const SPEC_NAMES = ['AUTH-001'];\n", "src/x.ts");
-        assert!(out.is_empty());
+        assert!(out.is_empty(), "{out:?}");
     }
 
     #[test]
     fn ignores_at_specification_pseudo_keyword() {
         // `@specification` should not trigger because of the `\b` after `@spec`.
         let out = scan("// @specification of AUTH-001 follows\n", "src/x.ts");
-        assert!(out.is_empty());
+        assert!(out.is_empty(), "{out:?}");
     }
 
     #[test]
     fn ignores_no_digit_pseudo_id() {
         // `A-Z` matches the shape regex but has no digit — must be skipped.
         let out = scan("// @spec A-Z\nfn x() {}\n", "src/x.rs");
-        assert!(out.is_empty());
+        assert!(out.is_empty(), "{out:?}");
     }
 
     #[test]
@@ -347,7 +347,8 @@ fn three() {}
 
     #[test]
     fn find_citations_in_line_ignores_lines_without_at_spec() {
-        assert!(find_citations_in_line("const NAMES = ['AUTH-001'];").is_empty());
+        let found = find_citations_in_line("const NAMES = ['AUTH-001'];");
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

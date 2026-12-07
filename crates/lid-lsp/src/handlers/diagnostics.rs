@@ -218,7 +218,7 @@ mod tests {
     fn buffer_without_at_spec_yields_no_diagnostics() {
         let repo = repo_with_spec("AUTH-001");
         let diags = diagnostics_for_buffer(&repo, "const SPECS = ['AUTH-001'];\n");
-        assert!(diags.is_empty());
+        assert!(diags.is_empty(), "{diags:?}");
     }
 
     #[test]
@@ -293,7 +293,8 @@ mod tests {
             &["tests/auth_test.rs"],
         );
         let text = "- [x] **AUTH-001**: When the user logs in\n";
-        assert!(diagnostics_for_spec_buffer(&repo, text).is_empty());
+        let found = diagnostics_for_spec_buffer(&repo, text);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -350,14 +351,16 @@ mod tests {
     fn open_spec_without_citation_yields_no_diagnostic() {
         let repo = repo_with_spec_and_citations("AUTH-001", SpecStatus::Open, &[]);
         let text = "- [ ] **AUTH-001**: When the user logs in\n";
-        assert!(diagnostics_for_spec_buffer(&repo, text).is_empty());
+        let found = diagnostics_for_spec_buffer(&repo, text);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
     fn non_spec_lines_are_ignored() {
         let repo = repo_with_spec_and_citations("AUTH-001", SpecStatus::Implemented, &[]);
         let text = "# EARS Specs: auth\n\n## Section\n\nsome prose\n";
-        assert!(diagnostics_for_spec_buffer(&repo, text).is_empty());
+        let found = diagnostics_for_spec_buffer(&repo, text);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

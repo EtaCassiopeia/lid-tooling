@@ -470,9 +470,9 @@ arrows:
         let no_title = repo
             .decision_docs
             .iter()
-            .find(|d| d.path.ends_with("no-title.md"));
-        assert!(no_title.is_some());
-        assert!(no_title.unwrap().title.is_empty());
+            .find(|d| d.path.ends_with("no-title.md"))
+            .unwrap();
+        assert!(no_title.title.is_empty(), "{:?}", no_title.title);
     }
 
     #[test]

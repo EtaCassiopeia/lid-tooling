@@ -165,6 +165,7 @@ mod tests {
     #[test]
     fn empty_repo_returns_empty_list() {
         let repo = make_repo(&[]);
-        assert!(list_symbols(&repo, "").is_empty());
+        let found = list_symbols(&repo, "");
+        assert!(found.is_empty(), "{found:?}");
     }
 }

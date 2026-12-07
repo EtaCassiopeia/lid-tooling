@@ -587,8 +587,12 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
     #[test]
     fn empty_file_returns_empty_spec_file() {
         let f = parse("").unwrap();
-        assert!(f.specs.is_empty());
-        assert!(f.implementing_artifacts.is_empty());
+        assert!(f.specs.is_empty(), "{:?}", f.specs);
+        assert!(
+            f.implementing_artifacts.is_empty(),
+            "{:?}",
+            f.implementing_artifacts
+        );
         assert!(f.lld.is_none());
     }
 
@@ -603,7 +607,11 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
         let f = parse(content).unwrap();
         assert_eq!(f.specs.len(), 2);
         assert!(f.lld.is_none());
-        assert!(f.implementing_artifacts.is_empty());
+        assert!(
+            f.implementing_artifacts.is_empty(),
+            "{:?}",
+            f.implementing_artifacts
+        );
     }
 
     #[test]
@@ -660,7 +668,7 @@ some prose
 - [x] **DONE**: still not a spec (id lacks a hyphen).
 ";
         let f = parse(content).unwrap();
-        assert!(f.specs.is_empty());
+        assert!(f.specs.is_empty(), "{:?}", f.specs);
     }
 
     #[test]
@@ -781,8 +789,8 @@ some prose
     #[test]
     fn arrow_doc_with_empty_content_yields_empty_references() {
         let d = arrow("");
-        assert!(d.references.hld.is_empty());
-        assert!(d.references.lld.is_empty());
+        assert!(d.references.hld.is_empty(), "{:?}", d.references.hld);
+        assert!(d.references.lld.is_empty(), "{:?}", d.references.lld);
     }
 
     #[test]
@@ -801,8 +809,8 @@ some prose
 ";
         let d = arrow(content);
         assert_eq!(d.references.lld, vec!["docs/llds/auth.md".to_owned()]);
-        assert!(d.references.hld.is_empty());
-        assert!(d.references.tests.is_empty());
+        assert!(d.references.hld.is_empty(), "{:?}", d.references.hld);
+        assert!(d.references.tests.is_empty(), "{:?}", d.references.tests);
     }
 
     #[test]
@@ -821,7 +829,7 @@ some prose
         let d = arrow(content);
         assert_eq!(d.references.lld.len(), 1);
         // Unknown subsection's bullets are silently dropped.
-        assert!(d.references.hld.is_empty());
+        assert!(d.references.hld.is_empty(), "{:?}", d.references.hld);
     }
 
     // ── LLD parser ─────────────────────────────────────────────────────
@@ -844,7 +852,7 @@ Some prose.
 Some prose.
 ";
         let d = lld(content);
-        assert!(d.decisions.is_empty());
+        assert!(d.decisions.is_empty(), "{:?}", d.decisions);
     }
 
     #[test]
@@ -931,7 +939,11 @@ Some prose.
         let d = lld(content);
         assert_eq!(d.decisions.len(), 2);
         assert_eq!(d.decisions[0].decision, "short");
-        assert!(d.decisions[0].alternatives.is_empty());
+        assert!(
+            d.decisions[0].alternatives.is_empty(),
+            "{:?}",
+            d.decisions[0].alternatives
+        );
         assert_eq!(d.decisions[1].decision, "Valid");
     }
 

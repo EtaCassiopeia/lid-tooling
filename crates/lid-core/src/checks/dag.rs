@@ -163,7 +163,7 @@ mod tests {
     fn empty_index_yields_no_findings() {
         let repo = repo_with(&[]);
         let f = DagCheck.run(&repo);
-        assert!(f.is_empty());
+        assert!(f.is_empty(), "{f:?}");
     }
 
     #[test]

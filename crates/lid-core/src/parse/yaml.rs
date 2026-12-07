@@ -111,7 +111,7 @@ unmapped:
         let lid_dev = idx.arrows.get(&seg("linked-intent-dev")).unwrap();
         assert_eq!(lid_dev.status, Status::Mapped);
         assert_eq!(lid_dev.blocks, vec![seg("arrow-maintenance")]);
-        assert!(lid_dev.blocked_by.is_empty());
+        assert!(lid_dev.blocked_by.is_empty(), "{:?}", lid_dev.blocked_by);
         assert_eq!(lid_dev.detail.to_string_lossy(), "linked-intent-dev.md");
         assert!(lid_dev.audited.is_none());
         assert!(lid_dev.audited_sha.is_none());
