@@ -73,6 +73,10 @@
   .badge-MAPPED   { background:#6366f1; color:#fff; }
   .badge-AUDITED  { background:#f59e0b; color:#000; }
   .badge-OK       { background:#81b29a; color:#000; }
+  .badge-PARTIAL  { background:#8b5cf6; color:#fff; }
+  .badge-BROKEN   { background:#ef4444; color:#fff; }
+  .badge-STALE    { background:#a16207; color:#fff; }
+  .badge-OBSOLETE { background:#4b5563; color:#fff; }
   .badge-MERGED   { background:#14b8a6; color:#000; }
 
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -181,6 +185,10 @@
     <option value="MAPPED">MAPPED</option>
     <option value="AUDITED">AUDITED</option>
     <option value="OK">OK</option>
+    <option value="PARTIAL">PARTIAL</option>
+    <option value="BROKEN">BROKEN</option>
+    <option value="STALE">STALE</option>
+    <option value="OBSOLETE">OBSOLETE</option>
     <option value="MERGED">MERGED</option>
   </select>
   <select id="filter-cluster" title="Filter by cluster">
@@ -231,6 +239,10 @@
         <option value="MAPPED">MAPPED</option>
         <option value="AUDITED">AUDITED</option>
         <option value="OK">OK</option>
+        <option value="PARTIAL">PARTIAL</option>
+        <option value="BROKEN">BROKEN</option>
+        <option value="STALE">STALE</option>
+        <option value="OBSOLETE">OBSOLETE</option>
         <option value="MERGED">MERGED</option>
       </select>
     </div>
@@ -276,7 +288,7 @@ window.__lidPostMessage = function(msg) {
 
 // ── Status colours ──────────────────────────────────────────────────────────
 var STATUS_COLOR = {
-  UNMAPPED: '#6B7280', MAPPED: '#6366F1', AUDITED: '#F59E0B', OK: '#81B29A', MERGED: '#14B8A6'
+  UNMAPPED: '#6B7280', MAPPED: '#6366F1', AUDITED: '#F59E0B', OK: '#81B29A', PARTIAL: '#8B5CF6', BROKEN: '#EF4444', STALE: '#A16207', OBSOLETE: '#4B5563', MERGED: '#14B8A6'
 };
 function colorForStatus(s) { return STATUS_COLOR[s] || STATUS_COLOR.UNMAPPED; }
 
@@ -454,7 +466,7 @@ function openPanel(node, edit) {
   var id = node.id, status = node.status;
   var html = editMode
     ? '<select class="edit-select" id="edit-status">' +
-        ['UNMAPPED','MAPPED','AUDITED','OK','MERGED'].map(function(s) {
+        ['UNMAPPED','MAPPED','AUDITED','OK','PARTIAL','BROKEN','STALE','OBSOLETE','MERGED'].map(function(s) {
           return '<option value="' + s + '"' + (s === status ? ' selected' : '') + '>' + s + '</option>';
         }).join('') + '</select>'
     : '<span class="badge badge-' + esc(status) + '">' + esc(status) + '</span>';

@@ -63,6 +63,10 @@ const STATUS_COLOR: Record<string, string> = {
     MAPPED:   '#6366F1',
     AUDITED:  '#F59E0B',
     OK:       '#81B29A',
+    PARTIAL:  '#8B5CF6',
+    BROKEN:   '#EF4444',
+    STALE:    '#A16207',
+    OBSOLETE: '#4B5563',
     MERGED:   '#14B8A6',
 };
 
@@ -392,7 +396,7 @@ function openPanel(node: GraphNode, edit = false): void {
 
     let html = editMode
         ? `<select class="edit-select" id="edit-status" data-seg-id="${esc(id)}">
-            ${['UNMAPPED','MAPPED','AUDITED','OK','MERGED'].map(s =>
+            ${['UNMAPPED','MAPPED','AUDITED','OK','PARTIAL','BROKEN','STALE','OBSOLETE','MERGED'].map(s =>
               `<option value="${s}"${s === status ? ' selected' : ''}>${s}</option>`
             ).join('')}
            </select>`

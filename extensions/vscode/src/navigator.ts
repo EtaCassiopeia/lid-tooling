@@ -647,6 +647,10 @@ function buildHtml(extensionUri: vscode.Uri, webview: vscode.Webview): string {
     .badge-MAPPED   { background: rgba(99,102,241,.15);  border: 1px solid rgba(99,102,241,.3);  color: #6366F1; }
     .badge-AUDITED  { background: rgba(245,158,11,.15);  border: 1px solid rgba(245,158,11,.3);  color: #F59E0B; }
     .badge-OK       { background: rgba(129,178,154,.15); border: 1px solid rgba(129,178,154,.3); color: #81B29A; }
+    .badge-PARTIAL  { background: rgba(139,92,246,.15); border: 1px solid rgba(139,92,246,.3); color: #8B5CF6; }
+    .badge-BROKEN   { background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.3); color: #EF4444; }
+    .badge-STALE    { background: rgba(161,98,7,.15); border: 1px solid rgba(161,98,7,.3); color: #A16207; }
+    .badge-OBSOLETE { background: rgba(75,85,99,.15); border: 1px solid rgba(75,85,99,.3); color: #4B5563; }
     .badge-MERGED   { background: rgba(20,184,166,.15);  border: 1px solid rgba(20,184,166,.3);  color: #14B8A6; }
     /* ── Panel sections (card-style) ── */
     .sec {
@@ -849,6 +853,10 @@ function buildHtml(extensionUri: vscode.Uri, webview: vscode.Webview): string {
         <option value="MAPPED">MAPPED</option>
         <option value="AUDITED">AUDITED</option>
         <option value="OK">OK</option>
+        <option value="PARTIAL">PARTIAL</option>
+        <option value="BROKEN">BROKEN</option>
+        <option value="STALE">STALE</option>
+        <option value="OBSOLETE">OBSOLETE</option>
         <option value="MERGED">MERGED</option>
       </select>
     </label>
@@ -894,6 +902,10 @@ function buildHtml(extensionUri: vscode.Uri, webview: vscode.Webview): string {
       <span class="sw" style="background:#6366F1"></span>MAPPED&nbsp;
       <span class="sw" style="background:#F59E0B"></span>AUDITED&nbsp;
       <span class="sw" style="background:#81B29A"></span>OK&nbsp;
+      <span class="sw" style="background:#8B5CF6"></span>PARTIAL&nbsp;
+      <span class="sw" style="background:#EF4444"></span>BROKEN&nbsp;
+      <span class="sw" style="background:#A16207"></span>STALE&nbsp;
+      <span class="sw" style="background:#4B5563"></span>OBSOLETE&nbsp;
       <span class="sw" style="background:#14B8A6"></span>MERGED
     </div>
     <div class="leg-row" style="margin-top:3px">
@@ -918,6 +930,10 @@ function buildHtml(extensionUri: vscode.Uri, webview: vscode.Webview): string {
           <option value="MAPPED">MAPPED</option>
           <option value="AUDITED">AUDITED</option>
           <option value="OK">OK</option>
+          <option value="PARTIAL">PARTIAL</option>
+          <option value="BROKEN">BROKEN</option>
+          <option value="STALE">STALE</option>
+          <option value="OBSOLETE">OBSOLETE</option>
           <option value="MERGED">MERGED</option>
         </select>
       </div>
