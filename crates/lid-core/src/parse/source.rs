@@ -1,14 +1,17 @@
 //! Scan source files for `@spec` citations.
 //!
 //! Walks a directory tree honouring `.gitignore` (via the `ignore` crate)
-//! and extracts every `@spec SPEC-ID, SPEC-ID, …` reference. Matches the
-//! regex strategy of the upstream Node reference implementation
-//! (`coherence-check.mjs`) so behaviour is consistent across tools:
-//! a two-stage filter — line must contain the `@spec` keyword, then any
-//! spec-shaped uppercase identifier on that line counts.
+//! and extracts every `@spec SPEC-ID, SPEC-ID, …` reference. Only the
+//! citation list directly after each `@spec` keyword counts: a run of
+//! spec-shaped IDs separated by commas and/or whitespace, ending at the
+//! first token that is not an ID. ID-shaped prose before the keyword or
+//! after the list (`SHA-256`, `UTF-8`, `RFC-7231`) is not a citation. This
+//! is deliberately narrower than the upstream Node reference
+//! implementation (`coherence-check.mjs`), which takes every spec-shaped
+//! identifier on an `@spec` line.
 //!
 //! Because the regex engine in `regex` has no negative lookahead, we
-//! anchor the candidate match with `\b…\b` word boundaries and post-
+//! anchor each candidate ID with `\b…\b` word boundaries and post-
 //! filter by requiring at least one digit. That excludes both `A-Z`
 //! pseudo-matches and accidental CamelCase hits such as `GSI-ByX`.
 
@@ -20,11 +23,19 @@ use regex::Regex;
 
 use crate::model::{CitationKind, SpecCitation, SpecId};
 
-/// Word-boundary marker for the `@spec` keyword. The trailing `\b` keeps
-/// us from matching `@specification` or `@speculative`.
+/// An `@spec` keyword and the citation list that directly follows it.
+///
+/// The `\b` after `@spec` rejects `@specification`; the keyword must be
+/// followed by whitespace. The `list` group is a run of ID-shaped tokens
+/// separated by commas and/or whitespace, so it stops at the first token
+/// that is not an ID (`—`, `:`, `*/`, a lowercase word, …).
 #[allow(clippy::expect_used)] // constant pattern; compilation is infallible
-static AT_SPEC_KEYWORD_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"@spec\b").expect("AT_SPEC_KEYWORD_RE compiles"));
+static CITATION_LIST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"@spec\b\s+(?P<list>[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b(?:(?:\s*,\s*|\s+)[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b)*)",
+    )
+    .expect("CITATION_LIST_RE compiles")
+});
 
 /// Unanchored counterpart to the spec-ID pattern in `SpecId::parse`.
 ///
@@ -84,28 +95,34 @@ pub struct LineCitation {
 }
 
 /// Extract every valid `@spec` reference on `line`, with the byte range
-/// of each spec ID. The line must contain the `@spec` keyword for any
-/// match to count — bare spec-ID-shaped tokens elsewhere on the line
-/// are ignored. Empty result for lines without `@spec`.
+/// of each spec ID within `line`.
+///
+/// Only IDs in the citation list directly after an `@spec` keyword count:
+/// IDs separated by commas and/or whitespace, ending at the first token
+/// that is not an ID. Each `@spec` on the line starts its own list.
+/// ID-shaped tokens before the keyword or after the list are ignored.
+/// Empty result for lines without `@spec`.
 ///
 /// This is the line-level building block shared by the source scanner
 /// and the LSP server's hover / definition handlers.
 #[must_use]
 pub fn find_citations_in_line(line: &str) -> Vec<LineCitation> {
-    if !AT_SPEC_KEYWORD_RE.is_match(line) {
-        return Vec::new();
-    }
     let mut out = Vec::new();
-    for m in SPEC_ID_IN_TEXT_RE.find_iter(line) {
-        let candidate = m.as_str();
-        if !candidate.bytes().any(|b| b.is_ascii_digit()) {
+    for caps in CITATION_LIST_RE.captures_iter(line) {
+        let Some(list) = caps.name("list") else {
             continue;
-        }
-        if let Ok(id) = SpecId::parse(candidate) {
-            out.push(LineCitation {
-                id,
-                byte_range: m.start()..m.end(),
-            });
+        };
+        for m in SPEC_ID_IN_TEXT_RE.find_iter(list.as_str()) {
+            let candidate = m.as_str();
+            if !candidate.bytes().any(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(id) = SpecId::parse(candidate) {
+                out.push(LineCitation {
+                    id,
+                    byte_range: list.start() + m.start()..list.start() + m.end(),
+                });
+            }
         }
     }
     out
@@ -343,6 +360,87 @@ fn three() {}
         assert_eq!(&line[cits[0].byte_range.clone()], "AUTH-001");
         assert_eq!(cits[1].id.as_str(), "AUTH-002");
         assert_eq!(&line[cits[1].byte_range.clone()], "AUTH-002");
+    }
+
+    fn ids(line: &str) -> Vec<String> {
+        find_citations_in_line(line)
+            .into_iter()
+            .map(|c| c.id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn prose_after_citation_is_not_cited() {
+        let found: Vec<_> = scan("// @spec AUTH-001 — hashes with SHA-256\n", "src/a.rs")
+            .into_iter()
+            .map(|c| c.id.as_str().to_owned())
+            .collect();
+        assert_eq!(found, vec!["AUTH-001"]);
+    }
+
+    #[test]
+    fn citation_list_ends_at_first_non_id_token() {
+        let cases: [(&str, &[&str]); 7] = [
+            ("// @spec A-1, A-2 — per RFC-7231", &["A-1", "A-2"]),
+            ("// @spec A-1: UTF-8 only", &["A-1"]),
+            ("// @spec A-1. ISO-8601 dates", &["A-1"]),
+            ("/* @spec A-1 */ uses AES-128", &["A-1"]),
+            ("<!-- @spec A-1 --> HTTP-2", &["A-1"]),
+            ("// @spec A-1 per the spec, B-2", &["A-1"]),
+            ("// @spec A-1,, B-2", &["A-1"]),
+        ];
+        for (line, want) in cases {
+            assert_eq!(ids(line), want, "line: {line}");
+        }
+    }
+
+    #[test]
+    fn id_before_the_keyword_is_not_cited() {
+        assert_eq!(ids("let h = SHA-256; // @spec A-1"), ["A-1"]);
+    }
+
+    #[test]
+    fn each_keyword_starts_its_own_list() {
+        assert_eq!(ids("// @spec A-1 @spec B-2, B-3"), ["A-1", "B-2", "B-3"]);
+        assert_eq!(ids("// @spec A-1 and @spec B-2"), ["A-1", "B-2"]);
+    }
+
+    #[test]
+    fn whitespace_and_comma_lists_are_cited() {
+        assert_eq!(ids("// @spec A-1 A-2"), ["A-1", "A-2"]);
+        assert_eq!(ids("// @spec A-1,A-2 ,  A-3"), ["A-1", "A-2", "A-3"]);
+    }
+
+    #[test]
+    fn keyword_must_be_followed_by_whitespace() {
+        assert_eq!(ids("// @spec:A-1"), Vec::<String>::new());
+        assert_eq!(ids("// @spec"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn no_digit_token_inside_a_list_does_not_end_it() {
+        assert_eq!(ids("// @spec A-B, A-1"), ["A-1"]);
+        assert_eq!(ids("// @spec A-1, A-B, A-2"), ["A-1", "A-2"]);
+    }
+
+    #[test]
+    fn list_byte_ranges_are_bytes_after_a_multibyte_prefix() {
+        let line = "é // @spec A-1";
+        let cits = find_citations_in_line(line);
+        assert_eq!(cits.len(), 1);
+        assert_eq!(cits[0].byte_range, 12..15);
+        assert_eq!(&line[cits[0].byte_range.clone()], "A-1");
+    }
+
+    #[test]
+    fn list_byte_ranges_slice_back_to_their_ids() {
+        let line = "x // @spec A-1, B-2 — SHA-256";
+        let cits = find_citations_in_line(line);
+        assert_eq!(cits.len(), 2);
+        assert_eq!(cits[0].byte_range, 11..14);
+        assert_eq!(&line[cits[0].byte_range.clone()], "A-1");
+        assert_eq!(cits[1].byte_range, 16..19);
+        assert_eq!(&line[cits[1].byte_range.clone()], "B-2");
     }
 
     #[test]

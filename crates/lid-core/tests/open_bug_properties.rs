@@ -202,7 +202,6 @@ proptest! {
     /// Prose after the cited IDs on an `@spec` line adds no citations,
     /// even when it contains ID-shaped terms such as `SHA-256`.
     #[test]
-    #[ignore = "#72: every ID-shaped token on an `@spec` line is taken as a citation"]
     fn prose_after_citation_list_is_not_cited(
         model in arb_repo(),
         prose in prop_oneof![

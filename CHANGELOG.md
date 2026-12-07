@@ -4,6 +4,20 @@ All notable changes to lid-tooling are documented here.
 lid-tooling follows its own [semantic versioning](https://semver.org/) independent
 of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
+## [Unreleased]
+
+### Fixed
+
+- `@spec` citations: only the ID list directly after the keyword counts.
+  ID-shaped prose before the keyword or after the list (`SHA-256`, `UTF-8`,
+  `RFC-7231`) is no longer read as a citation, so it no longer raises false
+  `reverse-orphan` errors or gives false coverage credit. A line such as
+  `// @spec A-001 — see also A-002` now cites only `A-001`; write
+  `// @spec A-001, A-002` to cite both. `@spec:A-001` (no whitespace after the
+  keyword) is no longer a citation. An ID-shaped word separated from the list
+  by whitespace alone (`// @spec A-001 SHA-256`) is still read as part of the
+  list.
+
 ## [0.3.0]
 
 ### Added
