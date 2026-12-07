@@ -128,7 +128,7 @@ def authenticate(credentials: dict) -> User:
 func validateSessionExpiry(session *Session) bool {
 ```
 
-The `@spec` keyword is case-sensitive and must be followed by the spec ID. Multiple citations on adjacent lines are allowed.
+The `@spec` keyword is case-sensitive and must be followed by whitespace and the spec ID. One `@spec` can cite several IDs, separated by commas and/or whitespace (`// @spec AUTH-001, AUTH-002`). The list ends at the first token that is not a spec ID, so prose after it is not cited: in `// @spec AUTH-001 — hashes with SHA-256`, only `AUTH-001` is a citation. Multiple citations on adjacent lines are allowed.
 
 ---
 

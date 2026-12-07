@@ -215,6 +215,13 @@ mod tests {
     }
 
     #[test]
+    fn prose_after_citation_yields_no_diagnostic() {
+        let repo = repo_with_spec("AUTH-001");
+        let diags = diagnostics_for_buffer(&repo, "// @spec AUTH-001 — hashes with SHA-256\n");
+        assert!(diags.is_empty(), "got {diags:?}");
+    }
+
+    #[test]
     fn buffer_without_at_spec_yields_no_diagnostics() {
         let repo = repo_with_spec("AUTH-001");
         let diags = diagnostics_for_buffer(&repo, "const SPECS = ['AUTH-001'];\n");
