@@ -225,3 +225,46 @@ proptest! {
         assert_same_findings(baseline.path(), variant.path())?;
     }
 }
+
+// ── #73: spec lines in code fences and HTML comments are loaded ───────
+
+/// Append `block` to the first segment's specs file in `root`.
+fn append_to_specs(root: &std::path::Path, block: &str) {
+    let path = root.join(specs_rel(0));
+    let mut content = fs::read_to_string(&path).unwrap();
+    content.push_str(block);
+    fs::write(path, content).unwrap();
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// An example spec line inside a fenced code block is documentation,
+    /// not a spec.
+    #[test]
+    #[ignore = "#73: spec lines inside fenced code blocks are loaded as specs"]
+    fn fenced_examples_are_not_specs(
+        model in arb_repo(),
+        number in 1u16..8,
+        fence in prop_oneof![Just("```"), Just("~~~")],
+    ) {
+        let (baseline, variant) = twin_repos(&model);
+        append_to_specs(
+            variant.path(),
+            &format!("\nExample:\n\n{fence}markdown\n- [x] **CORE-{number:03}**: The system shall do X.\n{fence}\n"),
+        );
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+
+    /// A spec line inside an HTML comment is commented out, not a spec.
+    #[test]
+    #[ignore = "#73: spec lines inside HTML comments are loaded as specs"]
+    fn commented_out_spec_lines_are_not_specs(model in arb_repo(), number in 1u16..8) {
+        let (baseline, variant) = twin_repos(&model);
+        append_to_specs(
+            variant.path(),
+            &format!("\n<!--\n- [x] **CORE-{number:03}**: The system shall do X.\n-->\n"),
+        );
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+}
