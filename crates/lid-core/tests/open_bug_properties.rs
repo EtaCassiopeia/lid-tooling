@@ -166,3 +166,30 @@ proptest! {
         prop_assert!(loaded || reported, "{kind:?}: line {line_no} was silently ignored");
     }
 }
+
+// ── #71: `@spec` inside a string literal counts as a citation ─────────
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// A string literal that mentions `@spec <ID>` is not a citation:
+    /// adding one to a test file changes no finding.
+    #[test]
+    #[ignore = "#71: any line containing `@spec` is a citation, including string literals"]
+    fn string_literal_mentions_are_not_citations(
+        model in arb_repo(),
+        segment in 0..SEGMENTS.len(),
+        number in 1u16..10,
+        lang in prop_oneof![Just("py"), Just("rs"), Just("ts")],
+    ) {
+        let (baseline, variant) = twin_repos(&model);
+        let id = spec_id(segment, number);
+        let (rel, body) = match lang {
+            "py" => ("tests/test_fixture.py", format!("def test_f():\n    s = \"# @spec {id}\\n\"\n")),
+            "rs" => ("tests/fixture.rs", format!("#[test]\nfn f() {{ let s = \"// @spec {id}\"; }}\n")),
+            _ => ("tests/fixture.test.ts", format!("const s = '// @spec {id}';\n")),
+        };
+        write(variant.path(), rel, &body);
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+}
