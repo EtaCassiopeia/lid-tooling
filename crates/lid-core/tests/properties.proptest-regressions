@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5e8cb13fd05ba45123c7749856acd84ca10932960f0a1bacb2c0047589916dde # shrinks to model = GenRepo { specs: [GenSpec { segment: 2, number: 6, status: Open }], citations: [] }, segment = 2, number = 6, dir = "docs/guides"
