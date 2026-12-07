@@ -190,6 +190,7 @@ mod tests {
                     rationale: "ok".into(),
                     inferred: false,
                 }],
+                spec_lines: vec![],
             })
             .collect();
         let specs = spec_files
@@ -212,6 +213,7 @@ mod tests {
         arrows.insert(seg_id("auth"), minimal_segment("auth.md"));
 
         LidRepo {
+            root_hld: None,
             root,
             index: ArrowIndex {
                 schema_version: 2,
@@ -330,9 +332,11 @@ mod tests {
         let llds = vec![LldDoc {
             path: design_doc_path,
             decisions: vec![],
+            spec_lines: vec![],
         }];
 
         let repo = LidRepo {
+            root_hld: None,
             root,
             index: ArrowIndex {
                 schema_version: 2,

@@ -135,6 +135,7 @@ mod tests {
             })
             .collect();
         LidRepo {
+            root_hld: None,
             root,
             index: ArrowIndex {
                 schema_version: 1,
@@ -239,6 +240,7 @@ mod tests {
             prefix: Some("AUTH".to_owned()),
         }];
         let repo = LidRepo {
+            root_hld: None,
             root,
             index: ArrowIndex {
                 schema_version: 1,
@@ -268,6 +270,7 @@ mod tests {
             prefix: Some("AUTH".to_owned()),
         }];
         let repo = LidRepo {
+            root_hld: None,
             root,
             index: ArrowIndex {
                 schema_version: 1,

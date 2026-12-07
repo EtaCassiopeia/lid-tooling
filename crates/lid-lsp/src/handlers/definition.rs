@@ -77,6 +77,7 @@ mod tests {
             PathBuf::from("/repo")
         };
         LidRepo {
+            root_hld: None,
             root: root.clone(),
             index: ArrowIndex {
                 schema_version: 1,

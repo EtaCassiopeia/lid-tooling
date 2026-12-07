@@ -4,8 +4,10 @@
 //! `docs/arrows/index.yaml`, then loads every artifact the coherence
 //! checks consult: the index, every spec file under `docs/intent/`
 //! (matched by `*-specs.md`), every design doc under `docs/intent/`
-//! (matched by `*-design.md`), every arrow detail doc under `docs/arrows/`,
-//! and every `@spec` citation in source files reachable from the root.
+//! (matched by `*-design.md`), the root high-level design
+//! (`docs/high-level-design.md`, when present), every arrow detail doc
+//! under `docs/arrows/`, and every `@spec` citation in source files
+//! reachable from the root.
 //!
 //! Requires `schema_version: 2` in `docs/arrows/index.yaml` — the layout
 //! introduced in LID v1.2.0. Projects on earlier schema versions must
@@ -46,6 +48,10 @@ pub struct LidRepo {
     /// Standalone decision documents: project-level (`docs/decisions/`) and
     /// per-node (`docs/intent/<node>/decisions/`), sorted by path.
     pub decision_docs: Vec<DecisionDoc>,
+    /// The root high-level design (`docs/high-level-design.md`), parsed like
+    /// a design doc. `None` when the file does not exist. Kept apart from
+    /// `llds` so the per-node design-doc checks do not apply to it.
+    pub root_hld: Option<LldDoc>,
 }
 
 impl LidRepo {
@@ -91,6 +97,12 @@ impl LidRepo {
 
         let citations = parse::source::scan_path(&root);
         let decision_docs = collect_decision_docs(&root)?;
+        let hld_path = root.join("docs").join("high-level-design.md");
+        let root_hld = if hld_path.is_file() {
+            Some(parse::markdown::load_lld(&hld_path)?)
+        } else {
+            None
+        };
 
         Ok(Self {
             root,
@@ -100,6 +112,7 @@ impl LidRepo {
             arrow_docs,
             citations,
             decision_docs,
+            root_hld,
         })
     }
 }
@@ -403,6 +416,25 @@ arrows:
         let repo = LidRepo::discover(&start).unwrap();
         let canonical_root = fs::canonicalize(repo_dir.path()).unwrap();
         assert_eq!(repo.root, canonical_root);
+    }
+
+    #[test]
+    fn discover_loads_root_hld_apart_from_design_docs() {
+        let repo_dir = build_repo();
+        let root = repo_dir.path();
+        assert!(LidRepo::discover(root).unwrap().root_hld.is_none());
+
+        fs::write(
+            root.join("docs/high-level-design.md"),
+            "# HLD\n\n- [x] **APP-001**: The system shall exist.\n",
+        )
+        .unwrap();
+        let repo = LidRepo::discover(root).unwrap();
+        let hld = repo.root_hld.as_ref().unwrap();
+        assert!(hld.path.ends_with("docs/high-level-design.md"));
+        assert_eq!(hld.spec_lines.len(), 1);
+        assert_eq!(hld.spec_lines[0].line, 3);
+        assert_eq!(repo.llds.len(), 1, "HLD must not join the design docs");
     }
 
     #[test]

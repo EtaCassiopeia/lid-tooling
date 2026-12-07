@@ -228,6 +228,7 @@ mod tests {
         fs::write(&source_path, source_contents).unwrap();
 
         let repo = LidRepo {
+            root_hld: None,
             root: root.clone(),
             index: ArrowIndex {
                 schema_version: 1,
@@ -395,6 +396,7 @@ mod tests {
         let spec_path = root.join("docs/specs/auth-specs.md");
         fs::write(&spec_path, spec).unwrap();
         let repo = LidRepo {
+            root_hld: None,
             root: root.clone(),
             index: ArrowIndex {
                 schema_version: 1,

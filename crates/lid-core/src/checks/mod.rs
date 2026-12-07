@@ -15,6 +15,7 @@ pub mod dag;
 pub mod decisions_structure;
 pub mod implementing_artifacts;
 pub mod lld_decisions;
+pub mod misplaced_ears;
 pub mod orphans;
 pub mod path_coherent_prefix;
 pub mod references;
@@ -29,6 +30,7 @@ pub use dag::DagCheck;
 pub use decisions_structure::DecisionsStructureCheck;
 pub use implementing_artifacts::ImplementingArtifactsCheck;
 pub use lld_decisions::LldDecisionsCheck;
+pub use misplaced_ears::MisplacedEarsCheck;
 pub use orphans::OrphanCheck;
 pub use path_coherent_prefix::PathCoherentPrefixCheck;
 pub use references::ReferenceCoherenceCheck;
@@ -58,6 +60,7 @@ pub fn default_checks() -> Vec<Box<dyn Check>> {
         Box::new(ImplementingArtifactsCheck),
         Box::new(DecisionsStructureCheck),
         Box::new(PathCoherentPrefixCheck),
+        Box::new(MisplacedEarsCheck),
     ]
 }
 
@@ -88,6 +91,7 @@ pub enum CheckId {
     ImplementingArtifacts,
     DecisionsStructure,
     PathCoherentPrefix,
+    MisplacedEars,
 }
 
 impl CheckId {
@@ -110,6 +114,7 @@ impl CheckId {
             Self::ImplementingArtifacts => "implementing-artifacts",
             Self::DecisionsStructure => "decisions-structure",
             Self::PathCoherentPrefix => "path-coherent-prefix",
+            Self::MisplacedEars => "misplaced-ears",
         }
     }
 }
@@ -137,6 +142,7 @@ impl std::str::FromStr for CheckId {
             Self::ImplementingArtifacts,
             Self::DecisionsStructure,
             Self::PathCoherentPrefix,
+            Self::MisplacedEars,
         ] {
             if id.as_str() == s {
                 return Ok(id);
@@ -440,6 +446,7 @@ mod tests {
             CheckId::ImplementingArtifacts,
             CheckId::DecisionsStructure,
             CheckId::PathCoherentPrefix,
+            CheckId::MisplacedEars,
         ] {
             let serde_form = serde_json::to_string(&id).unwrap();
             let serde_form = serde_form.trim_matches('"');
@@ -468,6 +475,7 @@ mod tests {
             CheckId::ImplementingArtifacts,
             CheckId::DecisionsStructure,
             CheckId::PathCoherentPrefix,
+            CheckId::MisplacedEars,
         ] {
             let back: CheckId = id.as_str().parse().unwrap();
             assert_eq!(back, id);

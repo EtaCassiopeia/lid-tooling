@@ -551,6 +551,11 @@ pub fn load_lld(path: &Path) -> Result<LldDoc> {
 /// contribute `DecisionRow` values. The methodology's canonical shape is
 /// four columns (Decision, Chosen, Alternatives, Rationale); any row with
 /// fewer typed cells is padded with empty strings by the parser.
+///
+/// Spec-shaped lines (`- [x] **ID**: …`) are collected into `spec_lines`
+/// so the misplaced-EARS check can flag them; lines inside fenced code
+/// blocks and HTML comments are skipped, as in specs files, and lines
+/// whose ID fails validation are ignored.
 #[must_use]
 pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
     let content = super::strip_bom(content);
@@ -614,9 +619,19 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
         }
     }
 
+    let spec_lines = spec_line_matches(content)
+        .map(|(idx, m)| SpecLine {
+            id: m.id,
+            status: m.status,
+            text: m.text,
+            line: idx + 1,
+        })
+        .collect();
+
     LldDoc {
         path: source_path.to_path_buf(),
         decisions,
+        spec_lines,
     }
 }
 
@@ -965,6 +980,60 @@ Some prose.
 ";
         let d = lld(content);
         assert!(d.decisions.is_empty(), "{:?}", d.decisions);
+    }
+
+    #[test]
+    fn lld_collects_spec_lines_with_status_and_line_numbers() {
+        let d = lld("\
+# Design: auth
+
+- [x] **AUTH-001**: done.
+- [ ] **AUTH-002**: open.
+- [D] **AUTH-003**: deferred.
+
+## Decisions & Alternatives
+
+| Decision | Chosen | Alternatives | Rationale |
+| --- | --- | --- | --- |
+| Storage | PostgreSQL | SQLite | Infra |
+");
+        let got: Vec<(&str, SpecStatus, usize)> = d
+            .spec_lines
+            .iter()
+            .map(|s| (s.id.as_str(), s.status, s.line))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("AUTH-001", SpecStatus::Implemented, 3),
+                ("AUTH-002", SpecStatus::Open, 4),
+                ("AUTH-003", SpecStatus::Deferred, 5),
+            ]
+        );
+        assert_eq!(d.spec_lines[0].text, "done.");
+        assert_eq!(d.decisions.len(), 1, "decisions table still parsed");
+    }
+
+    #[test]
+    fn lld_ignores_mentions_examples_and_invalid_ids() {
+        let d = lld("\
+See AUTH-001 for details, and **AUTH-002** too.
+
+```markdown
+- [x] **AUTH-003**: backtick-fenced example.
+```
+
+~~~
+- [x] **AUTH-004**: tilde-fenced example.
+~~~
+
+<!--
+- [x] **AUTH-005**: commented out.
+-->
+
+- [x] **CORE-ABC**: not a valid ID.
+");
+        assert!(d.spec_lines.is_empty(), "got {:?}", d.spec_lines);
     }
 
     #[test]
