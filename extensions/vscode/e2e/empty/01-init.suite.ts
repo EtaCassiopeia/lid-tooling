@@ -40,6 +40,9 @@ suite('initialize project', () => {
     });
 
     test('scaffolds index.yaml, the arrow doc and the first node\'s intent files', async () => {
+        // The command does not await its handler: wait for the last file.
+        const files = ['docs/arrows/index.yaml', 'docs/arrows/core/overview.md', 'docs/intent/core/core-specs.md', 'docs/intent/core/core-design.md'];
+        await waitFor('scaffold written', async () => (await Promise.all(files.map(exists))).every(Boolean)).catch(() => undefined);
         assert.ok(await exists('docs/arrows/index.yaml'), 'index.yaml not created');
         const index = Buffer.from(await vscode.workspace.fs.readFile(uri('docs/arrows/index.yaml'))).toString();
         assert.match(index, /schema_version: 2/);
