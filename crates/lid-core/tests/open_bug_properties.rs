@@ -349,3 +349,38 @@ proptest! {
         assert_same_findings(baseline.path(), variant.path())?;
     }
 }
+
+// ── #76: citations in common file types are invisible ─────────────────
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// A citation of an undefined ID is reported by `reverse-orphan`
+    /// whatever common language the citing file is written in.
+    #[test]
+    #[ignore = "#76: only a fixed list of extensions is scanned as code"]
+    fn citations_in_common_file_types_are_checked(
+        model in arb_repo(),
+        file in prop_oneof![
+            Just(("scripts/hook.sh", "#")),
+            Just(("scripts/hook.bash", "#")),
+            Just(("bin/check.mjs", "//")),
+            Just(("bin/check.cjs", "//")),
+            Just(("db/schema.sql", "--")),
+            Just(("infra/main.tf", "#")),
+            Just(("proto/api.proto", "//")),
+            Just(("lib/app.ex", "#")),
+            Just(("lib/app.php", "//")),
+        ],
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        write_repo(dir.path(), &model);
+        let (rel, comment) = file;
+        write(dir.path(), rel, &format!("{comment} @spec NOPE-999\n"));
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        let reported = findings_of(&run_all(&repo), CheckId::ReverseOrphan)
+            .into_iter()
+            .any(|f| f.location.as_ref().is_some_and(|l| l.path.ends_with(rel)));
+        prop_assert!(reported, "citation in {rel} was not checked");
+    }
+}
