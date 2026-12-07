@@ -7,7 +7,9 @@
 //! - **EARS spec files** (`parse_spec_file`): line-level regex scanner.
 //!   Spec lines require 1-based line numbers for LSP hover and the `[D]`
 //!   deferred marker isn't a `CommonMark` task-list item, so staying at the
-//!   line level is simpler and more precise.
+//!   line level is simpler and more precise. Lines inside fenced code
+//!   blocks and HTML comment blocks are skipped: they are examples or
+//!   commented-out text, not definitions.
 //! - **Arrow detail docs** (`parse_arrow_doc`): `pulldown-cmark` event
 //!   stream. Section trees (`## References` / `### LLD`) need structural
 //!   heading detection that is fragile with prefix matching.
@@ -95,84 +97,181 @@ pub fn find_spec_line_match(line: &str) -> Option<SpecLineMatch> {
     })
 }
 
+/// Every spec line in `content` that Markdown renders as content, with its
+/// 0-based line index.
+///
+/// Lines inside fenced code blocks and HTML comment blocks are skipped:
+/// they are examples or commented-out text, not definitions. Use this for
+/// whole-document scans; [`find_spec_line_match`] sees one line and cannot
+/// tell whether it sits inside a fence.
+pub fn spec_line_matches(content: &str) -> impl Iterator<Item = (usize, SpecLineMatch)> + '_ {
+    let hidden = hidden_lines(content);
+    content
+        .lines()
+        .enumerate()
+        .filter(move |(idx, _)| !hidden[*idx])
+        .filter_map(|(idx, line)| find_spec_line_match(line).map(|m| (idx, m)))
+}
+
+/// An open block that hides the lines it spans.
+enum OpenBlock {
+    Fence { ch: char, len: usize, start: usize },
+    Comment { start: usize },
+}
+
+/// Mark each line of `content` (indexed like `content.lines()`) that lies
+/// inside a fenced code block or an HTML comment block, delimiters
+/// included.
+///
+/// A block still open at end of file hides nothing: one stray fence must
+/// not silently drop every spec after it. A leading YAML frontmatter block
+/// is skipped, so a fence or `<!--` inside a YAML value cannot pair with
+/// one in the body.
+fn hidden_lines(content: &str) -> Vec<bool> {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut hidden = vec![false; lines.len()];
+    let mut open: Option<OpenBlock> = None;
+
+    for (idx, line) in lines.iter().enumerate().skip(frontmatter_len(&lines)) {
+        let trimmed = line.trim_start();
+        match open {
+            None => {
+                if let Some((ch, len)) = fence_opener(trimmed) {
+                    open = Some(OpenBlock::Fence {
+                        ch,
+                        len,
+                        start: idx,
+                    });
+                } else if let Some(rest) = trimmed.strip_prefix("<!--") {
+                    // `<!-->` and `<!--->` are complete, empty comments.
+                    if rest.contains("-->") || rest.starts_with('>') || rest.starts_with("->") {
+                        hidden[idx] = true;
+                    } else {
+                        open = Some(OpenBlock::Comment { start: idx });
+                    }
+                }
+            }
+            Some(OpenBlock::Fence { ch, len, start }) => {
+                if closes_fence(trimmed, ch, len) {
+                    hidden[start..=idx].fill(true);
+                    open = None;
+                }
+            }
+            Some(OpenBlock::Comment { start }) => {
+                if line.contains("-->") {
+                    hidden[start..=idx].fill(true);
+                    open = None;
+                }
+            }
+        }
+    }
+    hidden
+}
+
+/// Number of lines taken by a YAML frontmatter block at the start of the
+/// file, delimiters included, matching how `parse_spec_file` reads it: the
+/// first line trims to `---` and the block runs to the next such line (or
+/// to end of file when unclosed). Zero without frontmatter.
+fn frontmatter_len(lines: &[&str]) -> usize {
+    if lines.first().is_none_or(|l| l.trim() != "---") {
+        return 0;
+    }
+    lines[1..]
+        .iter()
+        .position(|l| l.trim() == "---")
+        .map_or(lines.len(), |close| close + 2)
+}
+
+/// The fence character and run length if `trimmed` opens a fenced code
+/// block: three or more backticks or tildes. A backtick fence's info
+/// string may not contain a backtick, so inline code such as
+/// ```` ```x``` ```` does not open a fence.
+fn fence_opener(trimmed: &str) -> Option<(char, usize)> {
+    let ch = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let len = trimmed.chars().take_while(|c| *c == ch).count();
+    if len < 3 {
+        return None;
+    }
+    if ch == '`' && trimmed[len..].contains('`') {
+        return None;
+    }
+    Some((ch, len))
+}
+
+/// Whether `trimmed` closes a fence opened with `len` × `ch`: at least as
+/// many of the same character, followed only by whitespace.
+fn closes_fence(trimmed: &str, ch: char, len: usize) -> bool {
+    let run = trimmed.chars().take_while(|c| *c == ch).count();
+    run >= len && trimmed[run * ch.len_utf8()..].trim().is_empty()
+}
+
 /// Replace the status marker on the line that defines `spec_id`.
 ///
 /// Returns the updated file content, or `None` if `spec_id` is not found.
+/// Spec lines inside fenced code blocks and HTML comments are not
+/// definitions and are left unchanged.
 #[must_use]
 pub fn update_spec_status_in_text(
     content: &str,
     spec_id: &SpecId,
     new_status: SpecStatus,
 ) -> Option<String> {
-    let marker = match new_status {
-        SpecStatus::Implemented => 'x',
-        SpecStatus::Open => ' ',
-        SpecStatus::Deferred => 'D',
-    };
-    let target = spec_id.as_ref();
-    let mut found = false;
-    let updated = content
-        .lines()
-        .map(|line| {
-            if !found {
-                if let Some(m) = find_spec_line_match(line) {
-                    if m.id.as_ref() == target {
-                        found = true;
-                        return format!("- [{marker}] **{target}**: {}", m.text);
-                    }
-                }
-            }
-            line.to_owned()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if found {
-        // Preserve trailing newline if original had one.
-        if content.ends_with('\n') {
-            Some(updated + "\n")
-        } else {
-            Some(updated)
-        }
-    } else {
-        None
-    }
+    let marker = status_marker(new_status);
+    replace_definition_line(content, spec_id, |m| {
+        format!("- [{marker}] **{}**: {}", m.id.as_str(), m.text)
+    })
 }
 
 /// Replace the text on the line that defines `spec_id`, preserving its status marker.
 ///
 /// Returns the updated file content, or `None` if `spec_id` is not found.
+/// Spec lines inside fenced code blocks and HTML comments are not
+/// definitions and are left unchanged.
 #[must_use]
 pub fn update_spec_text_in_text(content: &str, spec_id: &SpecId, new_text: &str) -> Option<String> {
-    let target = spec_id.as_ref();
-    let mut found = false;
+    replace_definition_line(content, spec_id, |m| {
+        format!(
+            "- [{}] **{}**: {new_text}",
+            status_marker(m.status),
+            m.id.as_str()
+        )
+    })
+}
+
+fn status_marker(status: SpecStatus) -> char {
+    match status {
+        SpecStatus::Implemented => 'x',
+        SpecStatus::Open => ' ',
+        SpecStatus::Deferred => 'D',
+    }
+}
+
+/// Rewrite the first visible spec line that defines `spec_id` with
+/// `render`, keeping every other line byte for byte and the trailing
+/// newline as it was. `None` if no visible line defines `spec_id`.
+fn replace_definition_line(
+    content: &str,
+    spec_id: &SpecId,
+    render: impl FnOnce(&SpecLineMatch) -> String,
+) -> Option<String> {
+    let (target_idx, m) = spec_line_matches(content).find(|(_, m)| &m.id == spec_id)?;
+    let replacement = render(&m);
     let updated = content
         .lines()
-        .map(|line| {
-            if !found {
-                if let Some(m) = find_spec_line_match(line) {
-                    if m.id.as_ref() == target {
-                        found = true;
-                        let marker = match m.status {
-                            SpecStatus::Implemented => 'x',
-                            SpecStatus::Open => ' ',
-                            SpecStatus::Deferred => 'D',
-                        };
-                        return format!("- [{marker}] **{target}**: {new_text}");
-                    }
-                }
+        .enumerate()
+        .map(|(idx, line)| {
+            if idx == target_idx {
+                replacement.as_str()
+            } else {
+                line
             }
-            line.to_owned()
         })
         .collect::<Vec<_>>()
         .join("\n");
-    if found {
-        if content.ends_with('\n') {
-            Some(updated + "\n")
-        } else {
-            Some(updated)
-        }
+    if content.ends_with('\n') {
+        Some(updated + "\n")
     } else {
-        None
+        Some(updated)
     }
 }
 
@@ -205,6 +304,7 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> Result<SpecFile> {
     // YAML frontmatter state: detect `---` on the very first line.
     let mut first_line = true;
     let mut in_frontmatter = false;
+    let hidden = hidden_lines(content);
 
     for (idx, raw_line) in content.lines().enumerate() {
         let line_no = idx + 1;
@@ -223,6 +323,12 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> Result<SpecFile> {
             } else if let Some(val) = raw_line.strip_prefix("prefix:") {
                 prefix = Some(val.trim().to_owned());
             }
+            continue;
+        }
+
+        // Fenced examples and commented-out text define nothing, and do
+        // not end an open `Implementing artifacts` list either.
+        if hidden[idx] {
             continue;
         }
 
@@ -945,6 +1051,217 @@ Some prose.
             d.decisions[0].alternatives
         );
         assert_eq!(d.decisions[1].decision, "Valid");
+    }
+
+    fn loaded(content: &str) -> Vec<(String, usize)> {
+        parse(content)
+            .unwrap()
+            .specs
+            .into_iter()
+            .map(|s| (s.id.as_str().to_owned(), s.line))
+            .collect()
+    }
+
+    fn owned(pairs: &[(&str, usize)]) -> Vec<(String, usize)> {
+        pairs.iter().map(|(id, l)| ((*id).to_owned(), *l)).collect()
+    }
+
+    #[test]
+    fn spec_lines_in_fences_are_not_loaded() {
+        let content = "\
+- [x] **A-1**: before
+```
+- [x] **F-1**: backtick fence
+```
+~~~
+- [x] **F-2**: tilde fence
+~~~
+```markdown
+- [x] **F-3**: info string
+```
+  ```
+- [x] **F-4**: indented fence
+  ```
+- [x] **A-2**: after
+";
+        assert_eq!(loaded(content), owned(&[("A-1", 1), ("A-2", 14)]));
+    }
+
+    #[test]
+    fn longer_fence_is_not_closed_by_shorter_or_other_char() {
+        let content = "\
+````
+```
+- [x] **F-1**: inside
+~~~~
+- [x] **F-2**: still inside
+````
+- [x] **A-1**: after
+";
+        assert_eq!(loaded(content), owned(&[("A-1", 7)]));
+    }
+
+    #[test]
+    fn fence_closer_rules() {
+        // A longer run closes a shorter fence; trailing whitespace is fine.
+        assert_eq!(
+            loaded("```\n- [x] **F-1**: f\n````  \n- [x] **A-1**: a\n"),
+            owned(&[("A-1", 4)])
+        );
+        // A run followed by text is not a closer, so the fence stays open.
+        assert_eq!(
+            loaded("```\n```x\n- [x] **F-1**: f\n```\n- [x] **A-1**: a\n"),
+            owned(&[("A-1", 5)])
+        );
+    }
+
+    #[test]
+    fn fences_and_comments_ignore_each_other_markers() {
+        assert_eq!(
+            loaded("```\n<!--\n```\n- [x] **A-1**: a\n"),
+            owned(&[("A-1", 4)])
+        );
+        assert_eq!(
+            loaded("<!--\n```\n-->\n- [x] **A-1**: a\n"),
+            owned(&[("A-1", 4)])
+        );
+    }
+
+    #[test]
+    fn fence_or_comment_inside_frontmatter_hides_nothing() {
+        let content = "\
+---
+prefix: A
+note: |
+  ```sh
+  <!--
+---
+- [x] **A-1**: real
+```
+- [x] **F-1**: fenced
+```
+- [x] **A-2**: real
+";
+        assert_eq!(loaded(content), owned(&[("A-1", 7), ("A-2", 11)]));
+        assert_eq!(parse(content).unwrap().prefix.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn empty_html_comments_close_on_their_own_line() {
+        assert_eq!(
+            loaded("<!-->\n- [x] **A-1**: a\n<!--->\n- [x] **A-2**: b\n"),
+            owned(&[("A-1", 2), ("A-2", 4)])
+        );
+    }
+
+    #[test]
+    fn inline_triple_backticks_do_not_open_a_fence() {
+        let content = "Use ```x``` inline.\n```x```\n- [x] **A-1**: loaded\n";
+        assert_eq!(loaded(content), owned(&[("A-1", 3)]));
+    }
+
+    #[test]
+    fn spec_lines_in_html_comments_are_not_loaded() {
+        let content = "\
+<!--
+- [x] **C-1**: multi-line comment
+-->
+<!-- - [x] **C-2**: one-line comment -->
+- [x] **A-1**: after <!-- trailing note -->
+Prose mentioning `<!--` mid-line.
+- [x] **A-2**: still loaded
+";
+        assert_eq!(loaded(content), owned(&[("A-1", 5), ("A-2", 7)]));
+    }
+
+    #[test]
+    fn unterminated_fence_or_comment_hides_nothing() {
+        assert_eq!(
+            loaded("```\n- [x] **A-1**: after a stray fence\n"),
+            owned(&[("A-1", 2)])
+        );
+        assert_eq!(
+            loaded("<!--\n- [x] **A-1**: after a stray comment\n"),
+            owned(&[("A-1", 2)])
+        );
+    }
+
+    #[test]
+    fn fenced_lld_and_artifacts_are_ignored() {
+        let content = "\
+```
+**LLD**: docs/llds/example.md
+**Implementing artifacts**:
+- src/example.rs
+```
+";
+        let sf = parse(content).unwrap();
+        assert_eq!(sf.lld, None);
+        assert!(sf.implementing_artifacts.is_empty(), "{sf:?}");
+    }
+
+    #[test]
+    fn fence_inside_artifacts_list_does_not_end_it() {
+        let content = "\
+**Implementing artifacts**:
+- src/a.rs
+```
+- example only
+```
+- src/b.rs
+";
+        let sf = parse(content).unwrap();
+        assert_eq!(
+            sf.implementing_artifacts,
+            vec![PathBuf::from("src/a.rs"), PathBuf::from("src/b.rs")]
+        );
+    }
+
+    #[test]
+    fn spec_line_matches_skips_hidden_lines() {
+        let content = "- [x] **A-1**: a\n```\n- [x] **F-1**: f\n```\n- [ ] **A-2**: b\n";
+        let found: Vec<(usize, String)> = spec_line_matches(content)
+            .map(|(idx, m)| (idx, m.id.as_str().to_owned()))
+            .collect();
+        assert_eq!(found, vec![(0, "A-1".to_owned()), (4, "A-2".to_owned())]);
+    }
+
+    #[test]
+    fn update_spec_status_skips_fenced_example_of_same_id() {
+        let content = "\
+```
+- [ ] **AUTH-001**: example
+```
+- [ ] **AUTH-001**: real
+";
+        let id = SpecId::parse("AUTH-001").unwrap();
+        let updated = update_spec_status_in_text(content, &id, SpecStatus::Implemented).unwrap();
+        assert_eq!(
+            updated,
+            "```\n- [ ] **AUTH-001**: example\n```\n- [x] **AUTH-001**: real\n"
+        );
+    }
+
+    #[test]
+    fn update_spec_text_skips_commented_example_of_same_id() {
+        let content = "<!--\n- [x] **AUTH-001**: old\n-->\n- [x] **AUTH-001**: old";
+        let id = SpecId::parse("AUTH-001").unwrap();
+        let updated = update_spec_text_in_text(content, &id, "new").unwrap();
+        assert_eq!(
+            updated,
+            "<!--\n- [x] **AUTH-001**: old\n-->\n- [x] **AUTH-001**: new"
+        );
+    }
+
+    #[test]
+    fn update_returns_none_when_only_a_fenced_example_exists() {
+        let content = "```\n- [ ] **AUTH-001**: example\n```\n";
+        let id = SpecId::parse("AUTH-001").unwrap();
+        assert_eq!(
+            update_spec_status_in_text(content, &id, SpecStatus::Open),
+            None
+        );
+        assert_eq!(update_spec_text_in_text(content, &id, "x"), None);
     }
 
     #[test]

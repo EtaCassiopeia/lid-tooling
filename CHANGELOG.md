@@ -17,6 +17,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   keyword) is no longer a citation. An ID-shaped word separated from the list
   by whitespace alone (`// @spec A-001 SHA-256`) is still read as part of the
   list.
+- Spec files: spec-shaped lines inside fenced code blocks or HTML comments are
+  no longer loaded as specs. They no longer raise `coverage`/`spec-status`
+  findings or editor diagnostics, MCP `write_spec` no longer rewrites a fenced
+  example instead of the real definition, and rename leaves them alone. A
+  fence or comment that is never closed hides nothing.
 
 ## [0.3.0]
 

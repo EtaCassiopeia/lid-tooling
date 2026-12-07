@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 
 use lid_core::model::SpecStatus;
-use lid_core::parse::markdown::find_spec_line_match;
+use lid_core::parse::markdown::spec_line_matches;
 use lid_core::parse::source::find_citations_in_line;
 use lid_core::{LidRepo, SpecId};
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
@@ -77,12 +77,8 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
 pub fn diagnostics_for_spec_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
 
-    for (line_idx, line) in text.lines().enumerate() {
+    for (line_idx, m) in spec_line_matches(text) {
         let line_num = u32::try_from(line_idx).unwrap_or(u32::MAX);
-
-        let Some(m) = find_spec_line_match(line) else {
-            continue;
-        };
 
         let citation_count = repo.citations.iter().filter(|c| c.id == m.id).count();
         let start_char = u32::try_from(m.id_byte_range.start).unwrap_or(u32::MAX);
@@ -366,6 +362,14 @@ mod tests {
     fn non_spec_lines_are_ignored() {
         let repo = repo_with_spec_and_citations("AUTH-001", SpecStatus::Implemented, &[]);
         let text = "# EARS Specs: auth\n\n## Section\n\nsome prose\n";
+        let found = diagnostics_for_spec_buffer(&repo, text);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn fenced_and_commented_examples_yield_no_diagnostic() {
+        let repo = repo_with_spec_and_citations("AUTH-001", SpecStatus::Implemented, &[]);
+        let text = "```\n- [x] **AUTH-001**: example\n```\n<!-- - [x] **AUTH-001**: old -->\n";
         let found = diagnostics_for_spec_buffer(&repo, text);
         assert!(found.is_empty(), "{found:?}");
     }
