@@ -4,3 +4,5 @@ media/
 server/
 *.vsix
 .vscode-test/
+out-e2e/
+test-resources/

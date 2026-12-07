@@ -246,6 +246,9 @@ function render(payload: GraphPayload): void {
         minZoom: 0.2,
         maxZoom: 3,
     });
+    // UI tests read node positions from here to click graph nodes, which
+    // exist only on the canvas.
+    (window as unknown as { __lidCy?: cytoscape.Core }).__lidCy = cy;
 
     wireInteractions();
 }

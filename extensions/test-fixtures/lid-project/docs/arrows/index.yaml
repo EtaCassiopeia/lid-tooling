@@ -1,0 +1,12 @@
+schema_version: 2
+arrows:
+  auth:
+    status: MAPPED
+    detail: auth.md
+    blocks: [billing]
+    blockedBy: []
+  billing:
+    status: PARTIAL
+    detail: billing.md
+    blocks: []
+    blockedBy: [auth]

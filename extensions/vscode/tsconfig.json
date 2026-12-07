@@ -23,6 +23,7 @@
     "node_modules",
     "out",
     ".vscode-test",
+    "e2e",
     "src/webview"
   ]
 }
