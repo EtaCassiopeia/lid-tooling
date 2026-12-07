@@ -105,7 +105,9 @@ pub fn find_spec_line_match(line: &str) -> Option<SpecLineMatch> {
 /// whole-document scans; [`find_spec_line_match`] sees one line and cannot
 /// tell whether it sits inside a fence.
 pub fn spec_line_matches(content: &str) -> impl Iterator<Item = (usize, SpecLineMatch)> + '_ {
-    let hidden = hidden_lines(content);
+    // The mask is computed BOM-free so frontmatter and a line-1 fence are
+    // recognised as discovery sees them; stripping keeps line indices.
+    let hidden = hidden_lines(super::strip_bom(content));
     content
         .lines()
         .enumerate()
@@ -295,6 +297,7 @@ pub fn load_spec_file(path: &Path) -> Result<SpecFile> {
 /// invalid ID; `source_path` is included in the error message for
 /// locatability and need not exist on disk.
 pub fn parse_spec_file(content: &str, source_path: &Path) -> Result<SpecFile> {
+    let content = super::strip_bom(content);
     let mut specs: Vec<SpecLine> = Vec::new();
     let mut implementing_artifacts: Vec<PathBuf> = Vec::new();
     let mut lld: Option<PathBuf> = None;
@@ -414,6 +417,7 @@ pub fn load_arrow_doc(path: &Path) -> Result<ArrowDoc> {
 /// forms are preserved verbatim for later path resolution.
 #[must_use]
 pub fn parse_arrow_doc(content: &str, source_path: &Path) -> ArrowDoc {
+    let content = super::strip_bom(content);
     let mut refs = ArrowReferences::default();
     let mut unrecognized: Vec<String> = Vec::new();
     let mut in_references = false;
@@ -511,6 +515,7 @@ pub fn load_decision_doc(path: &Path, scope: DecisionScope) -> Result<DecisionDo
 /// that case as a warning.
 #[must_use]
 pub fn parse_decision_doc(content: &str, source_path: &Path, scope: DecisionScope) -> DecisionDoc {
+    let content = super::strip_bom(content);
     let title = content
         .lines()
         .find_map(|line| line.strip_prefix("# "))
@@ -548,6 +553,7 @@ pub fn load_lld(path: &Path) -> Result<LldDoc> {
 /// fewer typed cells is padded with empty strings by the parser.
 #[must_use]
 pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
+    let content = super::strip_bom(content);
     let mut decisions: Vec<DecisionRow> = Vec::new();
     let mut in_decisions_h2 = false;
     let mut collecting_h2 = false;
@@ -1368,5 +1374,69 @@ Prose mentioning `<!--` mid-line.
                 segment: "auth".to_owned()
             }
         );
+    }
+
+    // ── Leading byte-order mark ────────────────────────────────────────
+
+    #[test]
+    fn raw_buffer_scan_with_bom_skips_frontmatter_and_fences_like_discovery() {
+        let content =
+            "\u{feff}---\nnote: |\n  ```sh\n---\n- [x] **A-1**: real\n```\n- [x] **F-1**: f\n```\n";
+        let found: Vec<(usize, String)> = spec_line_matches(content)
+            .map(|(idx, m)| (idx, m.id.as_str().to_owned()))
+            .collect();
+        assert_eq!(found, vec![(4, "A-1".to_owned())]);
+    }
+
+    #[test]
+    fn bom_before_frontmatter_keeps_prefix_and_line_numbers() {
+        let sf = parse("\u{feff}---\nprefix: CORE\n---\n- [ ] **CORE-001**: x\n").unwrap();
+        assert_eq!(sf.prefix.as_deref(), Some("CORE"));
+        assert_eq!(sf.specs.len(), 1);
+        assert_eq!(sf.specs[0].line, 4);
+    }
+
+    #[test]
+    fn bom_before_a_first_line_spec_still_loads_it() {
+        let sf = parse("\u{feff}- [x] **CORE-001**: x\n").unwrap();
+        assert_eq!(sf.specs.len(), 1);
+        assert_eq!(sf.specs[0].id.as_str(), "CORE-001");
+        assert_eq!(sf.specs[0].line, 1);
+    }
+
+    #[test]
+    fn bom_before_a_first_line_fence_still_opens_it() {
+        assert_eq!(
+            loaded("\u{feff}```\n- [x] **F-1**: f\n```\n- [x] **A-1**: a\n"),
+            owned(&[("A-1", 4)])
+        );
+    }
+
+    #[test]
+    fn non_leading_zero_width_no_break_space_is_content() {
+        let sf = parse("- [x] **CORE-001**: a\u{feff}b\n").unwrap();
+        assert_eq!(sf.specs[0].text, "a\u{feff}b");
+    }
+
+    #[test]
+    fn bom_before_decision_doc_title_keeps_title() {
+        let doc = parse_decision_doc(
+            "\u{feff}# Token storage\n\nBody.\n",
+            Path::new("docs/decisions/token.md"),
+            DecisionScope::Project,
+        );
+        assert_eq!(doc.title, "Token storage");
+    }
+
+    #[test]
+    fn bom_before_lld_and_arrow_doc_changes_nothing() {
+        let lld_text = "## Decisions & Alternatives\n\n| Decision | Chosen | Alternatives | Rationale |\n| --- | --- | --- | --- |\n| Storage | PostgreSQL | SQLite | Infra |\n";
+        let d = lld(&format!("\u{feff}{lld_text}"));
+        assert_eq!(d.decisions.len(), 1);
+        assert_eq!(d.decisions[0].chosen, "PostgreSQL");
+
+        let arrow_text = "## References\n\n### LLD\n\n- docs/llds/auth.md\n";
+        let a = arrow(&format!("\u{feff}{arrow_text}"));
+        assert_eq!(a.references.lld, vec!["docs/llds/auth.md".to_owned()]);
     }
 }

@@ -30,7 +30,7 @@ pub fn load_from_path(path: &Path) -> Result<ArrowIndex> {
 /// # Errors
 /// Returns [`LidError::Yaml`] when the contents do not match the schema.
 pub fn load_from_str(content: &str, source_path: &Path) -> Result<ArrowIndex> {
-    serde_yaml_ng::from_str(content).map_err(|source| LidError::Yaml {
+    serde_yaml_ng::from_str(super::strip_bom(content)).map_err(|source| LidError::Yaml {
         path: source_path.to_path_buf(),
         source: Box::new(source),
     })
@@ -160,6 +160,16 @@ arrows: {}
 ";
         let err = parse(bad).unwrap_err();
         assert!(matches!(err, LidError::Yaml { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn leading_byte_order_mark_is_ignored() {
+        let idx = parse("\u{feff}schema_version: 1\narrows: {}\n").unwrap();
+        assert_eq!(idx.schema_version, 1);
+        assert!(idx.arrows.is_empty());
+
+        let with_bom = parse(&format!("\u{feff}{}", UPSTREAM_SHAPED.trim_start())).unwrap();
+        assert_eq!(with_bom, parse(UPSTREAM_SHAPED).unwrap());
     }
 
     #[test]
