@@ -168,7 +168,10 @@ class LanguageFeaturesTest {
     @Order(20)
     fun citationIsHighlighted(rel: String) {
         open(rel)
-        val type = js("String(vf('$rel').getFileType().getName());")
+        val type = js(
+            "String(vf('$rel').getFileType().getName()) + ', language ' + " +
+                "String(com.intellij.psi.PsiManager.getInstance(project).findFile(vf('$rel')).getLanguage().getID());",
+        )
         waitUntil("@spec keyword highlighted in $rel (file type: $type)", java.time.Duration.ofSeconds(15)) {
             highlights(rel).any { it.key == "LID_SPEC_KEYWORD" && it.text == "@spec" }
         }
