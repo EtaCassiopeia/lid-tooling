@@ -326,3 +326,26 @@ proptest! {
         prop_assert_eq!(locations, sorted);
     }
 }
+
+// ── #83: documentation mentions count as spec-status drift ────────────
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// `@spec` in Markdown outside the intent tree is documentation: it
+    /// is neither a citation, an orphan, nor evidence of implementation.
+    #[test]
+    #[ignore = "#83: spec-status drift counts citations of every kind"]
+    fn markdown_mentions_are_documentation(
+        model in arb_repo(),
+        segment in 0..SEGMENTS.len(),
+        number in 1u16..10,
+        dir in prop_oneof![Just("docs/guides"), Just("tests/fixtures"), Just("")],
+    ) {
+        let (baseline, variant) = twin_repos(&model);
+        let rel = if dir.is_empty() { "NOTES.md".to_owned() } else { format!("{dir}/notes.md") };
+        let id = spec_id(segment, number);
+        write(variant.path(), &rel, &format!("Annotate code like this:\n\n    // @spec {id}\n"));
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+}
