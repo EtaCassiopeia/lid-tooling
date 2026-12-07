@@ -26,6 +26,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   (spec file, arrow doc, LLD, decision doc) is now ignored. It used to abort
   discovery for `index.yaml`, hide a spec file's frontmatter (and its
   declared `prefix:`) or its first-line spec, and blank a decision doc's title.
+- Findings tied to individual citations (`reverse-orphan`, `decisions-structure`)
+  and MCP `lid_find_refs` / LSP references results now come out in
+  `(file, line)` order, so `lidc check --json` output no longer depends on the
+  filesystem's directory-walk order.
 
 ## [0.3.0]
 

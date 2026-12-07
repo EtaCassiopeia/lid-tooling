@@ -306,7 +306,6 @@ proptest! {
     /// Per-citation findings come out in (path, line) order, so
     /// `--json` output does not depend on the filesystem's walk order.
     #[test]
-    #[ignore = "#75: citations are collected in directory-walk order"]
     fn per_citation_findings_are_in_path_order(model in arb_repo()) {
         let dir = tempfile::tempdir().unwrap();
         write_repo(dir.path(), &model);
