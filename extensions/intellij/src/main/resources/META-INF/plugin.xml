@@ -133,6 +133,12 @@
     <annotator language="ObjectiveC"    implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
     <annotator language="Ruby"          implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
 
+    <applicationConfigurable parentId="tools"
+                             id="dev.lid.settings"
+                             displayName="LID"
+                             instance="dev.lid.intellij.settings.LidConfigurable"/>
+    <notificationGroup id="LID" displayType="BALLOON"/>
+
     <colorSettingsPage implementation="dev.lid.intellij.highlight.LidColorSettingsPage"/>
 
     <!-- ── Intent Navigator tool window ─────────────────────────────────── -->
