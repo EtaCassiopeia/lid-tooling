@@ -182,3 +182,51 @@ fn did_open_change_close_cycle_does_not_break_server() {
     rx.recv_timeout(Duration::from_secs(30))
         .expect("timeout: server hung or crashed during open/change/close cycle");
 }
+
+/// `LSP4IJ` (the `IntelliJ` client) sends parameterless requests with `"params": null`,
+/// which the spec allows; the server must answer them, not reject them.
+#[test]
+fn requests_with_null_params_are_answered() {
+    let (tx, rx) = mpsc::channel::<String>();
+
+    std::thread::spawn(move || {
+        let binary = env!("CARGO_BIN_EXE_lid-lsp");
+        let mut child = Command::new(binary)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn lid-lsp");
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+
+        let initialize =
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
+        let initialized = r#"{"jsonrpc":"2.0","method":"initialized","params":null}"#;
+        let shutdown = r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}"#;
+        let exit = r#"{"jsonrpc":"2.0","method":"exit","params":null}"#;
+
+        stdin.write_all(&frame(initialize)).unwrap();
+        let _ = read_response_for_id(&mut stdout, "\"id\":1");
+        stdin.write_all(&frame(initialized)).unwrap();
+        stdin.write_all(&frame(shutdown)).unwrap();
+        let shutdown_response = read_response_for_id(&mut stdout, "\"id\":2");
+        stdin.write_all(&frame(exit)).unwrap();
+        drop(stdin);
+        let status = child.wait().expect("wait for child");
+        let _ = tx.send(format!("{shutdown_response}\n{}", status.success()));
+    });
+
+    let out = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("timeout: server did not answer shutdown with null params");
+    let (shutdown_response, exited_cleanly) = out.split_once('\n').unwrap();
+    assert!(
+        shutdown_response.contains("\"result\":null"),
+        "shutdown with null params should succeed, got: {shutdown_response}"
+    );
+    assert_eq!(
+        exited_cleanly, "true",
+        "exit with null params should end the process cleanly"
+    );
+}
