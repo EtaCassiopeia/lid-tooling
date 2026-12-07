@@ -60,6 +60,9 @@ Pass one or more IDs (comma-separated) to `--only` to run a subset:
 | `implementing-artifacts` | Implementing artifact paths exist on disk |
 | `lld-decisions` | LLD decision tables have at least one authored row |
 | `arrow-doc-structure` | Arrow docs contain only recognised section headings |
+| `decisions-structure` | Decision docs have an H1 title, belong to a known node, and carry no `@spec` citations |
+| `path-coherent-prefix` | A specs file's declared `prefix:` matches its folder path under `docs/intent/` |
+| `misplaced-ears` | No EARS spec lines (`- [x] **ID**: …`) in design docs or `docs/high-level-design.md`; they belong in a `*-specs.md` file (warning) |
 
 ---
 

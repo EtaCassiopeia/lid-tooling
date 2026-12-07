@@ -6,6 +6,15 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+### Added
+
+- `misplaced-ears` check (LID 1.4 audit checklist §6): an EARS spec line
+  (`- [x] **ID**: …`) in a design doc or in `docs/high-level-design.md` is
+  reported as a warning naming the specs file it should move to. Examples in
+  fenced code blocks or HTML comments are ignored. It runs by default; as a warning it does
+  not change the exit code under the default `--fail-on error`. `lid-core`: new fields
+  `LidRepo::root_hld` and `LldDoc::spec_lines`.
+
 ### Fixed
 
 - `@spec` citations: only the ID list directly after the keyword counts.

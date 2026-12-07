@@ -1,13 +1,18 @@
-//! Typed model for Low-Level Design documents (`docs/llds/*.md`).
+//! Typed model for design documents: node design docs
+//! (`docs/intent/**/*-design.md`) and the root high-level design
+//! (`docs/high-level-design.md`).
 //!
 //! The model captures only the structured pieces the coherence checks
-//! consult — primarily the Decisions & Alternatives table — and leaves
-//! the rest as opaque prose. The parser in `parse::markdown` populates
+//! consult — the Decisions & Alternatives table and any EARS spec lines
+//! that belong in a specs file instead — and leaves the rest as opaque
+//! prose. The parser in `parse::markdown` populates
 //! these types.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use super::SpecLine;
 
 /// A row in an LLD's `Decisions & Alternatives` table.
 ///
@@ -33,6 +38,12 @@ pub struct LldDoc {
     /// Empty when the section is absent.
     #[serde(default)]
     pub decisions: Vec<DecisionRow>,
+    /// Spec-shaped requirement lines (`- [x] **ID**: …`) found in the doc,
+    /// in source order. Lines inside fenced code blocks and HTML comments
+    /// are skipped. Requirements belong in a specs file, so any entry here
+    /// is a misplaced definition.
+    #[serde(default)]
+    pub spec_lines: Vec<SpecLine>,
 }
 
 #[cfg(test)]
@@ -63,6 +74,7 @@ mod tests {
                 rationale: "Latency and TTL semantics".to_owned(),
                 inferred: true,
             }],
+            spec_lines: vec![],
         };
         let json = serde_json::to_string(&lld).unwrap();
         let back: LldDoc = serde_json::from_str(&json).unwrap();

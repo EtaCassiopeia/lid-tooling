@@ -143,6 +143,7 @@ mod tests {
             map.insert(seg_id(name), seg(blocks));
         }
         LidRepo {
+            root_hld: None,
             root: PathBuf::from("/fake/root"),
             index: ArrowIndex {
                 schema_version: 1,

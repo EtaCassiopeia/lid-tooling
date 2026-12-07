@@ -107,6 +107,7 @@ mod tests {
             prefix: None,
         }];
         LidRepo {
+            root_hld: None,
             root,
             index: ArrowIndex {
                 schema_version: 1,

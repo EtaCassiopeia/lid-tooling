@@ -150,6 +150,7 @@ mod tests {
     fn repo_with_spec(id: &str) -> LidRepo {
         let root = PathBuf::from("/repo");
         LidRepo {
+            root_hld: None,
             root: root.clone(),
             index: ArrowIndex {
                 schema_version: 1,
@@ -261,6 +262,7 @@ mod tests {
             })
             .collect();
         LidRepo {
+            root_hld: None,
             root: root.clone(),
             index: ArrowIndex {
                 schema_version: 1,

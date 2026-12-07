@@ -134,6 +134,7 @@ mod tests {
         decision_docs: Vec<crate::model::DecisionDoc>,
     ) -> LidRepo {
         LidRepo {
+            root_hld: None,
             root: PathBuf::from("/fake/root"),
             index: ArrowIndex {
                 schema_version: 1,
@@ -154,6 +155,7 @@ mod tests {
         LldDoc {
             path: PathBuf::from("/fake/root").join(rel),
             decisions: rows,
+            spec_lines: vec![],
         }
     }
 

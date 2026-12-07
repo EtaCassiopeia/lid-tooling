@@ -164,6 +164,7 @@ mod tests {
 
     fn empty_repo() -> LidRepo {
         LidRepo {
+            root_hld: None,
             root: PathBuf::from("/repo"),
             index: ArrowIndex {
                 schema_version: 1,

@@ -75,6 +75,7 @@ mod tests {
 
     fn make_repo(root: PathBuf, spec_files: Vec<SpecFile>) -> LidRepo {
         LidRepo {
+            root_hld: None,
             root,
             index: ArrowIndex {
                 schema_version: 2,

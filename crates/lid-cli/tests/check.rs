@@ -447,3 +447,84 @@ fn depth3_incorrect_spec_prefix_is_warned() {
         "message should name the expected prefix: {msg}"
     );
 }
+
+#[test]
+fn misplaced_ears_flags_spec_lines_in_design_doc_and_root_hld() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    make_minimal_repo(root, "");
+    let design = root.join("docs/intent/auth/auth-design.md");
+    let mut text = fs::read_to_string(&design).unwrap();
+    text.push_str("\n- [x] **AUTH-002**: The system shall rate-limit logins.\n");
+    fs::write(&design, text).unwrap();
+    fs::write(
+        root.join("docs/high-level-design.md"),
+        "# HLD\n\n- [ ] **APP-001**: The system shall exist.\n",
+    )
+    .unwrap();
+
+    let output = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--json", "--only", "misplaced-ears", "--root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "warnings must not fail the default gate"
+    );
+
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let messages: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            assert_eq!(f["check"], "misplaced-ears");
+            assert_eq!(f["severity"], "warning");
+            f["message"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            "auth: misplaced EARS — AUTH-002 defined in docs/intent/auth/auth-design.md (line 11); suggest extracting to docs/intent/auth/auth-specs.md",
+            "root: misplaced EARS — APP-001 defined in docs/high-level-design.md (line 3); suggest extracting to the owning node's `{node}-specs.md`",
+        ]
+    );
+}
+
+#[test]
+fn misplaced_ears_ignores_spec_lines_in_decision_docs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    make_minimal_repo(root, "");
+    let line = "- [x] **AUTH-009**: The system shall do Y.\n";
+    fs::create_dir_all(root.join("docs/decisions")).unwrap();
+    fs::write(
+        root.join("docs/decisions/0001-x.md"),
+        format!("# X\n\n{line}"),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("docs/intent/auth/decisions")).unwrap();
+    fs::write(
+        root.join("docs/intent/auth/decisions/token.md"),
+        format!("# Token\n\n{line}"),
+    )
+    .unwrap();
+
+    let output = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--json", "--only", "misplaced-ears", "--root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["summary"]["findings"].as_u64().unwrap(),
+        0,
+        "got: {}",
+        report["findings"]
+    );
+}

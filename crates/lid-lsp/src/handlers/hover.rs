@@ -166,6 +166,7 @@ mod tests {
             })
             .collect();
         LidRepo {
+            root_hld: None,
             root: root.clone(),
             index: ArrowIndex {
                 schema_version: 1,
