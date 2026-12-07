@@ -3,10 +3,14 @@
 //! Surfaces inconsistencies between a spec's declared status marker
 //! and what the source actually shows. Specifically:
 //!
-//! * A spec marked `[ ]` (open / active gap) but cited from source —
+//! Only citations from code and tests count (see
+//! [`CitationKind::is_source_reference`](crate::model::CitationKind::is_source_reference)):
+//! a `@spec` mention in documentation is an example, not evidence.
+//!
+//! * A spec marked `[ ]` (open / active gap) but cited from code or tests —
 //!   the work appears to have landed without the marker being flipped
 //!   to `[x]`.
-//! * A spec marked `[D]` (deferred) but cited from source — either
+//! * A spec marked `[D]` (deferred) but cited from code or tests — either
 //!   the spec was implemented anyway or the citation is leftover code
 //!   that should be removed.
 //!
@@ -31,8 +35,12 @@ impl Check for SpecStatusCountsCheck {
     }
 
     fn run(&self, repo: &LidRepo) -> Vec<Finding> {
-        let cited: BTreeMap<&SpecId, &SpecCitation> =
-            repo.citations.iter().map(|c| (&c.id, c)).collect();
+        let cited: BTreeMap<&SpecId, &SpecCitation> = repo
+            .citations
+            .iter()
+            .filter(|c| c.kind.is_source_reference())
+            .map(|c| (&c.id, c))
+            .collect();
 
         let mut findings = Vec::new();
         for spec_file in &repo.specs {
@@ -179,6 +187,36 @@ mod tests {
         assert_eq!(f[0].severity, Severity::Warning);
         assert!(f[0].message.contains("[ ] (open)"));
         assert!(f[0].message.contains("AUTH-001"));
+    }
+
+    #[test]
+    fn open_spec_with_other_citation_is_silent() {
+        let repo = make_repo(
+            vec![spec_line("AUTH-001", SpecStatus::Open, 5)],
+            vec![cite("AUTH-001", CitationKind::Other)],
+        );
+        assert_eq!(SpecStatusCountsCheck.run(&repo).len(), 0);
+    }
+
+    #[test]
+    fn deferred_spec_with_spec_kind_citation_is_silent() {
+        let repo = make_repo(
+            vec![spec_line("AUTH-001", SpecStatus::Deferred, 5)],
+            vec![cite("AUTH-001", CitationKind::Spec)],
+        );
+        assert_eq!(SpecStatusCountsCheck.run(&repo).len(), 0);
+    }
+
+    #[test]
+    fn open_spec_with_doc_and_code_citation_is_flagged() {
+        let repo = make_repo(
+            vec![spec_line("AUTH-001", SpecStatus::Open, 5)],
+            vec![
+                cite("AUTH-001", CitationKind::Other),
+                cite("AUTH-001", CitationKind::Code),
+            ],
+        );
+        assert_eq!(SpecStatusCountsCheck.run(&repo).len(), 1);
     }
 
     #[test]

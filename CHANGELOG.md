@@ -48,6 +48,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   and MCP `lid_find_refs` / LSP references results now come out in
   `(file, line)` order, so `lidc check --json` output no longer depends on the
   filesystem's directory-walk order.
+- `spec-status-counts` and the editor's `spec-status` / `coverage` diagnostics
+  count only `@spec` citations from code and tests, like `reverse-orphan`. A
+  mention of a spec ID in Markdown or YAML documentation no longer reports an
+  open or deferred spec as implemented, and no longer satisfies the editor's
+  coverage diagnostic.
 
 ## [0.3.0]
 
