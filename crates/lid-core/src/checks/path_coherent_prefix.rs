@@ -182,7 +182,8 @@ mod tests {
             "/fake/root",
             vec![("docs/intent/auth/auth-specs.md", Some("AUTH"))],
         );
-        assert!(PathCoherentPrefixCheck.run(&repo).is_empty());
+        let found = PathCoherentPrefixCheck.run(&repo);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -191,7 +192,8 @@ mod tests {
             "/fake/root",
             vec![("docs/intent/peval/run/run-specs.md", Some("PEVAL-RUN"))],
         );
-        assert!(PathCoherentPrefixCheck.run(&repo).is_empty());
+        let found = PathCoherentPrefixCheck.run(&repo);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -223,7 +225,8 @@ mod tests {
     #[test]
     fn skips_spec_file_with_no_declared_prefix() {
         let repo = make_repo("/fake/root", vec![("docs/intent/auth/auth-specs.md", None)]);
-        assert!(PathCoherentPrefixCheck.run(&repo).is_empty());
+        let found = PathCoherentPrefixCheck.run(&repo);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -232,7 +235,8 @@ mod tests {
             "/fake/root",
             vec![("docs/specs/auth-specs.md", Some("AUTH"))],
         );
-        assert!(PathCoherentPrefixCheck.run(&repo).is_empty());
+        let found = PathCoherentPrefixCheck.run(&repo);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

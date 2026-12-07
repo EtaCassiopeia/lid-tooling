@@ -327,7 +327,7 @@ mod tests {
         // Each affected URI has at least one edit, and every edit's
         // new_text is the new name.
         for edits in changes.values() {
-            assert!(!edits.is_empty());
+            assert!(!edits.is_empty(), "expected at least one edit");
             for e in edits {
                 assert_eq!(e.new_text, "AUTH-LOGIN-001");
             }

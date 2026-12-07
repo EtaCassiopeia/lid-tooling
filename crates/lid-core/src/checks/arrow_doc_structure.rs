@@ -115,7 +115,8 @@ mod tests {
     #[test]
     fn no_unrecognised_sections_yields_no_findings() {
         let repo = make_repo(vec![]);
-        assert!(ArrowDocStructureCheck.run(&repo).is_empty());
+        let found = ArrowDocStructureCheck.run(&repo);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
