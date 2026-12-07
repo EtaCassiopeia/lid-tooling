@@ -52,6 +52,9 @@ static SPEC_ID_IN_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// Honours `.gitignore` and skips files that aren't valid UTF-8
 /// (binaries, byte-sequences). Errors during walking are silently
 /// ignored — this is best-effort discovery, not validation.
+///
+/// Citations are returned sorted by `(file, line)`; several citations on
+/// one line keep their textual order.
 #[must_use]
 pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
     let mut out = Vec::new();
@@ -66,6 +69,9 @@ pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
         };
         scan_content(&content, path, &mut out);
     }
+    // The walk yields entries in filesystem order, which varies by
+    // platform; a stable sort keeps same-line citations in textual order.
+    out.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)));
     out
 }
 
@@ -328,14 +334,80 @@ fn three() {}
         fs::write(root.join("ignored.txt"), "// @spec AUTH-002\n").unwrap();
         fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
 
-        let mut citations = scan_path(root);
-        citations.sort_by(|x, y| x.file.cmp(&y.file));
+        let citations = scan_path(root);
 
         // Only src/a.rs should contribute; src/b.rs has no `@spec`, and
         // ignored.txt is filtered out by .gitignore.
         assert_eq!(citations.len(), 1);
         assert!(citations[0].file.ends_with("a.rs"));
         assert_eq!(citations[0].id.as_str(), "A-001");
+    }
+
+    #[test]
+    fn scan_path_returns_citations_in_path_then_line_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Created in reverse of the expected order, plus a crowd of
+        // siblings so no filesystem returns them sorted by accident.
+        let files = [
+            "tests/z.rs",
+            "src/b.rs",
+            "src/a.rs",
+            "docs/x.md",
+            "m/k9.rs",
+            "m/k3.rs",
+            "m/k7.rs",
+            "m/k1.rs",
+            "m/k5.rs",
+            "m/k8.rs",
+            "m/k2.rs",
+            "m/k6.rs",
+            "m/k4.rs",
+        ];
+        for f in files {
+            let p = root.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "// @spec A-001\n// @spec A-002\n").unwrap();
+        }
+
+        let got: Vec<(String, usize)> = scan_path(root)
+            .into_iter()
+            .map(|c| {
+                let rel = c.file.strip_prefix(root).unwrap();
+                (rel.to_string_lossy().replace('\\', "/"), c.line)
+            })
+            .collect();
+        let expect_files = [
+            "docs/x.md",
+            "m/k1.rs",
+            "m/k2.rs",
+            "m/k3.rs",
+            "m/k4.rs",
+            "m/k5.rs",
+            "m/k6.rs",
+            "m/k7.rs",
+            "m/k8.rs",
+            "m/k9.rs",
+            "src/a.rs",
+            "src/b.rs",
+            "tests/z.rs",
+        ];
+        let expected: Vec<(String, usize)> = expect_files
+            .iter()
+            .flat_map(|f| [((*f).to_owned(), 1), ((*f).to_owned(), 2)])
+            .collect();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn scan_path_keeps_textual_order_of_ids_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.rs"), "// @spec B-002, A-001\n").unwrap();
+        let ids: Vec<(String, usize)> = scan_path(dir.path())
+            .into_iter()
+            .map(|c| (c.id.as_str().to_owned(), c.line))
+            .collect();
+        assert_eq!(ids, vec![("B-002".to_owned(), 1), ("A-001".to_owned(), 1)]);
     }
 
     #[test]

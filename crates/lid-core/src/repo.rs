@@ -41,6 +41,7 @@ pub struct LidRepo {
     pub specs: Vec<SpecFile>,
     pub llds: Vec<LldDoc>,
     pub arrow_docs: Vec<ArrowDoc>,
+    /// Sorted by `(file, line)`.
     pub citations: Vec<SpecCitation>,
     /// Standalone decision documents: project-level (`docs/decisions/`) and
     /// per-node (`docs/intent/<node>/decisions/`), sorted by path.
