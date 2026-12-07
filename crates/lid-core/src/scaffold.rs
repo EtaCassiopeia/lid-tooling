@@ -149,31 +149,88 @@ pub fn scaffold_arrow_doc(
     Ok(Some(arrow_path))
 }
 
-const AGENTS_MD_CONTENT: &str = "\
-## LID
+/// The `linked-intent-dev` plugin version the scaffolded instruction file
+/// conforms to, stamped into its `## LID` block.
+pub const LID_VERSION: &str = "1.4.7";
+
+/// The upstream LID instruction-file template (`agents-md-template.md` at
+/// the version above), rendered for Full mode with no workflow-doc decline.
+/// `@LID_VERSION@` and `@ARROWS_ROW@` are filled in by
+/// [`scaffold_instruction_files`].
+const AGENTS_MD_TEMPLATE: &str = r#"## LID
 - Mode: Full
-- Version: 1.3.0
+- Version: @LID_VERSION@
 
-## LID Directives
-- Arrow overlay: `docs/arrows/index.yaml`
-- Intent tree: `docs/intent/`
+## Linked-Intent Development (MANDATORY)
 
-### Memory vs. intent.
-Before saving durable project knowledge to agent or tool memory, test whether \
-it is project *intent* — would a fresh agent, in any tool, next session, need \
-it to build this system correctly? If yes, record it in the arrow (HLD / LLD / \
-EARS / decision doc), which travels and cascades — not in private, per-tool \
-memory, where intent escapes the arrow. Knowledge about the user or how they \
-like to work stays in memory.
+**Consult the `linked-intent-dev` skill for ALL code changes.** All changes flow through the arrow of intent in one direction:
 
-### Docs carry current intent.
-Write each doc as if authored fresh today, from current intent alone — no \
-narration of how it changed, no rebuttals to questions only a past discussion \
-raised. Record rejected alternatives and why in the LLD's Decisions & \
-Alternatives table, not as asides in body prose.
-";
+```
+HLD → LLDs → EARS → Tests → Code
+```
+
+- **All changes**: consult the `linked-intent-dev` skill if your harness provides it; otherwise read `docs/lid/workflow.md` before making changes, and if it is missing and `## LID` records no decline, offer the user once to add it from https://raw.githubusercontent.com/jszmajda/lid/v@LID_VERSION@/plugins/linked-intent-dev/skills/update-lid/references/workflow-doc.md (on decline, add `- Workflow doc: declined` to `## LID`). The workflow in one line: HLD check → LLD → EARS specs → edge audit → failing tests first → code — inspected at each phase.
+- **Bug fixes**: walk the arrow like any other change — find where behavior diverged from intent and cascade from there. No short-circuit.
+
+Each phase's output is inspected — by the user or an inspector they name — before the next begins; ambiguous spec readings go back to the user. **Docs carry current intent, written to be read cold** — write each doc as if authored fresh today, from current intent alone: no narration of how it changed, no meaning that needs the conversation that produced it, no rebuttals to questions only a past discussion raised. Rationale, considered alternatives, and constraints a fresh author would independently write stay; record rejected alternatives and why in the LLD's Decisions & Alternatives table, not as asides in body prose.
+
+**Memory vs. intent.** Before saving durable project knowledge to agent or tool memory, test whether it is project *intent* — would a fresh agent, in any tool, next session, need it to build this system correctly? If yes, record it in the arrow (HLD / LLD / EARS / decision doc), which travels and cascades — not in private, per-tool memory, where intent escapes the arrow. Knowledge about the user or how they like to work stays in memory.
+
+### Navigation
+
+| What you need | Where to look |
+|---|---|
+| High-level design | `docs/high-level-design.md` |
+| Design tree (sub-HLDs, LLDs, their specs) | `docs/intent/` — one folder per node |
+| EARS specs | beside each design doc as `{node}-specs.md` in the node's folder under `docs/intent/` |
+| Decision docs | `docs/decisions/` (project-level) and `docs/intent/<segment>/decisions/` |
+@ARROWS_ROW@
+### Terminology
+
+- **HLD**: High-Level Design — single project-level doc at `docs/high-level-design.md`.
+- **LLD**: Low-Level Design — detailed component design doc in `docs/intent/`. The design layer is a recursive tree: the root is the HLD, leaf LLDs own EARS, and a component deep enough to outgrow one doc becomes a sub-HLD (HLD-shaped, owns no EARS) with children beneath it. "HLD" and "LLD" are roles by position; depth-2 (one HLD over flat leaf LLDs) is the default.
+- **EARS**: Easy Approach to Requirements Syntax — structured one-line requirements beside each design doc as `{node}-specs.md` in the node's folder under `docs/intent/`. IDs are path-concatenated — the root-to-leaf path of the owning segment plus a number — so a prefix grep gathers a subtree. Markers: `[x]` implemented, `[ ]` active gap, `[D]` deferred.
+- **Arrow**: the unidirectional chain from vision to code (HLD → LLDs → EARS → Tests → Code). Strictly a DAG of intent.
+- **Arrow segment**: the territory owned by one leaf LLD — the LLD itself plus the specs, tests, and code that cite its EARS IDs. The boundary is the leaf prefix. Within-segment cascade is free; across-segment cascade pauses.
+- **Cascade**: propagating a change downstream through the arrow so adjacent levels stay coherent.
+
+### Code annotations
+
+Annotate code and tests with `@spec` comments citing EARS IDs:
+
+```
+// @spec AUTH-UI-001, AUTH-UI-002
+```
+
+Place the annotation at the *entry point of the behavior's implementation graph* — the topmost function or module owning the specified behavior, not every helper. When a behavior spans multiple subsystems (UI + API + database, for example), annotate at the entry point in each subsystem. Tests follow the same rule: annotate the test that directly exercises the spec, not every inner assertion.
+
+## LID Tooling
+
+Declare project-local helper scripts LID-related skills should invoke instead of their in-prompt fallbacks. When present, the listed scripts are authoritative for the deterministic checks they perform. When absent or empty, skills fall back to performing the checks in-prompt.
+
+- **Coherence check**: `lidc check` — performs the deterministic audit checks described in `plugins/arrow-maintenance/skills/arrow-maintenance/references/audit-checklist.md`.
+"#;
+
+/// Navigation row included only when `docs/arrows/` exists.
+const ARROWS_ROW: &str = "| Arrow of intent overlay | `docs/arrows/index.yaml` and per-segment docs in `docs/arrows/` |\n";
+
+/// Render the instruction file for the project at `root`.
+fn render_agents_md(root: &Path) -> String {
+    let arrows_row = if root.join("docs").join("arrows").is_dir() {
+        ARROWS_ROW
+    } else {
+        ""
+    };
+    AGENTS_MD_TEMPLATE
+        .replace("@LID_VERSION@", LID_VERSION)
+        .replace("@ARROWS_ROW@", arrows_row)
+}
 
 /// Create `AGENTS.md` and `CLAUDE.md` instruction files at `root`.
+///
+/// `AGENTS.md` follows the upstream LID instruction-file template
+/// (`linked-intent-dev` [`LID_VERSION`]), declaring `lidc check` as the
+/// project's coherence check.
 ///
 /// On Unix `CLAUDE.md` is a symlink pointing at `AGENTS.md`; on other
 /// platforms it is a one-line `@AGENTS.md` import file. Both files are
@@ -190,7 +247,7 @@ pub fn scaffold_instruction_files(root: &Path) -> Result<Vec<PathBuf>, std::io::
     let mut created = Vec::new();
 
     if !agents_path.exists() {
-        std::fs::write(&agents_path, AGENTS_MD_CONTENT)?;
+        std::fs::write(&agents_path, render_agents_md(root))?;
         created.push(agents_path.clone());
     }
 
@@ -291,8 +348,71 @@ mod tests {
         assert!(agents.exists());
         let content = std::fs::read_to_string(&agents).unwrap();
         assert!(content.contains("Memory vs. intent."));
-        assert!(content.contains("Version: 1.3.0"));
+        assert!(content.contains("Version: 1.4.7"));
         assert!(dir.path().join("CLAUDE.md").exists());
+    }
+
+    fn scaffolded_agents_md(with_arrows: bool) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        if with_arrows {
+            std::fs::create_dir_all(dir.path().join("docs/arrows")).unwrap();
+        }
+        scaffold_instruction_files(dir.path()).unwrap();
+        std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap()
+    }
+
+    #[test]
+    fn scaffold_instruction_files_has_update_lid_markers() {
+        let content = scaffolded_agents_md(true);
+        assert!(content.contains("## Linked-Intent Development (MANDATORY)"));
+        assert!(content.contains("`linked-intent-dev` skill"));
+        assert!(content.contains(
+            "https://raw.githubusercontent.com/jszmajda/lid/v1.4.7/plugins/linked-intent-dev/skills/update-lid/references/workflow-doc.md"
+        ));
+    }
+
+    #[test]
+    fn lid_block_is_full_mode_at_lid_version_without_scope_or_decline() {
+        let content = scaffolded_agents_md(true);
+        assert!(
+            content.starts_with("## LID\n- Mode: Full\n- Version: 1.4.7\n\n## Linked-Intent"),
+            "{content}"
+        );
+        assert!(!content.contains("- Workflow doc: declined\n"));
+        assert!(!content.contains("## LID Scope"));
+    }
+
+    #[test]
+    fn template_placeholders_are_all_substituted() {
+        for content in [scaffolded_agents_md(true), scaffolded_agents_md(false)] {
+            for leftover in [
+                "@LID_VERSION@",
+                "@ARROWS_ROW@",
+                "{Full|Scoped}",
+                "{Version}",
+                "{linked-intent-dev plugin version}",
+                "## LID Directives",
+            ] {
+                assert!(!content.contains(leftover), "found `{leftover}`");
+            }
+        }
+    }
+
+    #[test]
+    fn arrows_row_follows_presence_of_docs_arrows() {
+        let row = "| Arrow of intent overlay | `docs/arrows/index.yaml` and per-segment docs in `docs/arrows/` |\n\n### Terminology";
+        assert!(scaffolded_agents_md(true).contains(row));
+        let without = scaffolded_agents_md(false);
+        assert!(!without.contains("Arrow of intent overlay"));
+        assert!(without.contains("`docs/intent/<segment>/decisions/` |\n\n### Terminology"));
+    }
+
+    #[test]
+    fn tooling_section_declares_lidc_check() {
+        let content = scaffolded_agents_md(true);
+        let tooling = content.split("## LID Tooling").nth(1).unwrap();
+        assert!(tooling.contains("- **Coherence check**: `lidc check`"));
+        assert!(!content.contains("coherence-check.mjs"));
     }
 
     #[cfg(unix)]

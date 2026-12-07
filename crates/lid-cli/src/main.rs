@@ -162,7 +162,10 @@ fn cmd_init(root: Option<&Path>, args: &InitArgs) -> Result<ExitCode> {
     println!("  docs/arrows/{detail:<28} stub arrow document");
     println!("  docs/intent/{seg}/{seg}-specs.md");
     println!("  docs/intent/{seg}/{seg}-design.md");
-    println!("  AGENTS.md                            LID v1.3.0 instruction file");
+    println!(
+        "  AGENTS.md                            LID v{} instruction file",
+        lid_core::scaffold::LID_VERSION
+    );
     println!("  CLAUDE.md                            symlink → AGENTS.md");
     println!();
     println!("Next:");

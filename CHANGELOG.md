@@ -15,6 +15,15 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   not change the exit code under the default `--fail-on error`. `lid-core`: new fields
   `LidRepo::root_hld` and `LldDoc::spec_lines`.
 
+### Changed
+
+- `lidc init` and MCP `lid_init` scaffold `AGENTS.md` from the upstream LID
+  1.4.7 instruction-file template (was a lidc-specific 1.3.0 text). It now
+  carries the markers `/update-lid` looks for, so running it on a new
+  project no longer appends a second directives block, and its
+  `## LID Tooling` section declares `lidc check` as the coherence check.
+  Existing `AGENTS.md` files are not touched.
+
 ### Fixed
 
 - `@spec` citations: only the ID list directly after the keyword counts.
