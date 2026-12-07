@@ -16,6 +16,7 @@ use std::fs;
 
 use common::*;
 use lid_core::LidRepo;
+use lid_core::checks::CheckId;
 use proptest::prelude::*;
 
 // ── #68: citation kind is decided on the absolute path ────────────────
@@ -78,5 +79,90 @@ proptest! {
         fs::write(dir.path().join(specs_rel(0)), content).unwrap();
         let repo = LidRepo::discover(dir.path());
         prop_assert!(repo.is_ok(), "discovery failed: {:?}", repo.err());
+    }
+}
+
+// ── #70: near-miss spec lines are silently ignored ────────────────────
+
+/// A way to bend a well-formed spec line into a near miss.
+#[derive(Debug, Clone, Copy)]
+enum NearMiss {
+    Indented,
+    StarBullet,
+    PlusBullet,
+    CapitalX,
+    UnknownMarker,
+    ColonInsideBold,
+    MarkerBeforeColon,
+    LowercaseId,
+    NoSpaceAfterDash,
+}
+
+fn arb_near_miss() -> impl Strategy<Value = NearMiss> {
+    prop_oneof![
+        Just(NearMiss::Indented),
+        Just(NearMiss::StarBullet),
+        Just(NearMiss::PlusBullet),
+        Just(NearMiss::CapitalX),
+        Just(NearMiss::UnknownMarker),
+        Just(NearMiss::ColonInsideBold),
+        Just(NearMiss::MarkerBeforeColon),
+        Just(NearMiss::LowercaseId),
+        Just(NearMiss::NoSpaceAfterDash),
+    ]
+}
+
+fn near_miss_line(kind: NearMiss, number: u16) -> String {
+    let id = format!("CORE-{number:03}");
+    let text = "The system shall do X.";
+    match kind {
+        NearMiss::Indented => format!("  - [x] **{id}**: {text}"),
+        NearMiss::StarBullet => format!("* [x] **{id}**: {text}"),
+        NearMiss::PlusBullet => format!("+ [x] **{id}**: {text}"),
+        NearMiss::CapitalX => format!("- [X] **{id}**: {text}"),
+        NearMiss::UnknownMarker => format!("- [~] **{id}**: {text}"),
+        NearMiss::ColonInsideBold => format!("- [x] **{id}:** {text}"),
+        NearMiss::MarkerBeforeColon => format!("- [x] **{id}** *(eval)*: {text}"),
+        NearMiss::LowercaseId => format!("- [x] **core-{number:03}**: {text}"),
+        NearMiss::NoSpaceAfterDash => format!("-[x] **{id}**: {text}"),
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// A spec-shaped line in a specs file is either loaded as a spec or
+    /// reported by `spec-id-format` at that line, never silently dropped.
+    #[test]
+    #[ignore = "#70: near-miss spec lines are neither loaded nor reported"]
+    fn spec_shaped_lines_parse_or_are_reported(
+        model in arb_repo(),
+        kind in arb_near_miss(),
+        number in 1u16..8,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        write_repo(dir.path(), &model);
+        let rel = specs_rel(0);
+        let path = dir.path().join(&rel);
+        let mut content = fs::read_to_string(&path).unwrap();
+        let line_no = content.lines().count() + 1;
+        content.push_str(&near_miss_line(kind, number));
+        content.push('\n');
+        fs::write(&path, content).unwrap();
+
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        let loaded = repo
+            .specs
+            .iter()
+            .flat_map(|f| f.specs.iter().map(move |s| (&f.path, s.line)))
+            .any(|(p, l)| p.ends_with(&rel) && l == line_no);
+        let reported = findings_of(&run_all(&repo), CheckId::SpecIdFormat)
+            .into_iter()
+            .any(|f| {
+                f.location
+                    .as_ref()
+                    .is_some_and(|l| l.path.ends_with(&rel) && l.line == Some(line_no))
+            });
+        prop_assert!(loaded || reported, "{kind:?}: line {line_no} was silently ignored");
     }
 }
