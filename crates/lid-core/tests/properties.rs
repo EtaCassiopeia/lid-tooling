@@ -10,6 +10,8 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
 
 use common::*;
 use lid_core::LidRepo;
@@ -176,5 +178,76 @@ proptest! {
     fn no_keyword_no_citation(line in r"[ -~]{0,80}") {
         prop_assume!(!line.contains("@spec"));
         prop_assert!(find_citations_in_line(&line).is_empty());
+    }
+}
+
+// ── Metamorphic properties: input changes that must not matter ────────
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Windows line endings in every file change no finding.
+    #[test]
+    fn crlf_line_endings_change_nothing(model in arb_repo()) {
+        let (baseline, variant) = twin_repos(&model);
+        rewrite_files(variant.path(), |_| true, |t| t.replace('\n', "\r\n"));
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+
+    /// A UTF-8 byte-order mark at the start of a source file changes no
+    /// finding.
+    #[test]
+    fn utf8_bom_in_source_files_changes_nothing(model in arb_repo()) {
+        let (baseline, variant) = twin_repos(&model);
+        rewrite_files(
+            variant.path(),
+            |p| !p.components().any(|c| c.as_os_str() == "docs"),
+            |t| format!("\u{feff}{t}"),
+        );
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+
+    /// Loading and checking the same repo twice gives the same findings
+    /// in the same order.
+    #[test]
+    fn checking_is_repeatable(model in arb_repo()) {
+        let dir = tempfile::tempdir().unwrap();
+        write_repo(dir.path(), &model);
+        let first = LidRepo::discover(dir.path()).unwrap();
+        let second = LidRepo::discover(dir.path()).unwrap();
+        prop_assert_eq!(
+            ordered(&first, &run_all(&first)),
+            ordered(&second, &run_all(&second))
+        );
+    }
+
+    /// A spec whose ID does not start with its file's declared prefix is
+    /// reported once by `spec-id-format`, at its line.
+    #[test]
+    fn prefix_mismatch_is_reported_at_the_line(
+        model in arb_repo(),
+        home in 0..SEGMENTS.len(),
+        foreign in 0..SEGMENTS.len(),
+        number in 1u16..8,
+    ) {
+        prop_assume!(home != foreign);
+        let dir = tempfile::tempdir().unwrap();
+        write_repo(dir.path(), &model);
+        let rel = specs_rel(home);
+        let path = dir.path().join(&rel);
+        let mut content = fs::read_to_string(&path).unwrap();
+        let line = content.lines().count() + 1;
+        let id = spec_id(foreign, number);
+        writeln!(content, "- [ ] **{id}**: The system shall do Y.").unwrap();
+        fs::write(&path, content).unwrap();
+
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        let hits: Vec<_> = findings_of(&run_all(&repo), CheckId::SpecIdFormat)
+            .into_iter()
+            .filter(|f| f.message.contains("does not start with declared prefix"))
+            .filter(|f| f.spec.as_ref().is_some_and(|s| s.as_str() == id))
+            .map(|f| f.location.as_ref().and_then(|l| l.line))
+            .collect();
+        prop_assert_eq!(hits, vec![Some(line)]);
     }
 }

@@ -10,11 +10,12 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lid_core::checks::{CheckId, default_checks};
 use lid_core::{Finding, LidRepo};
 use proptest::prelude::*;
+use tempfile::TempDir;
 
 // ── Generated repo model ──────────────────────────────────────────────
 
@@ -233,27 +234,26 @@ pub fn run_all(repo: &LidRepo) -> Vec<Finding> {
 /// so findings from repos at different locations compare equal.
 pub type NormFinding = (String, String, Option<String>, Option<usize>, String);
 
+fn normalize_one(repo: &LidRepo, f: &Finding) -> NormFinding {
+    let loc = f.location.as_ref().map(|l| {
+        l.path
+            .strip_prefix(&repo.root)
+            .unwrap_or(&l.path)
+            .to_string_lossy()
+            .into_owned()
+    });
+    (
+        f.check.as_str().to_owned(),
+        f.severity.as_str().to_owned(),
+        loc,
+        f.location.as_ref().and_then(|l| l.line),
+        f.message
+            .replace(repo.root.to_string_lossy().as_ref(), "<root>"),
+    )
+}
+
 pub fn normalize(repo: &LidRepo, findings: &[Finding]) -> BTreeSet<NormFinding> {
-    let root = repo.root.to_string_lossy().into_owned();
-    findings
-        .iter()
-        .map(|f| {
-            let loc = f.location.as_ref().map(|l| {
-                l.path
-                    .strip_prefix(&repo.root)
-                    .unwrap_or(&l.path)
-                    .to_string_lossy()
-                    .into_owned()
-            });
-            (
-                f.check.as_str().to_owned(),
-                f.severity.as_str().to_owned(),
-                loc,
-                f.location.as_ref().and_then(|l| l.line),
-                f.message.replace(&root, "<root>"),
-            )
-        })
-        .collect()
+    findings.iter().map(|f| normalize_one(repo, f)).collect()
 }
 
 pub fn findings_of(findings: &[Finding], check: CheckId) -> Vec<&Finding> {
@@ -281,4 +281,66 @@ pub fn spec_positions(model: &GenRepo) -> Vec<(&GenSpec, usize)> {
             (s, line)
         })
         .collect()
+}
+
+// ── Metamorphic helpers ───────────────────────────────────────────────
+
+/// Findings in the order the checks produced them, paths made
+/// repo-relative. Use when order itself is under test.
+pub fn ordered(repo: &LidRepo, findings: &[Finding]) -> Vec<NormFinding> {
+    findings.iter().map(|f| normalize_one(repo, f)).collect()
+}
+
+/// Every file under `dir`, recursively; empty when `dir` is absent.
+pub fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(files_under(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Rewrite every file under `root` that `pick` selects.
+pub fn rewrite_files(root: &Path, pick: impl Fn(&Path) -> bool, f: impl Fn(&str) -> String) {
+    for path in files_under(root).into_iter().filter(|p| pick(p)) {
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, f(&text)).unwrap();
+    }
+}
+
+/// Two copies of the same generated repo: a baseline and a variant for
+/// a metamorphic property to change.
+pub fn twin_repos(model: &GenRepo) -> (TempDir, TempDir) {
+    let baseline = tempfile::tempdir().unwrap();
+    let variant = tempfile::tempdir().unwrap();
+    write_repo(baseline.path(), model);
+    write_repo(variant.path(), model);
+    (baseline, variant)
+}
+
+/// Load both repos and require identical findings, reporting only the
+/// findings that differ. A variant that fails to load is a failure.
+pub fn assert_same_findings(baseline: &Path, variant: &Path) -> Result<(), TestCaseError> {
+    let base = LidRepo::discover(baseline).unwrap();
+    let var = LidRepo::discover(variant);
+    prop_assert!(var.is_ok(), "variant failed to load: {:?}", var.err());
+    let var = var.unwrap();
+    let expected = normalize(&base, &run_all(&base));
+    let actual = normalize(&var, &run_all(&var));
+    let only_variant: Vec<_> = actual.difference(&expected).collect();
+    let only_baseline: Vec<_> = expected.difference(&actual).collect();
+    prop_assert!(
+        only_variant.is_empty() && only_baseline.is_empty(),
+        "only in variant: {only_variant:#?}\nonly in baseline: {only_baseline:#?}"
+    );
+    Ok(())
 }
