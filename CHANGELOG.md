@@ -22,6 +22,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   findings or editor diagnostics, MCP `write_spec` no longer rewrites a fenced
   example instead of the real definition, and rename leaves them alone. A
   fence or comment that is never closed hides nothing.
+- A UTF-8 byte-order mark at the start of `index.yaml` or a Markdown file
+  (spec file, arrow doc, LLD, decision doc) is now ignored. It used to abort
+  discovery for `index.yaml`, hide a spec file's frontmatter (and its
+  declared `prefix:`) or its first-line spec, and blank a decision doc's title.
 
 ## [0.3.0]
 
