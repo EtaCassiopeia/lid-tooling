@@ -12,7 +12,10 @@
 
 mod common;
 
+use std::fs;
+
 use common::*;
+use lid_core::LidRepo;
 use proptest::prelude::*;
 
 // ── #68: citation kind is decided on the absolute path ────────────────
@@ -44,5 +47,36 @@ proptest! {
         write_repo(&baseline, &model);
         write_repo(&moved, &model);
         assert_same_findings(&baseline, &moved)?;
+    }
+}
+
+// ── #69: a malformed spec ID aborts discovery ─────────────────────────
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Discovery fails only on I/O or YAML problems, never on what a
+    /// specs file says; bad content becomes findings.
+    #[test]
+    #[ignore = "#69: a spec line whose ID has no digit aborts discovery"]
+    fn discovery_never_fails_on_spec_file_content(
+        lines in prop::collection::vec(
+            prop_oneof![
+                r"[ -~]{0,60}",
+                r"- \[[ xD]\] \*\*[A-Z][A-Z0-9]{0,4}(-[A-Z0-9]{1,4}){1,2}\*\*: [ -~]{1,30}",
+            ],
+            0..12,
+        ),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        write_repo(dir.path(), &GenRepo { specs: vec![], citations: vec![] });
+        let mut content = specs_header(0);
+        for line in &lines {
+            content.push_str(line);
+            content.push('\n');
+        }
+        fs::write(dir.path().join(specs_rel(0)), content).unwrap();
+        let repo = LidRepo::discover(dir.path());
+        prop_assert!(repo.is_ok(), "discovery failed: {:?}", repo.err());
     }
 }
