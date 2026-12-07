@@ -193,3 +193,35 @@ proptest! {
         assert_same_findings(baseline.path(), variant.path())?;
     }
 }
+
+// ── #72: ID-shaped prose after a citation list is cited ───────────────
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Prose after the cited IDs on an `@spec` line adds no citations,
+    /// even when it contains ID-shaped terms such as `SHA-256`.
+    #[test]
+    #[ignore = "#72: every ID-shaped token on an `@spec` line is taken as a citation"]
+    fn prose_after_citation_list_is_not_cited(
+        model in arb_repo(),
+        prose in prop_oneof![
+            Just("hashes with SHA-256"),
+            Just("UTF-8 only"),
+            Just("per RFC-7231"),
+            Just("ISO-8601 dates"),
+        ],
+    ) {
+        let (baseline, variant) = twin_repos(&model);
+        rewrite_files(
+            variant.path(),
+            |p| !p.components().any(|c| c.as_os_str() == "docs"),
+            |text| {
+                text.lines()
+                    .map(|l| if l.contains("@spec") { format!("{l} — {prose}\n") } else { format!("{l}\n") })
+                    .collect()
+            },
+        );
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+}
