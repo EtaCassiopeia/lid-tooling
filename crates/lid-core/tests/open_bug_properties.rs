@@ -268,3 +268,37 @@ proptest! {
         assert_same_findings(baseline.path(), variant.path())?;
     }
 }
+
+// ── #74: a UTF-8 byte-order mark breaks LID files ─────────────────────
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// A byte-order mark at the start of `index.yaml` changes nothing.
+    #[test]
+    #[ignore = "#74: a byte-order mark in index.yaml aborts discovery"]
+    fn utf8_bom_in_index_yaml_changes_nothing(model in arb_repo()) {
+        let (baseline, variant) = twin_repos(&model);
+        rewrite_files(variant.path(), |p| p.ends_with("index.yaml"), |t| format!("\u{feff}{t}"));
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+
+    /// A byte-order mark at the start of Markdown files changes nothing.
+    /// Both twins carry a spec with a foreign prefix, so a specs file
+    /// whose frontmatter (and declared prefix) went unread shows up as
+    /// a missing prefix finding.
+    #[test]
+    #[ignore = "#74: a byte-order mark hides a specs file's frontmatter"]
+    fn utf8_bom_in_markdown_changes_nothing(model in arb_repo(), number in 1u16..8) {
+        let (baseline, variant) = twin_repos(&model);
+        let foreign = format!("- [ ] **AUTH-{number:03}**: The system shall do Y.\n");
+        append_to_specs(baseline.path(), &foreign);
+        append_to_specs(variant.path(), &foreign);
+        rewrite_files(
+            variant.path(),
+            |p| p.extension().is_some_and(|e| e == "md"),
+            |t| format!("\u{feff}{t}"),
+        );
+        assert_same_findings(baseline.path(), variant.path())?;
+    }
+}
