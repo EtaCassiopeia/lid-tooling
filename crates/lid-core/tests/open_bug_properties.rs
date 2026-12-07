@@ -302,3 +302,27 @@ proptest! {
         assert_same_findings(baseline.path(), variant.path())?;
     }
 }
+
+// ── #75: finding order follows directory-walk order ───────────────────
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Per-citation findings come out in (path, line) order, so
+    /// `--json` output does not depend on the filesystem's walk order.
+    #[test]
+    #[ignore = "#75: citations are collected in directory-walk order"]
+    fn per_citation_findings_are_in_path_order(model in arb_repo()) {
+        let dir = tempfile::tempdir().unwrap();
+        write_repo(dir.path(), &model);
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        let locations: Vec<_> = ordered(&repo, &run_all(&repo))
+            .into_iter()
+            .filter(|f| f.0 == CheckId::ReverseOrphan.as_str())
+            .map(|f| (f.2, f.3))
+            .collect();
+        let mut sorted = locations.clone();
+        sorted.sort();
+        prop_assert_eq!(locations, sorted);
+    }
+}
