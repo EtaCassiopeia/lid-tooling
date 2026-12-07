@@ -53,7 +53,7 @@ Pass one or more IDs (comma-separated) to `--only` to run a subset:
 | `dag` | No cycles in the `blocks` graph |
 | `coverage` | Every `[x]` spec has at least one `@spec` citation in source |
 | `spec-id-format` | Spec IDs match the expected pattern; no duplicates |
-| `spec-status-counts` | `[x]` specs cited in source, `[D]` specs not cited |
+| `spec-status-counts` | `[ ]` or `[D]` specs cited from code or tests (warning); mentions in docs do not count |
 | `orphan` | Every LLD and spec file is reachable from `index.yaml` |
 | `reverse-orphan` | Every `@spec` citation refers to a known spec ID |
 | `reference-coherence` | Links inside arrow docs resolve to real files |

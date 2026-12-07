@@ -18,13 +18,14 @@ pub enum CitationKind {
     /// A regular source file under the project's code tree.
     Code,
     /// A test file — used by the coverage check to credit a citation as
-    /// satisfying a spec's eval-assertion requirement. The parser uses
+    /// satisfying a spec's eval-assertion requirement, and, like `Code`,
+    /// counted as evidence of implementation by the status checks. The parser uses
     /// a path heuristic (filename contains `test`, or under a `tests/`
     /// directory) to choose this.
     Test,
-    /// Inside a spec file under `docs/specs/` — only seen as the
-    /// methodology's LID-on-LID inverted pointer, not as ordinary code
-    /// coverage.
+    /// Inside a specs directory (`docs/…/specs`) — only seen as the
+    /// methodology's LID-on-LID inverted pointer, not as evidence of
+    /// implementation.
     Spec,
     /// Anywhere else (docs prose, examples, fixtures).
     Other,
@@ -40,6 +41,17 @@ impl CitationKind {
             Self::Spec => "spec",
             Self::Other => "other",
         }
+    }
+
+    /// Whether a citation of this kind is a real reference to the spec.
+    ///
+    /// The methodology puts `@spec` in code and tests only, so those are
+    /// the citations that show a spec was implemented or exercised. Hits in
+    /// specs files and other documentation (`Spec`, `Other`) are examples
+    /// or cross-references, and checks must not treat them as evidence.
+    #[must_use]
+    pub const fn is_source_reference(self) -> bool {
+        matches!(self, Self::Code | Self::Test)
     }
 }
 
@@ -67,6 +79,14 @@ pub struct SpecCitation {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_code_and_test_are_source_references() {
+        assert!(CitationKind::Code.is_source_reference());
+        assert!(CitationKind::Test.is_source_reference());
+        assert!(!CitationKind::Spec.is_source_reference());
+        assert!(!CitationKind::Other.is_source_reference());
+    }
 
     #[test]
     fn citation_round_trips() {

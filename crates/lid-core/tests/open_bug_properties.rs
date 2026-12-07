@@ -329,7 +329,6 @@ proptest! {
     /// `@spec` in Markdown outside the intent tree is documentation: it
     /// is neither a citation, an orphan, nor evidence of implementation.
     #[test]
-    #[ignore = "#83: spec-status drift counts citations of every kind"]
     fn markdown_mentions_are_documentation(
         model in arb_repo(),
         segment in 0..SEGMENTS.len(),

@@ -64,8 +64,10 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
 
 /// Compute diagnostics for a spec file (`*-specs.md`) buffer.
 ///
-/// Scans for spec lines (`- [x] **ID**: …`) and flags two mismatches:
-/// * `[x]` (implemented) with no `@spec` citations anywhere in the repo
+/// Scans for spec lines (`- [x] **ID**: …`) and flags two mismatches,
+/// counting only citations from code and tests (a `@spec` mention in
+/// documentation is an example, not a reference):
+/// * `[x]` (implemented) with no `@spec` citations in code or tests
 ///   → `Error` / code `coverage`.
 /// * `[ ]` or `[D]` with one or more citations
 ///   → `Warning` / code `spec-status`.
@@ -80,7 +82,11 @@ pub fn diagnostics_for_spec_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic
     for (line_idx, m) in spec_line_matches(text) {
         let line_num = u32::try_from(line_idx).unwrap_or(u32::MAX);
 
-        let citation_count = repo.citations.iter().filter(|c| c.id == m.id).count();
+        let citation_count = repo
+            .citations
+            .iter()
+            .filter(|c| c.id == m.id && c.kind.is_source_reference())
+            .count();
         let start_char = u32::try_from(m.id_byte_range.start).unwrap_or(u32::MAX);
         let end_char = u32::try_from(m.id_byte_range.end).unwrap_or(u32::MAX);
         let range = Range {
@@ -350,6 +356,25 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].severity, Some(DiagnosticSeverity::WARNING));
         assert!(diags[0].message.contains("[D]"));
+    }
+
+    #[test]
+    fn documentation_mentions_do_not_count_as_citations() {
+        let mut open =
+            repo_with_spec_and_citations("AUTH-001", SpecStatus::Open, &["docs/notes.md"]);
+        open.citations[0].kind = CitationKind::Other;
+        let found = diagnostics_for_spec_buffer(&open, "- [ ] **AUTH-001**: x\n");
+        assert_eq!(found.len(), 0, "{found:?}");
+
+        let mut implemented =
+            repo_with_spec_and_citations("AUTH-001", SpecStatus::Implemented, &["docs/notes.md"]);
+        implemented.citations[0].kind = CitationKind::Other;
+        let found = diagnostics_for_spec_buffer(&implemented, "- [x] **AUTH-001**: x\n");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].code,
+            Some(NumberOrString::String("coverage".into()))
+        );
     }
 
     #[test]

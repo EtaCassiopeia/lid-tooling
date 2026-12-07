@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 
 use crate::LidRepo;
-use crate::model::{CitationKind, SpecId};
+use crate::model::SpecId;
 
 use super::{Category, Check, CheckId, Finding, Location, Severity};
 
@@ -37,7 +37,7 @@ impl Check for ReverseOrphanCheck {
             // methodology says `@spec` belongs in code and tests, so any
             // hits in prose docs (HLDs, LLDs, README files) are almost
             // certainly illustrative examples, not actual citations.
-            if !matches!(c.kind, CitationKind::Code | CitationKind::Test) {
+            if !c.kind.is_source_reference() {
                 continue;
             }
             if known.contains(&c.id) {
