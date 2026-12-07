@@ -86,6 +86,10 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor,
+      # which stops JCEF's Chromium sandbox, so the Navigator never loads.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the suite in IntelliJ IDEA
         run: xvfb-run -a --server-args="-screen 0 1920x1080x24" ./e2e/run-ui-tests.sh
         env:
@@ -95,5 +99,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: intellij-ide-log
-          path: ${{ runner.temp }}/ide.log
+          path: |
+            ${{ runner.temp }}/ide.log
+            extensions/intellij/build/idea-sandbox/**/log/**
           retention-days: 7
