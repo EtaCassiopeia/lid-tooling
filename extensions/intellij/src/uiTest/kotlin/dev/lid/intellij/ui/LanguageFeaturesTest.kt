@@ -42,6 +42,43 @@ class LanguageFeaturesTest {
     /** A status-drift warning (open spec cited from code) on [line] of the spec file. */
     private fun drift(line: Int) = lidProblems(specs).any { it.line == line && it.description.contains("is marked `[ ]`") }
 
+
+    /** PROBE (temporary): why a final diagnostics state is not shown on CI. */
+    private fun probeWait(what: String, rel: String, probe: () -> Boolean) {
+        try {
+            waitUntil(what, java.time.Duration.ofSeconds(15), probe)
+            return
+        } catch (e: AssertionError) {
+            val state = Ide.js(
+                """
+                var d = doc('$rel');
+                var f = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(d);
+                'dumb=' + com.intellij.openapi.project.DumbService.isDumb(project) +
+                ' uncommitted=' + com.intellij.psi.PsiDocumentManager.getInstance(project).isUncommited(d) +
+                ' modified=' + com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().isDocumentUnsaved(d) +
+                ' selected=' + com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).getSelectedFiles().map(function (x) { return x.getName() }).join(',') +
+                ' active=' + com.intellij.openapi.application.ApplicationManager.getApplication().isActive() +
+                ' modal=' + com.intellij.openapi.application.ModalityState.current()
+                """.trimIndent(),
+            )
+            val report = StringBuilder("PROBE $what: $state; highlights=${highlights(rel)}")
+            Ide.run(
+                """
+                var d = doc('$rel');
+                var f = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(d);
+                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project).restart(f);
+                """.trimIndent(),
+            )
+            try {
+                waitUntil("$what after a daemon restart", java.time.Duration.ofSeconds(15), probe)
+                report.append(" || SHOWN after a daemon restart")
+            } catch (e2: AssertionError) {
+                report.append(" || STILL NOT shown after a daemon restart; highlights=${highlights(rel)}")
+            }
+            throw AssertionError(report.toString(), e)
+        }
+    }
+
     // ── Diagnostics ───────────────────────────────────────────────────────
 
     @ParameterizedTest(name = "unknown citation is an error in {0}")
@@ -160,7 +197,7 @@ class LanguageFeaturesTest {
             // and an unsaved buffer turns that into a modal conflict dialog.
             Ide.saveAll()
         }
-        waitUntil("drift on AUTH-002 back after revert") { drift(6) }
+        probeWait("drift on AUTH-002 back after revert", specs) { drift(6) }
     }
 
     @Test
@@ -184,7 +221,7 @@ class LanguageFeaturesTest {
             // on-disk write into a modal conflict dialog.
             Ide.saveAll()
         }
-        waitUntil("schema error cleared") { lidProblems(index).none { it.description.contains("bilming") } }
+        probeWait("schema error cleared", index) { lidProblems(index).none { it.description.contains("bilming") } }
     }
 
     // ── Hover / definition / references / completion ─────────────────────
