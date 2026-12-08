@@ -2909,6 +2909,33 @@ function activateWith(orca, deps2) {
     orca.panels.post("navigator.changed", { type: "refresh" });
     await check();
   });
+  const checkTerminals = /* @__PURE__ */ new Map();
+  let pressQueue = Promise.resolve();
+  const openCheckTerminal = async (workspaceId) => {
+    const previous = checkTerminals.get(workspaceId);
+    if (previous !== void 0) {
+      checkTerminals.delete(workspaceId);
+      try {
+        const { terminals } = await orca.host.call("terminal.list", { workspaceId });
+        if (terminals.some((terminal) => terminal.id === previous)) {
+          await orca.host.call("terminal.close", { terminalId: previous });
+        }
+      } catch (error) {
+        orca.log(`LID: could not replace the lidc check terminal: ${reason(error)}`);
+      }
+    }
+    const { terminalId } = await orca.host.call("terminal.create", {
+      workspaceId,
+      title: "lidc check",
+      command: "lidc check"
+    });
+    checkTerminals.set(workspaceId, terminalId);
+    try {
+      await orca.host.call("terminal.focus", { terminalId });
+    } catch (error) {
+      orca.log(`LID: could not focus the lidc check terminal: ${reason(error)}`);
+    }
+  };
   const disposables = [
     orca.panels.handle("navigator.state", async () => {
       const resolved = await resolve2();
@@ -2956,16 +2983,16 @@ function activateWith(orca, deps2) {
     orca.events.on("agent.status.changed", (event) => {
       if (event.state !== "working") scheduleCheck();
     }),
-    orca.commands.register("lid.check", async () => {
-      const resolved = await resolve2();
-      if (!resolved.ok) return resolved.notice;
-      await orca.host.call("terminal.create", {
-        workspaceId: resolved.workspace.workspaceId,
-        title: "lidc check",
-        command: "lidc check"
+    orca.commands.register("lid.check", () => {
+      const run = pressQueue.then(async () => {
+        const resolved = await resolve2();
+        if (!resolved.ok) return resolved.notice;
+        await openCheckTerminal(resolved.workspace.workspaceId);
+        scheduleCheck();
+        return "Running lidc check in a terminal.";
       });
-      scheduleCheck();
-      return "Running lidc check in a terminal.";
+      pressQueue = run.catch(() => void 0);
+      return run;
     })
   ];
   scheduleCheck();

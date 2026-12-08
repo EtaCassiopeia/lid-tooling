@@ -17,7 +17,7 @@ orca plugin install "$PWD/lid-tooling/extensions/orca"
 Orca answers with what the plugin adds and asks for, and an approval fingerprint; re-run the
 command with `--approve <fingerprint>`. The plugin runs a worker (to read the project and run
 `lidc`) and asks for `workspace:read`, `workspace:write` (to open files in the editor) and
-`terminal:send` (to open a terminal running `lidc check`). See the
+`terminal:send` (to open a terminal running `lidc check`, replacing the one it opened before). See the
 [documentation](https://etacassiopeia.github.io/lid-tooling/orca) for details and for what does
 not work in Orca.
 
