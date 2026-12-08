@@ -59,6 +59,7 @@ use tower_lsp::lsp_types::{
 use tower_lsp::{Client, LanguageServer, jsonrpc::Result};
 
 use crate::handlers;
+use crate::handlers::check_summary::{self, CheckSummary, CheckSummaryParams};
 use crate::handlers::workspace_diagnostics::{self as wsd, WorkspaceDiagnostic, WorkspaceMap};
 
 /// How long reload waits for further saves or file events before running.
@@ -174,6 +175,11 @@ pub struct State {
     snippet_support: AtomicBool,
     /// Whether the client accepts `workspace/codeLens/refresh`, from `initialize`.
     code_lens_refresh: AtomicBool,
+    /// Whether the client asked for `lid/checkSummary`
+    /// (`initializationOptions.checkSummary`), from `initialize`.
+    check_summary: AtomicBool,
+    /// The last `lid/checkSummary` sent, so an unchanged one is not resent.
+    last_summary: Mutex<Option<CheckSummaryParams>>,
     /// The full check suite's diagnostics from the last load, by file.
     workspace_diags: RwLock<WorkspaceMap>,
     /// Bumped by every reload request; a reload only applies its result
@@ -221,6 +227,8 @@ impl State {
             repo_root: OnceCell::new(),
             snippet_support: AtomicBool::new(false),
             code_lens_refresh: AtomicBool::new(false),
+            check_summary: AtomicBool::new(false),
+            last_summary: Mutex::new(None),
             workspace_diags: RwLock::new(WorkspaceMap::new()),
             reload_gen: AtomicU64::new(0),
             publish_lock: Mutex::new(()),
@@ -270,16 +278,23 @@ impl State {
                 let arc = self.store_repo(repo).await;
                 // A second first-discovery (two requests racing) finds the
                 // same findings: publish only what changed.
-                self.publish_workspace(map, true).await;
+                let summary = self.summarize(&map);
+                self.publish_workspace(map, true, summary).await;
                 Some(arc)
             }
-            Ok(Load::NotALidRepo) => None,
+            Ok(Load::NotALidRepo) => {
+                // Under the lock, in order with a reload's publishes.
+                let _publishing = self.publish_lock.lock().await;
+                self.send_summary(check_summary::no_project()).await;
+                None
+            }
             Ok(Load::Failed { root, map }) => {
                 // Remember the root so saves reload it once it is fixed.
                 let _ = self.repo_root.get_or_init(|| async { root }).await;
                 // Requests retry discovery while there is no repo; publish
                 // the error once, not on every hover.
-                self.publish_workspace(map, true).await;
+                let summary = self.summarize(&map);
+                self.publish_workspace(map, true, summary).await;
                 None
             }
             Err(e) => {
@@ -329,15 +344,20 @@ impl State {
             Load::Loaded(repo, map) => {
                 tracing::info!(root = ?repo.root, "LID repo reloaded");
                 self.store_repo(repo).await;
-                self.publish_workspace(map, false).await;
+                let summary = self.summarize(&map);
+                self.publish_workspace(map, false, summary).await;
             }
             // `index.yaml` is gone: this is no longer a LID repo. Drop the
             // snapshot too, or open buffers keep its diagnostics.
             Load::NotALidRepo => {
                 *self.repo.write().await = None;
-                self.publish_workspace(WorkspaceMap::new(), false).await;
+                self.publish_workspace(WorkspaceMap::new(), false, check_summary::no_project())
+                    .await;
             }
-            Load::Failed { map, .. } => self.publish_workspace(map, false).await,
+            Load::Failed { map, .. } => {
+                let summary = self.summarize(&map);
+                self.publish_workspace(map, false, summary).await;
+            }
         }
         self.refresh_code_lenses();
     }
@@ -392,11 +412,21 @@ impl State {
     /// whose diagnostics may have changed: each file in the old or new map,
     /// and each open buffer (whose buffer diagnostics follow the repo). With
     /// `only_if_changed`, nothing is published when `map` is the stored one.
-    async fn publish_workspace(&self, map: WorkspaceMap, only_if_changed: bool) {
+    /// Then send `summary` as `lid/checkSummary`, after the diagnostics.
+    async fn publish_workspace(
+        &self,
+        map: WorkspaceMap,
+        only_if_changed: bool,
+        summary: CheckSummaryParams,
+    ) {
         let _publishing = self.publish_lock.lock().await;
         let old = {
             let mut stored = self.workspace_diags.write().await;
             if only_if_changed && *stored == map {
+                drop(stored);
+                // A first discovery of a clean repo stores the empty map it
+                // started with: the summary is still news.
+                self.send_summary(summary).await;
                 return;
             }
             std::mem::replace(&mut *stored, map.clone())
@@ -432,6 +462,26 @@ impl State {
                 .publish_diagnostics(uri, wsd::merge(workspace, None), None)
                 .await;
         }
+        self.send_summary(summary).await;
+    }
+
+    /// The `lid/checkSummary` of `map`, with files under the client's URIs.
+    fn summarize(&self, map: &WorkspaceMap) -> CheckSummaryParams {
+        check_summary::summarize(map, |p| self.client_uri(p))
+    }
+
+    /// Send `summary` as `lid/checkSummary` if the client asked for it and
+    /// it differs from the last one sent.
+    async fn send_summary(&self, summary: CheckSummaryParams) {
+        if !self.check_summary.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut last = self.last_summary.lock().await;
+        if last.as_ref() == Some(&summary) {
+            return;
+        }
+        *last = Some(summary.clone());
+        self.client.send_notification::<CheckSummary>(summary).await;
     }
 }
 
@@ -486,6 +536,13 @@ impl LanguageServer for LidServer {
             .unwrap_or(false);
         self.code_lens_refresh
             .store(lens_refresh, Ordering::Relaxed);
+        let summary = params
+            .initialization_options
+            .as_ref()
+            .and_then(|o| o.get("checkSummary"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        self.check_summary.store(summary, Ordering::Relaxed);
         let capabilities = ServerCapabilities {
             text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
             hover_provider: Some(HoverProviderCapability::Simple(true)),

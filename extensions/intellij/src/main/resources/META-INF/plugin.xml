@@ -147,6 +147,11 @@
                              instance="dev.lid.intellij.settings.LidConfigurable"/>
     <notificationGroup id="LID" displayType="BALLOON"/>
 
+    <!-- The findings count of the server's last check -->
+    <statusBarWidgetFactory id="dev.lid.checkSummary"
+                            implementation="dev.lid.intellij.status.LidStatusWidgetFactory"/>
+    <postStartupActivity implementation="dev.lid.intellij.status.LidStartupActivity"/>
+
     <colorSettingsPage implementation="dev.lid.intellij.highlight.LidColorSettingsPage"/>
 
     <!-- ── Intent Navigator tool window ─────────────────────────────────── -->

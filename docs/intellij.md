@@ -47,6 +47,12 @@ Supported languages: Java, Kotlin, Groovy, Markdown, YAML, Rust, Python, Go, Typ
 
 ---
 
+## Status bar
+
+The **LID Check Summary** widget on the right of the status bar shows the result of the server's last full check, the same findings `lidc check` reports: `LID: 2 errors, 2 warnings`, or `LID ✓` when there are none. It changes when you save, not while you type, so it says whether the files on disk pass. A project that fails to load shows `LID: load error`, with the error in the tooltip. Click it to list the files with findings; choosing one opens it with its diagnostics. The language server starts when the project opens, so the count is there before you open a file. Hide the widget from the status bar's context menu.
+
+---
+
 ## Intent Navigator
 
 The **LID Navigator** panel appears automatically on the right side of the IDE for any LID project.
