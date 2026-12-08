@@ -79,6 +79,16 @@ use crate::navigator::{self, COMMANDS, Command, GraphChanged, GraphParams, PROTO
 /// watcher events.
 const RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// What became of a reload request.
+#[derive(Debug, PartialEq, Eq)]
+enum Reload {
+    Applied,
+    /// A newer reload was requested while this one loaded.
+    Superseded,
+    /// Nothing to load, or the load task died.
+    Skipped,
+}
+
 /// The outcome of loading the repo and running every check.
 enum Load {
     Loaded(Box<LidRepo>, WorkspaceMap),
@@ -88,6 +98,8 @@ enum Load {
     Failed {
         root: PathBuf,
         map: WorkspaceMap,
+        /// The load error's text.
+        message: String,
     },
 }
 
@@ -107,7 +119,11 @@ fn load(start: &Path) -> Load {
             match LidRepo::find_root(start) {
                 Ok(root) => {
                     let map = wsd::load_error_diagnostics(&root, &e);
-                    Load::Failed { root, map }
+                    Load::Failed {
+                        root,
+                        map,
+                        message: e.to_string(),
+                    }
                 }
                 Err(root_err) => {
                     tracing::warn!(error = %root_err, "no LID repo root for the load error");
@@ -206,6 +222,9 @@ pub struct State {
     /// Serializes Navigator edits: each reads `index.yaml`, patches it and
     /// writes it back, so two at once would lose one.
     edit_lock: Mutex<()>,
+    /// The error of the last load while it is failing; `lid/graph` answers
+    /// with it instead of the last good snapshot.
+    last_load_error: Mutex<Option<String>>,
     /// The client's workspace root, from `initialize`: where to discover
     /// the repo before any file is opened.
     workspace_root: OnceCell<PathBuf>,
@@ -248,6 +267,7 @@ impl State {
             reload_gen: AtomicU64::new(0),
             publish_lock: Mutex::new(()),
             edit_lock: Mutex::new(()),
+            last_load_error: Mutex::new(None),
             workspace_root: OnceCell::new(),
             client_root: OnceCell::new(),
         }
@@ -291,6 +311,7 @@ impl State {
         match loaded {
             Ok(Load::Loaded(repo, map)) => {
                 tracing::info!(root = ?repo.root, "LID repo discovered");
+                *self.last_load_error.lock().await = None;
                 let arc = self.store_repo(repo).await;
                 // A second first-discovery (two requests racing) finds the
                 // same findings: publish only what changed.
@@ -305,13 +326,15 @@ impl State {
                 self.send_summary(check_summary::no_project()).await;
                 None
             }
-            Ok(Load::Failed { root, map }) => {
+            Ok(Load::Failed { root, map, message }) => {
+                *self.last_load_error.lock().await = Some(message);
                 // Remember the root so saves reload it once it is fixed.
                 let _ = self.repo_root.get_or_init(|| async { root }).await;
                 // Requests retry discovery while there is no repo; publish
                 // the error once, not on every hover.
                 let summary = self.summarize(&map);
                 self.publish_workspace(map, true, summary).await;
+                self.send_graph_changed().await;
                 None
             }
             Err(e) => {
@@ -342,8 +365,8 @@ impl State {
     }
 
     /// Load the repo again without waiting, and apply the result unless a
-    /// newer reload was requested meanwhile. Returns whether it applied.
-    async fn reload_now(&self, generation: u64) -> bool {
+    /// newer reload was requested meanwhile.
+    async fn reload_now(&self, generation: u64) -> Reload {
         let current = || self.reload_gen.load(Ordering::SeqCst) == generation;
         let Some(root) = self
             .repo_root
@@ -352,21 +375,22 @@ impl State {
             .cloned()
         else {
             tracing::debug!("reload skipped: repo root not yet known");
-            return false;
+            return Reload::Skipped;
         };
         let loaded = match tokio::task::spawn_blocking(move || load(&root)).await {
             Ok(loaded) => loaded,
             Err(e) => {
                 tracing::warn!(error = %e, "repo reload task panicked — keeping previous snapshot");
-                return false;
+                return Reload::Skipped;
             }
         };
         if !current() {
-            return false;
+            return Reload::Superseded;
         }
         match loaded {
             Load::Loaded(repo, map) => {
                 tracing::info!(root = ?repo.root, "LID repo reloaded");
+                *self.last_load_error.lock().await = None;
                 self.store_repo(repo).await;
                 let summary = self.summarize(&map);
                 self.publish_workspace(map, false, summary).await;
@@ -375,18 +399,21 @@ impl State {
             // `index.yaml` is gone: this is no longer a LID repo. Drop the
             // snapshot too, or open buffers keep its diagnostics.
             Load::NotALidRepo => {
+                *self.last_load_error.lock().await = None;
                 *self.repo.write().await = None;
                 self.publish_workspace(WorkspaceMap::new(), false, check_summary::no_project())
                     .await;
                 self.send_graph_changed().await;
             }
-            Load::Failed { map, .. } => {
+            Load::Failed { map, message, .. } => {
+                *self.last_load_error.lock().await = Some(message);
                 let summary = self.summarize(&map);
                 self.publish_workspace(map, false, summary).await;
+                self.send_graph_changed().await;
             }
         }
         self.refresh_code_lenses();
-        true
+        Reload::Applied
     }
 
     /// Tell the client to re-request `lid/graph`.
@@ -423,20 +450,37 @@ impl State {
     /// Run one Navigator command: parse, edit on a blocking thread under
     /// the edit lock, reload so diagnostics and `lid/graphChanged` follow,
     /// and answer with the edit's message.
+    ///
+    /// The edit validates against the disk, not the cached snapshot, which
+    /// a superseded reload can leave behind a previous edit. Run it in a
+    /// spawned task: a cancelled request must not skip the reload.
     async fn run_navigator_command(
-        &self,
-        name: &str,
+        self: Arc<Self>,
+        name: String,
         argument: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        let command = Command::parse(name, argument)?;
+        let command = Command::parse(&name, argument)?;
         let _editing = self.edit_lock.lock().await;
-        let repo = self.navigator_repo(None).await?;
-        let message = tokio::task::spawn_blocking(move || command.run(&repo))
-            .await
-            .map_err(|e| internal(format!("edit task failed: {e}")))?
-            .map_err(|e| navigator::edit_error(&e))?;
-        let generation = self.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        self.reload_now(generation).await;
+        let hint = self
+            .repo_root
+            .get()
+            .or_else(|| self.workspace_root.get())
+            .cloned()
+            .ok_or_else(|| Error::invalid_params("no project root".to_owned()))?;
+        let message = tokio::task::spawn_blocking(move || {
+            let repo = LidRepo::discover(&hint).map_err(|e| navigator::load_error(&e))?;
+            command.run(&repo).map_err(|e| navigator::edit_error(&e))
+        })
+        .await
+        .map_err(|e| internal(format!("edit task failed: {e}")))??;
+        // Until the edit is in the cached snapshot, the next request would
+        // validate against a stale one: retry past superseding reloads.
+        loop {
+            let generation = self.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            if self.reload_now(generation).await != Reload::Superseded {
+                break;
+            }
+        }
         Ok(serde_json::json!({ "message": message }))
     }
 
@@ -584,6 +628,9 @@ impl State {
 impl LidServer {
     /// `lid/graph`: the project as the Navigator draws it.
     pub(crate) async fn graph(&self, params: GraphParams) -> Result<lid_core::navigator::Graph> {
+        if let Some(message) = self.last_load_error.lock().await.clone() {
+            return Err(internal(message));
+        }
         let repo = self.navigator_repo(params.root.as_ref()).await?;
         Ok(lid_core::navigator::build_graph(&repo))
     }
@@ -818,8 +865,10 @@ impl LanguageServer for LidServer {
             .into_iter()
             .next()
             .ok_or_else(|| Error::invalid_params("expected one object argument".to_owned()))?;
-        self.run_navigator_command(&params.command, argument)
+        let state = Arc::clone(&self.state);
+        tokio::spawn(state.run_navigator_command(params.command, argument))
             .await
+            .map_err(|e| internal(format!("command task failed: {e}")))?
             .map(Some)
     }
 

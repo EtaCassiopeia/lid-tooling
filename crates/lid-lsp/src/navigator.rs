@@ -229,12 +229,12 @@ impl Command {
     }
 }
 
-/// Validation failures are `InvalidParams`; a failed write is
-/// `InternalError`.
+/// Validation failures are `InvalidParams`. A failed write or a malformed
+/// `index.yaml` is the project's fault, not the request's: `InternalError`.
 #[must_use]
 pub fn edit_error(e: &EditError) -> Error {
     match e {
-        EditError::Io(_) => {
+        EditError::Io(_) | EditError::InvalidIndex(_) => {
             let mut err = Error::internal_error();
             err.message = e.to_string().into();
             err

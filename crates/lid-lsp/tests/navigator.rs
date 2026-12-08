@@ -99,7 +99,16 @@ struct Session {
 }
 
 impl Session {
+    /// Start with `root` as the workspace and wait for the startup
+    /// `lid/graphChanged`, so later waits see only newer ones.
     fn start(root: &Path) -> Self {
+        let s = Self::start_at(Some(root));
+        s.wait_graph_changed(0);
+        s
+    }
+
+    /// Start with an optional workspace root, without waiting.
+    fn start_at(root: Option<&Path>) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lid-lsp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -124,10 +133,11 @@ impl Session {
             notifications: RefCell::new(Vec::new()),
             init: Value::Null,
         };
-        let init = s.request(
-            "initialize",
-            &json!({"capabilities": {}, "rootUri": uri(root)}),
+        let params = root.map_or_else(
+            || json!({"capabilities": {}}),
+            |r| json!({"capabilities": {}, "rootUri": uri(r)}),
         );
+        let init = s.request("initialize", &params);
         s.init = init["result"].clone();
         s.notify("initialized", &json!({}));
         s
@@ -204,6 +214,13 @@ impl Session {
                 self.notifications.borrow_mut().push(msg);
             }
         }
+    }
+
+    fn watched(&mut self, path: &Path) {
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            &json!({"changes": [{"uri": uri(path), "type": 2}]}),
+        );
     }
 
     fn graph_changed_count(&self) -> usize {
@@ -352,10 +369,151 @@ fn external_write_with_watched_files_event_sends_graph_changed() {
     let mut s = Session::start(&p.root);
     let seen = s.graph_changed_count();
     fs::write(p.index(), INDEX.replace("PARTIAL", "BROKEN")).unwrap();
-    s.notify(
-        "workspace/didChangeWatchedFiles",
-        &json!({"changes": [{"uri": uri(&p.index()), "type": 2}]}),
-    );
+    s.watched(&p.index());
     s.wait_graph_changed(seen);
     assert_eq!(status_of(&s.graph(), "billing"), "BROKEN");
+}
+
+fn node<'a>(graph: &'a Value, id: &str) -> &'a Value {
+    graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == id)
+        .unwrap_or_else(|| panic!("no node {id}"))
+}
+
+fn spec_items(graph: &Value, id: &str) -> Vec<(String, String)> {
+    node(graph, id)["specItems"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|i| {
+                    (
+                        i["id"].as_str().unwrap().to_owned(),
+                        i["marker"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn add_spec_and_set_spec_status_round_trip_through_the_graph() {
+    let p = Project::new();
+    let mut s = Session::start(&p.root);
+    let resp = s.command(
+        "lid.navigator.addSpec",
+        &json!({"segmentId": "auth", "specId": "AUTH-001", "text": "login works"}),
+    );
+    assert!(resp["error"].is_null(), "{resp}");
+    assert_eq!(
+        spec_items(&s.graph(), "auth"),
+        [("AUTH-001".to_owned(), "open".to_owned())]
+    );
+
+    let resp = s.command(
+        "lid.navigator.setSpecStatus",
+        &json!({"specId": "AUTH-001", "status": "implemented"}),
+    );
+    assert!(resp["error"].is_null(), "{resp}");
+    assert_eq!(
+        spec_items(&s.graph(), "auth"),
+        [("AUTH-001".to_owned(), "done".to_owned())]
+    );
+
+    let resp = s.command(
+        "lid.navigator.setSpecStatus",
+        &json!({"specId": "AUTH-999", "status": "open"}),
+    );
+    assert_eq!(resp["error"]["code"], -32602, "{resp}");
+}
+
+#[test]
+fn remove_connection_drops_both_sides() {
+    let p = Project::new();
+    let mut s = Session::start(&p.root);
+    let resp = s.command(
+        "lid.navigator.removeConnection",
+        &json!({"kind": "blocks", "segmentId": "auth", "target": "billing"}),
+    );
+    assert!(resp["error"].is_null(), "{resp}");
+    let on_disk = fs::read_to_string(p.index()).unwrap();
+    assert!(!on_disk.contains("blocks: [billing]"), "{on_disk}");
+    assert!(!on_disk.contains("blockedBy: [auth]"), "{on_disk}");
+    assert_eq!(s.graph()["edges"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn graph_root_hint_discovers_the_project_before_any_repo_is_loaded() {
+    let p = Project::new();
+    let mut s = Session::start_at(None);
+    let hint = p.root.join("docs/arrows/auth.md");
+    let resp = s.request("lid/graph", &json!({"root": uri(&hint)}));
+    assert!(resp["error"].is_null(), "{resp}");
+    assert_eq!(resp["result"]["nodes"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn graph_reports_a_load_error_until_the_index_is_fixed() {
+    let p = Project::new();
+    let mut s = Session::start(&p.root);
+    let seen = s.graph_changed_count();
+    fs::write(p.index(), "schema_version: 2\narrows: [\n").unwrap();
+    s.watched(&p.index());
+    s.wait_graph_changed(seen);
+    let resp = s.request("lid/graph", &json!({}));
+    assert!(resp["error"].is_object(), "{resp}");
+    assert_ne!(resp["error"]["message"].as_str().unwrap(), "");
+
+    let seen = s.graph_changed_count();
+    fs::write(p.index(), INDEX).unwrap();
+    s.watched(&p.index());
+    s.wait_graph_changed(seen);
+    assert_eq!(s.graph()["nodes"].as_array().unwrap().len(), 2);
+}
+
+/// A reload superseded by the client's watcher (reporting the server's own
+/// write) must not leave the cached repo behind the disk: the next command
+/// has to see the first one's spec.
+#[test]
+fn a_command_after_a_superseded_reload_sees_the_previous_edit() {
+    let p = Project::new();
+    // Large spec files slow every load, so the watcher events land
+    // while the command's reload is running.
+    let dir = p.root.join("docs/intent/billing");
+    fs::create_dir_all(&dir).unwrap();
+    for k in 0..40 {
+        let mut body = String::new();
+        for j in 0..200 {
+            use std::fmt::Write as _;
+            let _ = writeln!(body, "- [ ] **X{k}-{j:03}**: thing {j}");
+        }
+        fs::write(dir.join(format!("x{k}-specs.md")), body).unwrap();
+    }
+    let mut s = Session::start(&p.root);
+    let first = s.send_request(
+        "workspace/executeCommand",
+        Some(&json!({"command": "lid.navigator.addSpec",
+            "arguments": [{"segmentId": "auth", "specId": "AUTH-001", "text": "one"}]})),
+    );
+    for _ in 0..40 {
+        s.watched(&p.index());
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let r1 = s.await_response(first);
+    assert!(r1["error"].is_null(), "{r1}");
+    let r2 = s.command(
+        "lid.navigator.addSpec",
+        &json!({"segmentId": "auth", "specId": "AUTH-001", "text": "two"}),
+    );
+    assert_eq!(r2["error"]["code"], -32602, "{r2}");
+    assert!(
+        r2["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("AUTH-001")
+    );
 }
