@@ -49,6 +49,50 @@ kotlin {
     jvmToolchain(21)
 }
 
+// The Intent Navigator page is extensions/navigator-ui, shared with the VS Code
+// extension: build it with npm (Node is a build requirement) and ship
+// dist/navigator.js as the resource navigator/navigator.js.
+val navigatorUi: Directory = layout.projectDirectory.dir("../navigator-ui")
+val npm = if (System.getProperty("os.name").lowercase().contains("windows")) "npm.cmd" else "npm"
+
+val installNavigatorUi by tasks.registering(Exec::class) {
+    description = "Installs extensions/navigator-ui's locked dependencies."
+    workingDir = navigatorUi.asFile
+    commandLine(npm, "ci")
+    inputs.files(navigatorUi.file("package.json"), navigatorUi.file("package-lock.json"))
+    // npm writes this file on every install; it stands in for node_modules.
+    outputs.file(navigatorUi.file("node_modules/.package-lock.json"))
+}
+
+val buildNavigatorUi by tasks.registering(Exec::class) {
+    description = "Builds the shared Intent Navigator page (extensions/navigator-ui)."
+    group = "build"
+    dependsOn(installNavigatorUi)
+    workingDir = navigatorUi.asFile
+    commandLine(npm, "run", "build")
+    inputs.dir(navigatorUi.dir("src"))
+    inputs.files(
+        navigatorUi.file("package.json"),
+        navigatorUi.file("package-lock.json"),
+        navigatorUi.file("tsconfig.json"),
+    )
+    outputs.file(navigatorUi.file("dist/navigator.js"))
+}
+
+tasks.processResources {
+    from(buildNavigatorUi) {
+        into("navigator")
+    }
+}
+
+// NavigatorBridgeTest checks the built bundle can be inlined in the panel's shell.
+tasks.test {
+    dependsOn(buildNavigatorUi)
+    val bundle = navigatorUi.file("dist/navigator.js").asFile
+    inputs.file(bundle)
+    systemProperty("lid.navigatorBundle", bundle.path)
+}
+
 // Bundle the lid-lsp binary (populated by CI) into the plugin zip
 // so end-users need no separate install.  The server/ dir is .gitignored
 // locally; the release pipeline copies the platform binary before buildPlugin.

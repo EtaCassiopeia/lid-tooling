@@ -172,6 +172,8 @@ jobs:
              "dist/lid-vscode-${{ matrix.vsce_target }}.vsix"
 
       # ── IntelliJ plugin ──────────────────────────────────────────────────
+      # Node (set up above) is needed too: buildPlugin builds the shared
+      # Navigator page in extensions/navigator-ui with npm.
 
       - uses: actions/setup-java@v5
         with:
@@ -309,6 +311,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      # The Gradle build runs npm for the shared Navigator page (extensions/navigator-ui).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: extensions/navigator-ui/package-lock.json
 
       - uses: actions/download-artifact@v8
         with:

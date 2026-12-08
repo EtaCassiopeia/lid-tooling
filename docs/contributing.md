@@ -43,13 +43,15 @@ npx @vscode/vsce package --skip-license
 
 ### IntelliJ plugin
 
+Needs JDK 21+ and Node with npm: Gradle builds the shared Navigator page in `extensions/navigator-ui` (`npm ci`, then `npm run build`).
+
 ```sh
 # Bundle lid-lsp first (CI copies the binary; locally you must do this)
 cargo build --release --bin lid-lsp
 cp target/release/lid-lsp extensions/intellij/server/lid-lsp
 
 cd extensions/intellij
-./gradlew test           # JUnit unit tests (YAML helpers)
+./gradlew test           # JUnit unit tests
 ./gradlew buildPlugin    # → build/distributions/lid-intellij-<version>.zip
 ./gradlew runIde         # launch a sandboxed IDE for manual testing
 ./gradlew verifyPlugin   # IDE compatibility check
