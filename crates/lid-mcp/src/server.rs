@@ -3,8 +3,8 @@ use std::sync::Arc;
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{ServerCapabilities, ServerInfo},
-    tool, tool_router,
+    model::{Implementation, ServerCapabilities, ServerInfo},
+    tool, tool_handler, tool_router,
 };
 
 use crate::registry::RepoRegistry;
@@ -27,7 +27,7 @@ use crate::tools::{
 #[derive(Clone)]
 pub struct LidMcpServer {
     registry: Arc<RepoRegistry>,
-    #[allow(dead_code)] // required by #[tool_router] macro; accessed via generated code
+    /// Read by the methods `#[tool_handler]` generates on `ServerHandler`.
     tool_router: ToolRouter<Self>,
 }
 
@@ -228,12 +228,19 @@ impl LidMcpServer {
     }
 }
 
+// `tool_handler` routes tools/list and tools/call to the router `#[tool_router]`
+// builds; without it the trait's defaults answer with no tools. The macro
+// generates an async `get_tool` with nothing to await.
+#[allow(clippy::unused_async_trait_impl)]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for LidMcpServer {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "LID MCP server — navigate and modify LID (Linked-Intent Development) projects. \
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("lid-mcp", env!("CARGO_PKG_VERSION")))
+            .with_instructions(
+                "LID MCP server — navigate and modify LID (Linked-Intent Development) projects. \
                  Call lid_discover first to register a project, then use the other tools. \
                  All tools accept `project_root` as the canonical root returned by lid_discover.",
-        )
+            )
     }
 }

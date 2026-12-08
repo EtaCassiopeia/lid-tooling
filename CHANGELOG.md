@@ -42,6 +42,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- `lid-mcp` now exposes its tools. Since 0.2.0 `tools/list` returned an
+  empty list and every `tools/call` was rejected as an unknown method, so
+  agents saw the server but could not use it. The server also reports
+  itself as `lid-mcp` with the release version in `serverInfo` instead of
+  the MCP library's name.
 - Editor positions from `lid-lsp` are now UTF-16 columns, as LSP requires, instead of UTF-8 byte offsets. On lines with non-ASCII text before a `@spec` citation (an accented word, an em dash), squiggles, hover ranges and rename edits now land on the spec ID, and hover, go to definition, references and rename find the ID under the cursor. Completion no longer crashes the server when the cursor follows a multi-byte character.
 
 - Intent Navigator (VS Code and IntelliJ): status dropdowns, filters, badges and

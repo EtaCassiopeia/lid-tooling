@@ -89,7 +89,7 @@ The check re-runs when a file is saved in Orca's editor, when an agent finishes 
 
 | Feature | In Orca |
 |---------|---------|
-| `lid-mcp` tools for agents | Yes — all 13 tools, for every agent Orca launches |
+| `lid-mcp` tools for agents | Yes — every tool, for every agent Orca launches |
 | Intent Navigator | Yes, read-only |
 | `lidc check` result | Status bar item; details in a terminal |
 | Diagnostics, hover, go-to-definition, references, rename, completion | No |
