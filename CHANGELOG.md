@@ -134,6 +134,16 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- MCP: `lid_add_segment` with `children` keeps the comments and layout of
+  `index.yaml` when it back-fills `parent:` on the children; it rewrote the
+  whole file. It also no longer overwrites an existing `*-specs.md` or
+  `*-design.md` when it scaffolds a segment's intent files.
+- MCP: segment edits no longer report success for a change they did not
+  make. `lid_add_segment` with an unknown `parent` or child, and a
+  connection removal where neither side lists the other, are now errors.
+  Edits work on `index.yaml` files with CRLF line endings, block-form
+  lists and multi-line `next`/`drift` values, and a `detail` that points
+  outside the repo is refused.
 - IntelliJ: diagnostics no longer stay stale after an edit is reverted.
   LSP4IJ 0.9.0 showed a publish by restarting highlighting, and IntelliJ
   2024.3 can lose that restart, so the editor kept the previous highlights

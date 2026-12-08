@@ -33,7 +33,25 @@ pub enum Status {
     Merged,
 }
 
+/// Error from parsing a status string that names no [`Status`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid status: {0}")]
+pub struct ParseStatusError(pub String);
+
 impl Status {
+    /// Every status, in declaration order.
+    pub const ALL: [Status; 9] = [
+        Self::Unmapped,
+        Self::Mapped,
+        Self::Audited,
+        Self::Ok,
+        Self::Partial,
+        Self::Broken,
+        Self::Stale,
+        Self::Obsolete,
+        Self::Merged,
+    ];
+
     /// Return the canonical `SCREAMING_SNAKE_CASE` string matching the serde representation.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -48,6 +66,20 @@ impl Status {
             Self::Obsolete => "OBSOLETE",
             Self::Merged => "MERGED",
         }
+    }
+}
+
+impl std::str::FromStr for Status {
+    type Err = ParseStatusError;
+
+    /// Case-insensitive parse of the canonical status names. The error
+    /// carries the input uppercased.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let upper = s.to_uppercase();
+        Self::ALL
+            .into_iter()
+            .find(|st| st.as_str() == upper)
+            .ok_or(ParseStatusError(upper))
     }
 }
 
@@ -294,6 +326,47 @@ mod tests {
             let back: Status = serde_json::from_str(&s).unwrap();
             assert_eq!(v, back);
         }
+    }
+
+    #[test]
+    fn status_from_str_accepts_every_status_in_any_case() {
+        assert_eq!(Status::ALL.len(), 9);
+        for v in Status::ALL {
+            let upper = v.as_str();
+            assert_eq!(upper.parse::<Status>().unwrap(), v);
+            assert_eq!(upper.to_lowercase().parse::<Status>().unwrap(), v);
+            let mixed: String = upper
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c
+                    } else {
+                        c.to_ascii_lowercase()
+                    }
+                })
+                .collect();
+            assert_eq!(mixed.parse::<Status>().unwrap(), v);
+        }
+    }
+
+    #[test]
+    fn status_from_str_rejects_unknown_with_uppercased_input() {
+        let err = "nope".parse::<Status>().unwrap_err();
+        assert_eq!(err, ParseStatusError("NOPE".to_owned()));
+        assert_eq!(err.to_string(), "invalid status: NOPE");
+    }
+
+    #[test]
+    fn status_all_is_in_declaration_order() {
+        let names: Vec<&str> = Status::ALL.iter().map(|s| s.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "UNMAPPED", "MAPPED", "AUDITED", "OK", "PARTIAL", "BROKEN", "STALE", "OBSOLETE",
+                "MERGED"
+            ]
+        );
     }
 
     #[test]

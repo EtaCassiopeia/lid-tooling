@@ -8,13 +8,18 @@
 //! supports.
 
 pub mod checks;
+pub mod edit;
 pub mod error;
 pub mod model;
+pub mod navigator;
 pub mod parse;
 pub mod repo;
 pub mod scaffold;
 pub mod spec_ids;
 pub mod store;
+
+#[cfg(test)]
+mod test_support;
 
 pub use checks::{Category, Check, CheckId, Finding, Location, Severity};
 pub use error::{LidError, Result};

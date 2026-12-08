@@ -60,12 +60,13 @@ pub fn suggest_prefix(segment_id: &str, existing_prefixes: &[&str]) -> String {
 /// folder: `docs/intent/{parent}/{seg}/`. Otherwise they go at the flat
 /// top-level location: `docs/intent/{seg}/`.
 ///
-/// Creates:
+/// Creates, when missing:
 /// - `docs/intent/[{parent}/]{seg}/`
 /// - `…/{seg}-specs.md`  — empty spec list with `prefix:` frontmatter
 /// - `…/{seg}-design.md` — minimal design stub
 ///
-/// Returns the paths of the two files written.
+/// Existing files are never overwritten, so hand-written specs survive a
+/// re-scaffold. Returns only the paths it wrote (empty when both existed).
 ///
 /// # Errors
 ///
@@ -75,31 +76,46 @@ pub fn scaffold_intent_dir(
     parent: Option<&str>,
     segment_id: &str,
     spec_prefix: &str,
-) -> Result<[PathBuf; 2], std::io::Error> {
+) -> Result<Vec<PathBuf>, std::io::Error> {
     let intent_dir = match parent {
         Some(p) => root.join("docs").join("intent").join(p).join(segment_id),
         None => root.join("docs").join("intent").join(segment_id),
     };
     std::fs::create_dir_all(&intent_dir)?;
 
-    let specs_path = intent_dir.join(format!("{segment_id}-specs.md"));
-    std::fs::write(
-        &specs_path,
-        format!("---\nprefix: {spec_prefix}\n---\n\n# {segment_id} specs\n"),
-    )?;
-
-    let design_path = intent_dir.join(format!("{segment_id}-design.md"));
-    std::fs::write(
-        &design_path,
-        format!(
-            "# {segment_id} design\n\n\
-             ## Overview\n\n\
-             <!-- Describe the design for {segment_id} here. -->\n\n\
-             ## Decisions\n"
+    let files = [
+        (
+            intent_dir.join(format!("{segment_id}-specs.md")),
+            format!("---\nprefix: {spec_prefix}\n---\n\n# {segment_id} specs\n"),
         ),
-    )?;
+        (
+            intent_dir.join(format!("{segment_id}-design.md")),
+            format!(
+                "# {segment_id} design\n\n\
+                 ## Overview\n\n\
+                 <!-- Describe the design for {segment_id} here. -->\n\n\
+                 ## Decisions\n"
+            ),
+        ),
+    ];
 
-    Ok([specs_path, design_path])
+    let mut written = Vec::new();
+    for (path, content) in files {
+        // create_new makes "skip if present" atomic rather than check-then-write.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                std::io::Write::write_all(&mut f, content.as_bytes())?;
+                written.push(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(written)
 }
 
 /// Create a stub arrow doc at `docs/arrows/{detail}` if it does not already exist.
@@ -319,13 +335,35 @@ mod tests {
     #[test]
     fn scaffold_intent_dir_creates_files() {
         let dir = tempfile::tempdir().unwrap();
-        let [specs, design] = scaffold_intent_dir(dir.path(), None, "auth", "USH-AUTH").unwrap();
+        let written = scaffold_intent_dir(dir.path(), None, "auth", "USH-AUTH").unwrap();
+        assert_eq!(written.len(), 2, "{written:?}");
+        let (specs, design) = (&written[0], &written[1]);
         assert!(specs.exists());
         assert!(design.exists());
-        let specs_content = std::fs::read_to_string(&specs).unwrap();
+        let specs_content = std::fs::read_to_string(specs).unwrap();
         assert!(specs_content.contains("prefix: USH-AUTH"));
-        let design_content = std::fs::read_to_string(&design).unwrap();
+        let design_content = std::fs::read_to_string(design).unwrap();
         assert!(design_content.contains("## Overview"));
+    }
+
+    #[test]
+    fn scaffold_intent_dir_keeps_existing_files_and_returns_only_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let intent = dir.path().join("docs/intent/auth");
+        std::fs::create_dir_all(&intent).unwrap();
+        std::fs::write(intent.join("auth-specs.md"), "hand written\n").unwrap();
+
+        let written = scaffold_intent_dir(dir.path(), None, "auth", "AUTH").unwrap();
+
+        assert_eq!(written, vec![intent.join("auth-design.md")]);
+        assert_eq!(
+            std::fs::read_to_string(intent.join("auth-specs.md")).unwrap(),
+            "hand written\n"
+        );
+        assert_eq!(
+            scaffold_intent_dir(dir.path(), None, "auth", "AUTH").unwrap(),
+            Vec::<PathBuf>::new()
+        );
     }
 
     #[test]

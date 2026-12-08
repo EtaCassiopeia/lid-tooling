@@ -1,3 +1,4 @@
+use lid_core::edit::EditError;
 use rmcp::model::ErrorData;
 use thiserror::Error;
 
@@ -33,11 +34,32 @@ pub enum McpToolError {
     #[error("invalid status: {0}")]
     InvalidStatus(String),
 
+    #[error("{0}")]
+    InvalidInput(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+}
 
-    #[error("yaml error: {0}")]
-    Yaml(String),
+impl From<EditError> for McpToolError {
+    fn from(e: EditError) -> Self {
+        match e {
+            EditError::InvalidSegmentId(s) => Self::InvalidSegmentId(s),
+            EditError::InvalidSpecId(s) => Self::InvalidSpecId(s),
+            EditError::InvalidStatus(s) => Self::InvalidStatus(s),
+            EditError::DuplicateSegment(s) => Self::DuplicateSegment(s),
+            EditError::DuplicateSpec(s) => Self::DuplicateSpec(s),
+            EditError::SegmentNotFound(s) => Self::SegmentNotFound(s),
+            EditError::SpecNotFound(s) => Self::SpecNotFound(s),
+            e @ EditError::PrefixMismatch { .. } => Self::InvalidSpecId(e.to_string()),
+            e @ (EditError::InvalidDetail(_)
+            | EditError::InvalidSpecText(_)
+            | EditError::InvalidIndex(_)
+            | EditError::InvalidRelation(_)
+            | EditError::ConnectionNotFound { .. }) => Self::InvalidInput(e.to_string()),
+            EditError::Io(e) => Self::Io(e),
+        }
+    }
 }
 
 impl From<McpToolError> for ErrorData {
