@@ -97,6 +97,19 @@ cd extensions/intellij
 
 ---
 
+## Orca
+
+The Orca plugin offers `lid-mcp` to the agents Orca launches. Install `lid-mcp` first ([below](#cli--mcp-server)), then:
+
+```sh
+git clone https://github.com/EtaCassiopeia/lid-tooling
+orca plugin install "$PWD/lid-tooling/extensions/orca"
+```
+
+Orca prints an approval fingerprint; re-run with `--approve <fingerprint>`. See [Orca Plugin]({{ site.baseurl }}/orca).
+
+---
+
 ## CLI + MCP server
 
 ### macOS / Linux — Homebrew
