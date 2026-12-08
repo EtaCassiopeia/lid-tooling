@@ -49,19 +49,22 @@ jobs:
     name: Orca plugin
     runs-on: ubuntu-latest
     env:
-      # Orca release whose CLI validates the manifest. Bump the version and its checksum together.
+      # Orca release whose CLI validates and tests the plugin. Bump the version and its checksum
+      # together. The desktop package is used because the smaller server tarball ships the CLI
+      # without the plugin test harness and typings.
       ORCA_VERSION: 1.4.295
-      ORCA_SHA256: 0b2e07f1a57e141bda30e90a5ba472f3eb98700fd6457bc5c0b332bf90dabbb9
+      ORCA_SHA256: 03ccd1f6b2837ff0fd6637462bce297acdbd499900efd2c2e22d03c4edffb36e
     steps:
       - uses: actions/checkout@v5
 
       - name: Download the Orca CLI
         run: |
-          curl -fsSL -o orca-server.tar.gz \
-            "https://github.com/stablyai/orca/releases/download/v${ORCA_VERSION}/orca-server-linux-x64.tar.gz"
-          echo "${ORCA_SHA256}  orca-server.tar.gz" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/orca"
-          tar -xzf orca-server.tar.gz -C "$RUNNER_TEMP/orca" --strip-components=1
+          curl -fsSL -o orca.deb \
+            "https://github.com/stablyai/orca/releases/download/v${ORCA_VERSION}/orca-ide_${ORCA_VERSION}_amd64.deb"
+          echo "${ORCA_SHA256}  orca.deb" | sha256sum --check
+          dpkg-deb -x orca.deb "$RUNNER_TEMP/orca"
+          rm orca.deb
+          echo "ORCA=$RUNNER_TEMP/orca/opt/Orca/resources/bin/orca-ide" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v5
         with:
@@ -86,16 +89,16 @@ jobs:
 
       - name: orca plugin validate
         run: |
-          "$RUNNER_TEMP/orca/bin/orca-ide" plugin validate extensions/orca
+          "$ORCA" plugin validate extensions/orca
 
       - name: orca plugin test
         run: |
-          "$RUNNER_TEMP/orca/bin/orca-ide" plugin test extensions/orca
+          "$ORCA" plugin test extensions/orca
 
       - name: Type-check the worker
         working-directory: extensions/orca
         run: |
-          "$RUNNER_TEMP/orca/bin/orca-ide" plugin types .
+          "$ORCA" plugin types .
           ../vscode/node_modules/.bin/tsc -p .
 
       - name: Server command matches the lid-mcp binary
