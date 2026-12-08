@@ -97,6 +97,25 @@ pub fn find_spec_line_match(line: &str) -> Option<SpecLineMatch> {
     })
 }
 
+/// The `prefix:` value of `content`'s leading `---` frontmatter block, or
+/// `None` when there is no such block, no `prefix:` in it, or the value is
+/// blank. A `prefix:` line outside the block does not count; of repeated
+/// `prefix:` keys the last wins, as in [`parse_spec_file`].
+#[must_use]
+pub fn frontmatter_prefix(content: &str) -> Option<String> {
+    let mut lines = super::strip_bom(content).lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    lines
+        .take_while(|l| l.trim() != "---")
+        .filter_map(|l| l.strip_prefix("prefix:"))
+        .last()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
 /// Every spec line in `content` that Markdown renders as content, with its
 /// 0-based line index.
 ///
@@ -639,6 +658,34 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frontmatter_prefix_reads_the_leading_block_only() {
+        assert_eq!(
+            frontmatter_prefix("---\nprefix: AUTH\n---\n# x\n").as_deref(),
+            Some("AUTH")
+        );
+        assert_eq!(
+            frontmatter_prefix("\u{feff}---\nprefix:  BILL \n---\n").as_deref(),
+            Some("BILL")
+        );
+        assert_eq!(frontmatter_prefix("# x\nprefix: AUTH\n"), None);
+        assert_eq!(
+            frontmatter_prefix("---\ntitle: t\n---\nprefix: AUTH\n"),
+            None
+        );
+        assert_eq!(frontmatter_prefix("---\nprefix:\n---\n"), None);
+        assert_eq!(frontmatter_prefix(""), None);
+        assert_eq!(
+            frontmatter_prefix("---\r\nprefix: AUTH\r\n---\r\n").as_deref(),
+            Some("AUTH")
+        );
+        // A repeated key: the last one wins, as in `parse_spec_file`.
+        assert_eq!(
+            frontmatter_prefix("---\nprefix: A\nprefix: B\n---\n").as_deref(),
+            Some("B")
+        );
+    }
 
     fn parse(content: &str) -> Result<SpecFile> {
         parse_spec_file(content, Path::new("<inline>.md"))

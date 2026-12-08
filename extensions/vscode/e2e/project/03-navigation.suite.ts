@@ -122,6 +122,29 @@ suite('navigation', () => {
         }
     });
 
+    test('starting a spec line offers the next free spec ID', async () => {
+        const editor = await open(SPECS);
+        const end = editor.document.lineAt(editor.document.lineCount - 1).range.end;
+        await editor.edit((e) => e.insert(end, '\n- [ ] **'));
+        const pos = editor.document.lineAt(editor.document.lineCount - 1).range.end;
+        try {
+            const item = await waitFor('next-ID completion', async () => {
+                const l = await vscode.commands.executeCommand<vscode.CompletionList>(
+                    'vscode.executeCompletionItemProvider',
+                    editor.document.uri,
+                    pos,
+                    '*',
+                );
+                return l.items.find((i) => (typeof i.label === 'string' ? i.label : i.label.label) === 'AUTH-005');
+            });
+            assert.ok(item.insertText instanceof vscode.SnippetString, `snippet expected: ${String(item.insertText)}`);
+            assert.strictEqual(item.insertText.value, 'AUTH-005**: The system shall $0');
+        } finally {
+            await vscode.commands.executeCommand('undo');
+            await vscode.commands.executeCommand('workbench.action.files.revert');
+        }
+    });
+
     test('workspace symbol search finds spec IDs', async () => {
         await open('src/auth.ts');
         const syms = await waitFor('workspace symbols', async () => {

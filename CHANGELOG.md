@@ -8,6 +8,15 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- `lid-lsp` completes the next free spec ID on a new spec line: after
+  `- [ ] **` (or `[x]`, `[D]`) in a `docs/intent/**/*-specs.md` file it
+  offers e.g. `AUTH-005**: The system shall `, as a snippet when the editor
+  accepts snippets. The prefix comes from the file's `prefix:` frontmatter,
+  else its most frequent ID prefix, else its path. The number is the highest
+  in use across the project and the unsaved buffer plus one (IDs are never
+  reused), padded like the existing IDs. `*` is a new completion trigger
+  character. `lid-core`: new `spec_ids::{infer_file_prefix, next_spec_id}`
+  and `parse::markdown::frontmatter_prefix`.
 - Orca plugin (`extensions/orca`): offers `lid-mcp` to every agent
   [Orca](https://github.com/stablyai/orca) launches, and adds a read-only
   Intent Navigator panel and a status bar item with the `lidc check` result,

@@ -28,6 +28,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lid_core::{DocStore, LidRepo};
 use tokio::sync::{OnceCell, RwLock};
@@ -60,6 +61,9 @@ pub struct LidServer {
     /// Path used as the starting hint for repo discovery, cached on
     /// first successful load so reloads know where to look.
     repo_root: OnceCell<PathBuf>,
+    /// Whether the client accepts snippet completions, from `initialize`.
+    /// The LSP spec forbids sending snippets to a client that did not say so.
+    snippet_support: AtomicBool,
 }
 
 impl LidServer {
@@ -69,6 +73,7 @@ impl LidServer {
             store: DocStore::new(),
             repo: RwLock::new(None),
             repo_root: OnceCell::new(),
+            snippet_support: AtomicBool::new(false),
         }
     }
 
@@ -190,7 +195,15 @@ impl LidServer {
 
 #[tower_lsp::async_trait]
 impl LanguageServer for LidServer {
-    async fn initialize(&self, _params: InitializeParams) -> Result<InitializeResult> {
+    async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
+        let snippets = params
+            .capabilities
+            .text_document
+            .and_then(|t| t.completion)
+            .and_then(|c| c.completion_item)
+            .and_then(|i| i.snippet_support)
+            .unwrap_or(false);
+        self.snippet_support.store(snippets, Ordering::Relaxed);
         let capabilities = ServerCapabilities {
             text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
             hover_provider: Some(HoverProviderCapability::Simple(true)),
@@ -202,7 +215,8 @@ impl LanguageServer for LidServer {
                 work_done_progress_options: WorkDoneProgressOptions::default(),
             })),
             completion_provider: Some(CompletionOptions {
-                trigger_characters: Some(vec![" ".into(), ",".into()]),
+                // `*` ends the `**` that opens a new spec line's ID.
+                trigger_characters: Some(vec![" ".into(), ",".into(), "*".into()]),
                 ..CompletionOptions::default()
             }),
             ..ServerCapabilities::default()
@@ -365,6 +379,7 @@ impl LanguageServer for LidServer {
             uri.as_str(),
             &doc.text,
             position,
+            self.snippet_support.load(Ordering::Relaxed),
         ))
     }
 
