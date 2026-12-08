@@ -143,8 +143,13 @@ class NavigatorBridgeTest {
 
     private fun unavailable(message: String) = NavigatorBridge.serverUnavailable(message)
 
-    private fun availability(status: ServerStatus?, enabled: Boolean = true, startRequested: Boolean = false, caps: ServerCapabilities? = null) =
-        NavigatorBridge.availability(status, enabled, startRequested, caps)
+    private fun availability(
+        status: ServerStatus?,
+        enabled: Boolean = true,
+        startRequested: Boolean = false,
+        caps: ServerCapabilities? = null,
+        graphShown: Boolean = false,
+    ) = NavigatorBridge.availability(status, enabled, startRequested, caps, graphShown)
 
     @Test
     fun `a started Navigator-capable server gets the graph`() {
@@ -182,10 +187,52 @@ class NavigatorBridgeTest {
     }
 
     @Test
-    fun `a disabled server says so whatever its status`() {
+    fun `a disabled server says so whatever its status, graph or not`() {
         for (status in listOf(ServerStatus.none, ServerStatus.stopped, ServerStatus.started)) {
-            assertEquals(unavailable(NavigatorBridge.SERVER_DISABLED), availability(status, enabled = false, startRequested = true, caps = navigatorCaps), "$status")
+            for (graphShown in listOf(false, true)) {
+                assertEquals(
+                    unavailable(NavigatorBridge.SERVER_DISABLED),
+                    availability(status, enabled = false, startRequested = true, caps = navigatorCaps, graphShown = graphShown),
+                    "$status, graphShown=$graphShown",
+                )
+            }
         }
+    }
+
+    @Test
+    fun `an idle stop of an enabled server leaves a shown graph alone`() {
+        for (status in listOf(ServerStatus.stopping, ServerStatus.stopped, ServerStatus.none)) {
+            assertNull(availability(status, graphShown = true), status.name)
+        }
+    }
+
+    @Test
+    fun `a restart under a shown graph does not post starting`() {
+        for (status in listOf(ServerStatus.starting, ServerStatus.installing)) {
+            assertNull(availability(status, startRequested = true, graphShown = true), status.name)
+        }
+        assertNull(availability(ServerStatus.started, caps = null, graphShown = true))
+    }
+
+    @Test
+    fun `started again under a shown graph refreshes it once`() {
+        assertEquals(NavigatorBridge.graphChanged(), availability(ServerStatus.started, caps = navigatorCaps, graphShown = true))
+        assertEquals(unavailable(NavigatorBridge.SERVER_UNSUPPORTED), availability(ServerStatus.started, caps = oldCaps, graphShown = true))
+    }
+
+    @Test
+    fun `an unregistered server is not running even under a graph`() {
+        assertEquals(unavailable(NavigatorBridge.SERVER_NOT_RUNNING), availability(null, graphShown = true))
+    }
+
+    @Test
+    fun `a request to an enabled server goes through getLanguageServer, which starts it if down`() {
+        assertEquals(RequestRoute.StartIfNeeded, NavigatorBridge.requestRoute(enabled = true))
+    }
+
+    @Test
+    fun `a request to a disabled server is refused with the disabled message`() {
+        assertEquals(RequestRoute.Refuse(NavigatorBridge.SERVER_DISABLED), NavigatorBridge.requestRoute(enabled = false))
     }
 
     // ── The real bundle ──────────────────────────────────────────────────────

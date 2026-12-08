@@ -37,6 +37,14 @@ sealed interface LspCall {
     data class Rejected(val message: String) : LspCall
 }
 
+/** Where a page request goes; see [NavigatorBridge.requestRoute]. */
+sealed interface RequestRoute {
+    data object StartIfNeeded : RequestRoute
+
+    /** Answered with `lspError` [message], not sent. */
+    data class Refuse(val message: String) : RequestRoute
+}
+
 object NavigatorBridge {
     /** The only requests the page may send to the language server. */
     val LSP_METHODS: Set<String> = setOf("lid/graph", "workspace/executeCommand")
@@ -116,31 +124,46 @@ object NavigatorBridge {
 
     /**
      * What the page should be told about the server: the `graphChanged` or
-     * `serverUnavailable` message to post.
+     * `serverUnavailable` message to post, or null to post nothing.
      *
      * [status] is LSP4IJ's status for the server (null when it is not
      * registered), [enabled] whether its definition is enabled (a server the
-     * user stopped, or disabled in settings, is not), [startRequested] whether
-     * this panel has just started it and is waiting for it, and [capabilities]
-     * those of the started server, if any.
+     * user stopped, LSP4IJ disabled after crashes, or disabled in settings is
+     * not), [startRequested] whether this panel has just started it and is
+     * waiting for it, [capabilities] those of the started server, if any, and
+     * [graphShown] whether the page has been told it can fetch the graph.
+     *
+     * An enabled server that is down while a graph is shown (LSP4IJ stops an
+     * idle server) changes nothing on the page: the graph stays, and the next
+     * request starts the server again. Nor does a server on its way up
+     * replace a shown graph with "starting".
      */
     fun availability(
         status: ServerStatus?,
         enabled: Boolean,
         startRequested: Boolean,
         capabilities: ServerCapabilities?,
-    ): String = when {
+        graphShown: Boolean,
+    ): String? = when {
         !enabled -> serverUnavailable(SERVER_DISABLED)
         status == ServerStatus.started -> when {
             // Status flips before the started item is listed; the next status change or ready syncs again.
-            capabilities == null -> serverUnavailable(SERVER_STARTING)
+            capabilities == null -> if (graphShown) null else serverUnavailable(SERVER_STARTING)
             supportsNavigator(capabilities.experimental) -> graphChanged()
             else -> serverUnavailable(SERVER_UNSUPPORTED)
         }
-        status in STARTING -> serverUnavailable(SERVER_STARTING)
-        status == ServerStatus.none && startRequested -> serverUnavailable(SERVER_STARTING)
+        graphShown && status != null -> null
+        status in STARTING || (status == ServerStatus.none && startRequested) -> serverUnavailable(SERVER_STARTING)
         else -> serverUnavailable(SERVER_NOT_RUNNING)
     }
+
+    /**
+     * How a page request reaches the server: through LSP4IJ's
+     * `getLanguageServer`, which starts an enabled server that is down (a
+     * user action in an open Navigator is reason enough), or not at all.
+     */
+    fun requestRoute(enabled: Boolean): RequestRoute =
+        if (enabled) RequestRoute.StartIfNeeded else RequestRoute.Refuse(SERVER_DISABLED)
 
     private val STARTING = setOf(
         ServerStatus.checking_installed,

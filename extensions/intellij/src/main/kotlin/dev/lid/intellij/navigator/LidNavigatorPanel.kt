@@ -18,12 +18,14 @@ import com.redhat.devtools.lsp4ij.LanguageServerManager
 import com.redhat.devtools.lsp4ij.LanguageServersRegistry
 import com.redhat.devtools.lsp4ij.ServerStatus
 import com.redhat.devtools.lsp4ij.server.LanguageServerException
+import com.redhat.devtools.lsp4ij.server.Lease
 import dev.lid.intellij.LidLanguageServerFactory
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import java.awt.BorderLayout
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.SwingConstants
@@ -38,9 +40,12 @@ import javax.swing.SwingConstants
  * notification, which [dev.lid.intellij.LidLanguageClient] publishes on
  * [LidNavigatorListener.TOPIC], tells the page to re-request the graph.
  *
- * Only opening the page starts the server. A status change, or a request from
- * the page, never does: a server the user stopped, or one LSP4IJ shut down,
- * stays down, and the page says so.
+ * Opening the page, and each request from it, starts an enabled server that is
+ * down; a status change never does. A server the user stopped (or LSP4IJ
+ * disabled after crashes, or the settings disable) is never started, and the
+ * page says so. While the page shows a graph the panel holds a keep-alive
+ * lease on the server, so LSP4IJ does not stop it for want of open documents:
+ * live reload needs it running.
  */
 class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), Disposable {
 
@@ -54,8 +59,16 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
     @Volatile
     private var startRequested = false
 
+    /** Set once the page has been told it can fetch the graph, cleared when told it cannot. */
+    @Volatile
+    private var graphShown = false
+
     /** Page requests sent to the server and not answered yet, by page request id. */
     private val inFlight = ConcurrentHashMap<Long, CompletableFuture<*>>()
+
+    /** Keeps the started server alive while the page is open; see the class comment. */
+    private var lease: Lease<LanguageServerItem>? = null
+    private var leasedServer: Any? = null
 
     init {
         if (!JBCefApp.isSupported()) {
@@ -84,7 +97,8 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
                     }
 
                     override fun serverStatusChanged(status: ServerStatus) {
-                        if (status != ServerStatus.started) failInFlight()
+                        // Not on `starting`, which a request's own start causes.
+                        if (status == ServerStatus.stopping || status == ServerStatus.stopped) failInFlight()
                         if (status == ServerStatus.started || status == ServerStatus.stopped) startRequested = false
                         // LSP4IJ reports status changes holding the server wrapper's lock.
                         if (pageReady) pooled(::postNotRunning) { sync() }
@@ -147,8 +161,26 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
     private fun sync() {
         if (!pageReady) return
         val status = LanguageServerManager.getInstance(project).getServerStatus(SERVER_ID)
-        val capabilities = if (status == ServerStatus.started) startedServer()?.serverCapabilities else null
-        post(NavigatorBridge.availability(status, serverEnabled(), startRequested, capabilities))
+        val started = if (status == ServerStatus.started) startedServer() else null
+        // A started server not listed yet keeps whatever lease there is.
+        if (status != ServerStatus.started) holdLease(null) else if (started != null) holdLease(started)
+        val message = NavigatorBridge.availability(status, serverEnabled(), startRequested, started?.serverCapabilities, graphShown)
+            ?: return
+        graphShown = message == NavigatorBridge.graphChanged()
+        post(message)
+    }
+
+    /** Hold one keep-alive lease, on [item] (the started server) or on nothing. */
+    @Synchronized
+    private fun holdLease(item: LanguageServerItem?) {
+        if (item != null && item.server === leasedServer) return
+        lease?.let { Disposer.dispose(it) }
+        lease = null
+        leasedServer = null
+        if (item != null && !project.isDisposed) {
+            lease = item.keepAlive()
+            leasedServer = item.server
+        }
     }
 
     private fun forward(msg: PageMessage.Lsp) {
@@ -161,25 +193,36 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
                 is LspCall.Graph -> { api -> api.graph(call.params) }
                 is LspCall.ExecuteCommand -> { api -> api.workspaceService.executeCommand(call.params) }
             }
-        val running = LanguageServerManager.getInstance(project).getServerStatus(SERVER_ID) == ServerStatus.started
-        val api = if (running) startedServer()?.server as? LidLanguageServerApi else null
-        if (api == null) {
-            post(NavigatorBridge.lspError(msg.id, NavigatorBridge.SERVER_NOT_RUNNING))
+        val route = NavigatorBridge.requestRoute(serverEnabled())
+        if (route is RequestRoute.Refuse) {
+            post(NavigatorBridge.lspError(msg.id, route.message))
             return
         }
-        val future = try {
-            send(api)
-        } catch (e: RuntimeException) {
-            CompletableFuture.failedFuture<Any>(e)
-        }
-        inFlight[msg.id] = future
-        future.whenComplete { result, error ->
-            // Already answered if the server stopped meanwhile.
-            if (inFlight.remove(msg.id) == null) return@whenComplete
-            post(
-                if (error == null) NavigatorBridge.lspResult(msg.id, result)
-                else NavigatorBridge.lspError(msg.id, errorMessage(error)),
-            )
+        // Set once the request is with the server; from then on failInFlight may answer it first.
+        val sent = AtomicBoolean(false)
+        // Finding (and maybe starting) the server takes LSP4IJ locks: not on the JCEF thread.
+        pooled({ post(NavigatorBridge.lspError(msg.id, NavigatorBridge.SERVER_NOT_RUNNING)) }) {
+            LanguageServerManager.getInstance(project).getLanguageServer(SERVER_ID)
+                .thenCompose { item ->
+                    item?.initializedServer?.thenApply<LanguageServerItem?> { item }
+                        ?: CompletableFuture.completedFuture(null)
+                }
+                .thenCompose { item ->
+                    val api = item?.server as? LidLanguageServerApi
+                        ?: throw IllegalStateException(NavigatorBridge.SERVER_NOT_RUNNING)
+                    val future = send(api)
+                    inFlight[msg.id] = future
+                    sent.set(true)
+                    future
+                }
+                .whenComplete { result, error ->
+                    // A sent request the server's stop already answered.
+                    if (sent.get() && inFlight.remove(msg.id) == null) return@whenComplete
+                    post(
+                        if (error == null) NavigatorBridge.lspResult(msg.id, result)
+                        else NavigatorBridge.lspError(msg.id, errorMessage(error)),
+                    )
+                }
         }
     }
 
@@ -231,7 +274,10 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
         }
     }
 
-    private fun postNotRunning() = post(NavigatorBridge.serverUnavailable(NavigatorBridge.SERVER_NOT_RUNNING))
+    private fun postNotRunning() {
+        graphShown = false
+        post(NavigatorBridge.serverUnavailable(NavigatorBridge.SERVER_NOT_RUNNING))
+    }
 
     private fun post(messageJson: String) {
         val b = browser ?: return
@@ -242,6 +288,7 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
     override fun dispose() {
         pageReady = false
         inFlight.clear()
+        holdLease(null)
         browser = null
     }
 
