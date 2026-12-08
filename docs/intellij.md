@@ -39,6 +39,8 @@ Install from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/32
 | **Diagnostics** | Squiggles on unknown `@spec` references; coverage warnings on spec lines |
 | **Citation counts** | A Code Vision entry above each spec line, e.g. `3 citations · 1 test` or `no citations`, counting code and test citations; click it to list them |
 | **Quick fixes** | From the intention menu (Alt+Enter): add an unknown `@spec` ID to the spec file whose prefix owns it; mark a cited open spec implemented, or an uncited implemented one open |
+| **Index navigation** | In `docs/arrows/index.yaml`: Ctrl+click or Go to Declaration on a `detail:` path opens the arrow doc, and on a segment ID goes to its key; Find Usages lists its mentions, and Quick Documentation shows the segment's status and spec counts. In arrow docs, the paths under `## References` are links |
+| **Structure view** | Spec files (`*-specs.md`) list their specs instead of headings; other Markdown files keep their heading outline |
 | **Syntax highlighting** | `@spec` keyword and spec IDs highlighted in all supported languages; status markers highlighted in `*-specs.md` files. Comes from the language server (semantic tokens), so it matches what `lidc check` counts; colours stay under Settings › Editor › Color Scheme › LID |
 
 Supported languages: Java, Kotlin, Groovy, Markdown, YAML, Rust, Python, Go, TypeScript, JavaScript, Scala, C#, Ruby, C++, C, and Shell Script.

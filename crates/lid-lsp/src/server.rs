@@ -37,11 +37,12 @@ use tower_lsp::lsp_types::{
     CodeActionResponse, CodeLens, CodeLensOptions, CodeLensParams, CompletionOptions,
     CompletionParams, CompletionResponse, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DidSaveTextDocumentParams, FileSystemWatcher, GlobPattern,
-    GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability,
-    InitializeParams, InitializeResult, InitializedParams, Location, MessageType, OneOf,
-    PrepareRenameResponse, ReferenceParams, Registration, RenameOptions, RenameParams,
-    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
+    DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentLink, DocumentLinkOptions,
+    DocumentLinkParams, DocumentSymbolParams, DocumentSymbolResponse, FileSystemWatcher,
+    GlobPattern, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams,
+    HoverProviderCapability, InitializeParams, InitializeResult, InitializedParams, Location,
+    MessageType, OneOf, PrepareRenameResponse, ReferenceParams, Registration, RenameOptions,
+    RenameParams, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
     SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult,
     SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, SymbolInformation,
     TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, Url,
@@ -53,6 +54,21 @@ use crate::handlers;
 
 fn is_spec_buffer(uri: &Url) -> bool {
     uri.path().ends_with("-specs.md")
+}
+
+/// `docs/arrows/index.yaml`. `IntelliJ` maps every `index.yaml` (and every
+/// YAML file) to the server, so the path decides, not the file name.
+fn is_index_buffer(uri: &Url) -> bool {
+    uri.path().ends_with("/docs/arrows/index.yaml")
+}
+
+/// An arrow doc: a Markdown file under `docs/arrows/`.
+fn is_arrow_doc_buffer(uri: &Url) -> bool {
+    let path = uri.path();
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        && path.contains("/docs/arrows/")
 }
 
 #[derive(Debug)]
@@ -265,6 +281,11 @@ impl LanguageServer for LidServer {
                     ..SemanticTokensOptions::default()
                 }),
             ),
+            document_link_provider: Some(DocumentLinkOptions {
+                resolve_provider: Some(false),
+                work_done_progress_options: WorkDoneProgressOptions::default(),
+            }),
+            document_symbol_provider: Some(OneOf::Left(true)),
             code_lens_provider: Some(CodeLensOptions {
                 resolve_provider: Some(false),
             }),
@@ -411,6 +432,11 @@ impl LanguageServer for LidServer {
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);
         };
+        if is_index_buffer(&uri) {
+            if let Some(h) = handlers::segment::hover_in_index(&repo, &doc.text, position) {
+                return Ok(Some(h));
+            }
+        }
         Ok(handlers::hover::hover_at_position(
             &repo, &doc.text, position,
         ))
@@ -479,6 +505,45 @@ impl LanguageServer for LidServer {
         Ok(Some(SemanticTokensRangeResult::Tokens(tokens)))
     }
 
+    async fn document_link(&self, params: DocumentLinkParams) -> Result<Option<Vec<DocumentLink>>> {
+        let uri = params.text_document.uri;
+        let index = is_index_buffer(&uri);
+        if !index && !is_arrow_doc_buffer(&uri) {
+            return Ok(None);
+        }
+        let Some(doc) = self.store.get(uri.as_str()) else {
+            return Ok(None);
+        };
+        let Some(repo) = self.get_repo(&uri).await else {
+            return Ok(None);
+        };
+        Ok(Some(if index {
+            handlers::document_link::links_for_index(&repo, &doc.text)
+        } else {
+            handlers::document_link::links_for_arrow_doc(&repo, &doc.text)
+        }))
+    }
+
+    /// `None` rather than an empty outline for other buffers, so editors do
+    /// not show an empty group next to their own Markdown outline.
+    async fn document_symbol(
+        &self,
+        params: DocumentSymbolParams,
+    ) -> Result<Option<DocumentSymbolResponse>> {
+        let uri = params.text_document.uri;
+        let Some(doc) = self.store.get(uri.as_str()) else {
+            return Ok(None);
+        };
+        let symbols = if is_spec_buffer(&uri) {
+            handlers::document_symbol::symbols_for_spec_buffer(&doc.text)
+        } else if is_index_buffer(&uri) {
+            handlers::document_symbol::symbols_for_index(&doc.text)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(DocumentSymbolResponse::Nested(symbols)))
+    }
+
     async fn code_lens(&self, params: CodeLensParams) -> Result<Option<Vec<CodeLens>>> {
         let uri = params.text_document.uri;
         if !is_spec_buffer(&uri) {
@@ -504,6 +569,11 @@ impl LanguageServer for LidServer {
         let Some(doc) = self.store.get(uri.as_str()) else {
             return Ok(None);
         };
+        if is_index_buffer(&uri) {
+            if let Some(loc) = handlers::segment::definition_in_index(&uri, &doc.text, position) {
+                return Ok(Some(GotoDefinitionResponse::Scalar(loc)));
+            }
+        }
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);
         };
@@ -519,6 +589,16 @@ impl LanguageServer for LidServer {
         let Some(doc) = self.store.get(uri.as_str()) else {
             return Ok(None);
         };
+        if is_index_buffer(&uri) {
+            if let Some(locs) = handlers::segment::references_in_index(
+                &uri,
+                &doc.text,
+                position,
+                include_declaration,
+            ) {
+                return Ok(Some(locs));
+            }
+        }
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);
         };
@@ -582,5 +662,27 @@ impl LanguageServer for LidServer {
     async fn shutdown(&self) -> Result<()> {
         tracing::info!("shutdown requested");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn url(path: &str) -> Url {
+        Url::parse(&format!("file://{path}")).unwrap()
+    }
+
+    #[test]
+    fn buffer_classification_goes_by_path() {
+        assert!(is_index_buffer(&url("/p/docs/arrows/index.yaml")));
+        assert!(!is_index_buffer(&url("/p/src/index.yaml")));
+        assert!(!is_index_buffer(&url("/p/docs/arrows/index.yaml.bak")));
+        assert!(is_arrow_doc_buffer(&url("/p/docs/arrows/auth.md")));
+        assert!(!is_arrow_doc_buffer(&url(
+            "/p/docs/intent/auth/auth-specs.md"
+        )));
+        assert!(!is_arrow_doc_buffer(&url("/p/docs/arrows/index.yaml")));
     }
 }

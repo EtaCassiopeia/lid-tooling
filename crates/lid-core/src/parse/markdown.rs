@@ -537,6 +537,156 @@ pub fn parse_arrow_doc(content: &str, source_path: &Path) -> ArrowDoc {
     }
 }
 
+/// The path in an arrow-doc reference bullet, or `None` for a prose bullet.
+///
+/// Bullets may be decorated: `docs/llds/auth.md`, `` `docs/llds/auth.md` ``,
+/// `` `docs/llds/auth.md` § Section ``, `` `docs/llds/auth.md` — note ``.
+/// Takes the first code span if there is one, otherwise the text before the
+/// first `§`, em dash or `;`, and keeps it only if it looks like a path (has
+/// a `/` or a known extension). Shared by the reference checks and the
+/// editor's links, so both agree on what the path is.
+#[must_use]
+pub fn arrow_ref_path(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let candidate = if let Some(span) = extract_first_code_span(trimmed) {
+        span.trim()
+    } else {
+        let stop = ['§', '—', ';']
+            .iter()
+            .filter_map(|c| trimmed.find(*c))
+            .min();
+        match stop {
+            Some(i) => trimmed[..i].trim(),
+            None => trimmed,
+        }
+    };
+    looks_like_path(candidate).then_some(candidate)
+}
+
+fn extract_first_code_span(s: &str) -> Option<&str> {
+    let start = s.find('`')?;
+    let after = &s[start + 1..];
+    let end = after.find('`')?;
+    Some(&after[..end])
+}
+
+fn looks_like_path(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    if s.contains('/') {
+        return true;
+    }
+    matches!(
+        std::path::Path::new(s).extension().and_then(|e| e.to_str()),
+        Some("md" | "yaml" | "yml" | "rs" | "ts" | "tsx" | "py" | "go" | "java" | "scala")
+    )
+}
+
+/// One path in an arrow doc's `## References`, with its position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrowRefSpan {
+    /// The `###` subsection: `HLD`, `LLD`, `EARS`, `Tests` or `Code`.
+    pub section: String,
+    /// The bullet as [`parse_arrow_doc`] records it.
+    pub raw: String,
+    /// The path, as [`arrow_ref_path`] extracts it.
+    pub path: String,
+    /// Byte range of the path in the content passed in.
+    pub byte_range: std::ops::Range<usize>,
+}
+
+/// The path of every reference bullet under `## References` in an arrow
+/// doc, with its byte range in `content`: the same bullets
+/// [`parse_arrow_doc`] records, in the known `###` subsections only.
+#[must_use]
+pub fn arrow_reference_spans(content: &str) -> Vec<ArrowRefSpan> {
+    let mut out = Vec::new();
+    let mut in_references = false;
+    let mut h3_name = String::new();
+    let mut collecting_heading = false;
+    let mut heading_buf = String::new();
+    // The item's source range, its text as `parse_arrow_doc` builds it, and
+    // the source range of its first code span.
+    let mut item: Option<(
+        std::ops::Range<usize>,
+        String,
+        Option<std::ops::Range<usize>>,
+    )> = None;
+
+    for (event, range) in Parser::new(content).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                collecting_heading = true;
+                heading_buf.clear();
+                item = None;
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                collecting_heading = false;
+                let text = heading_buf.trim().to_owned();
+                match level {
+                    HeadingLevel::H2 => {
+                        in_references = text == "References";
+                        h3_name.clear();
+                    }
+                    HeadingLevel::H3 if in_references => h3_name = text,
+                    HeadingLevel::H3 => h3_name.clear(),
+                    _ => {}
+                }
+            }
+            Event::Text(t) | Event::Code(t) if collecting_heading => heading_buf.push_str(&t),
+            Event::Start(Tag::Item) if in_references => item = Some((range, String::new(), None)),
+            Event::End(TagEnd::Item) => {
+                let Some((source, buf, code)) = item.take() else {
+                    continue;
+                };
+                if !KNOWN_REFERENCE_SECTIONS.contains(&h3_name.as_str()) {
+                    continue;
+                }
+                let raw = buf.trim();
+                let Some(path) = arrow_ref_path(raw) else {
+                    continue;
+                };
+                // `arrow_ref_path` takes the first code span when there is
+                // one, so look there; otherwise the path is plain text in
+                // the item. Searching the whole item could land on an
+                // earlier plain-text copy of a code-span path.
+                let within = code.unwrap_or(source);
+                let Some(at) = content[within.clone()].find(path) else {
+                    continue;
+                };
+                let start = within.start + at;
+                out.push(ArrowRefSpan {
+                    section: h3_name.clone(),
+                    raw: raw.to_owned(),
+                    path: path.to_owned(),
+                    byte_range: start..start + path.len(),
+                });
+            }
+            Event::Text(t) => {
+                if let Some((_, buf, _)) = item.as_mut() {
+                    buf.push_str(&t);
+                }
+            }
+            Event::Code(t) => {
+                if let Some((_, buf, code)) = item.as_mut() {
+                    code.get_or_insert(range);
+                    buf.push('`');
+                    buf.push_str(&t);
+                    buf.push('`');
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((_, buf, _)) = item.as_mut() {
+                    buf.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Load and parse a standalone decision document.
 ///
 /// The `scope` must be determined by the caller from the file's location:
@@ -685,6 +835,51 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrow_reference_spans_locate_the_path() {
+        let doc = "# Arrow: auth\n\n- docs/not-a-ref.md\n\n## References\n\n### LLD\n- docs/intent/auth/auth-design.md\n- `docs/llds/x.md` § Tokens\n\n### EARS\n- docs/intent/auth/auth-specs.md — the specs\n- prose only\n\n### Other\n- docs/other.md\n\n## Notes\n- docs/notes.md\n";
+        let got: Vec<(String, String, &str)> = arrow_reference_spans(doc)
+            .into_iter()
+            .map(|s| {
+                assert_eq!(&doc[s.byte_range.clone()], s.path);
+                (s.section, s.path.clone(), &doc[s.byte_range])
+            })
+            .collect();
+        let paths: Vec<(&str, &str)> = got
+            .iter()
+            .map(|(sec, p, _)| (sec.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                ("LLD", "docs/intent/auth/auth-design.md"),
+                ("LLD", "docs/llds/x.md"),
+                ("EARS", "docs/intent/auth/auth-specs.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn arrow_reference_span_points_at_the_code_span() {
+        let doc = "## References\n\n### LLD\n- docs/README.md, see `README.md`\n";
+        let spans = arrow_reference_spans(doc);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].path, "README.md");
+        let line_start = doc.find("- docs").unwrap();
+        // Inside the backticks, not the tail of `docs/README.md` at 7.
+        assert_eq!(spans[0].byte_range.start - line_start, 23);
+        assert_eq!(&doc[spans[0].byte_range.clone()], "README.md");
+    }
+
+    #[test]
+    fn arrow_ref_path_extracts_decorated_bullets() {
+        assert_eq!(arrow_ref_path("docs/a.md"), Some("docs/a.md"));
+        assert_eq!(arrow_ref_path("`docs/a.md` § S"), Some("docs/a.md"));
+        assert_eq!(arrow_ref_path("docs/a.md — note"), Some("docs/a.md"));
+        assert_eq!(arrow_ref_path("`a.md` (12 specs)"), Some("a.md"));
+        assert_eq!(arrow_ref_path("just prose"), None);
+    }
 
     #[test]
     fn frontmatter_prefix_reads_the_leading_block_only() {

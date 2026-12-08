@@ -290,6 +290,17 @@ impl LidRepo {
             .or_else(|| crate::checks::derive_prefix(&self.root, &file.path))
     }
 
+    /// The spec file of segment `segment`: the one named
+    /// `<segment>-specs.md`, as the Intent Navigator does. Matching by file
+    /// name rather than ID prefix keeps `auth` from counting `authz` specs.
+    #[must_use]
+    pub fn segment_spec_file(&self, segment: &str) -> Option<&SpecFile> {
+        let name = format!("{segment}-specs.md");
+        self.specs
+            .iter()
+            .find(|f| f.path.file_name().and_then(|n| n.to_str()) == Some(name.as_str()))
+    }
+
     /// The spec files whose effective prefix `P` owns `id`, i.e. `id`
     /// starts with `P-`. Only the longest matching prefix counts, so
     /// `AUTH-UI-001` belongs to an `AUTH-UI` file before an `AUTH` one.
@@ -719,6 +730,32 @@ arrows:
             ]);
             assert_eq!(owners(&r, "AUTH-999").len(), 2);
             assert_eq!(owners(&r, "BILL-001"), Vec::<&Path>::new());
+        }
+
+        #[test]
+        fn segment_spec_file_matches_by_file_name() {
+            use crate::model::{SpecLine, SpecStatus};
+            let mut auth = file("docs/intent/auth/auth-specs.md", None);
+            let line = |id: &str, status| SpecLine {
+                id: SpecId::parse(id).unwrap(),
+                status,
+                text: "t".into(),
+                line: 1,
+            };
+            auth.specs = vec![
+                line("AUTH-001", SpecStatus::Implemented),
+                line("AUTH-002", SpecStatus::Open),
+                line("AUTH-003", SpecStatus::Deferred),
+                line("AUTH-004", SpecStatus::Implemented),
+            ];
+            let mut authz = file("docs/intent/authz/authz-specs.md", None);
+            authz.specs = vec![line("AUTHZ-001", SpecStatus::Open)];
+            let r = repo(vec![authz, auth]);
+            let f = r.segment_spec_file("auth").unwrap();
+            assert_eq!(f.path, Path::new("/r/docs/intent/auth/auth-specs.md"));
+            let c = f.status_counts();
+            assert_eq!((c.implemented, c.open, c.deferred), (2, 1, 1));
+            assert!(r.segment_spec_file("billing").is_none());
         }
 
         #[test]

@@ -83,6 +83,30 @@ pub struct SpecFile {
     pub prefix: Option<String>,
 }
 
+/// How many specs of a file are in each status.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpecCounts {
+    pub implemented: usize,
+    pub open: usize,
+    pub deferred: usize,
+}
+
+impl SpecFile {
+    /// Count this file's specs by status.
+    #[must_use]
+    pub fn status_counts(&self) -> SpecCounts {
+        let mut c = SpecCounts::default();
+        for s in &self.specs {
+            match s.status {
+                SpecStatus::Implemented => c.implemented += 1,
+                SpecStatus::Open => c.open += 1,
+                SpecStatus::Deferred => c.deferred += 1,
+            }
+        }
+        c
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

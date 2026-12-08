@@ -33,6 +33,8 @@ Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/item
 | **Diagnostics** | Squiggles on unknown `@spec` references; coverage warnings on spec lines |
 | **Citation counts** | A lens above each spec line, e.g. `3 citations · 1 test` or `no citations`, counting code and test citations; click it to list them |
 | **Quick fixes** | From the lightbulb: add an unknown `@spec` ID to the spec file whose prefix owns it; mark a cited open spec implemented, or an uncited implemented one open |
+| **Index navigation** | In `docs/arrows/index.yaml`: `detail:` paths are links, and segment IDs in `blocks`, `blockedBy`, `children`, `parent`, `merged_into` and `taxonomy` go to their key (F12), list their mentions (Shift+F12) and show the segment's status and spec counts on hover. In arrow docs, the paths under `## References` are links |
+| **Outline** | Spec files list their specs, and `index.yaml` its segments with their status, in the Outline view and breadcrumbs |
 | **Highlighting** | `@spec`, every cited ID and spec-line markers and IDs, from the server's own parser (semantic tokens) on top of the bundled grammar. Needs semantic highlighting on (`editor.semanticHighlighting.enabled`, which many themes turn on). Customise with `editor.semanticTokenColorCustomizations` (`"*.lidSpec"`) or the existing `textMateRules` scopes |
 
 ---
