@@ -86,6 +86,8 @@ class LanguageFeaturesTest {
         waitUntil("drift on AUTH-002") { lidProblems(specs).any { it.line == 6 } }
         // LSP4IJ registers its code actions as quick fixes on the highlight;
         // they load lazily, so ask each for its text until ours shows up.
+        // Loading blocks the calling thread until the server answers, so
+        // probe from a background thread in a read action, never the EDT.
         val fixes = """
             function lspFixes() {
                 var d = doc('$specs');
@@ -103,6 +105,7 @@ class LanguageFeaturesTest {
             // null (thrown as an error) until the action has loaded.
             function textOf(a) { try { return String(a.getText()); } catch (e) { return '<loading>'; } }
             var psi = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(doc('$specs'));
+            var ed = com.intellij.openapi.editor.EditorFactory.getInstance().getEditors(doc('$specs'), project)[0];
         """.trimIndent()
         val title = "Mark AUTH-002 implemented"
         var seen = ""
@@ -110,14 +113,18 @@ class LanguageFeaturesTest {
             waitUntil("quick fix '$title'") {
                 seen = js(
                     """
-                    $fixes
-                    var acts = lspFixes(); var texts = [];
-                    for (var i = 0; i < acts.length; i++) {
-                        acts[i].isAvailable(project, editor(), psi);
-                        texts.push(textOf(acts[i]));
-                    }
-                    texts.join('\n');
+                    String(com.intellij.openapi.application.ApplicationManager.getApplication().runReadAction(
+                        new com.intellij.openapi.util.Computable({ compute: function () {
+                            $fixes
+                            var acts = lspFixes(); var texts = [];
+                            for (var i = 0; i < acts.length; i++) {
+                                acts[i].isAvailable(project, ed, psi);
+                                texts.push(textOf(acts[i]));
+                            }
+                            return texts.join('\n');
+                        }})));
                     """.trimIndent(),
+                    edt = false,
                 )
                 seen.lines().contains(title)
             }
@@ -131,7 +138,7 @@ class LanguageFeaturesTest {
             for (var i = 0; i < acts.length; i++) {
                 if (textOf(acts[i]) == ${q(title)}) {
                     com.intellij.codeInsight.intention.impl.ShowIntentionActionsHandler
-                        .chooseActionAndInvoke(psi, editor(), acts[i], ${q(title)});
+                        .chooseActionAndInvoke(psi, ed, acts[i], ${q(title)});
                     break;
                 }
             }
