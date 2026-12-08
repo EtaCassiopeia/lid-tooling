@@ -11,9 +11,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - Orca plugin (`extensions/orca`): offers `lid-mcp` to every agent
   [Orca](https://github.com/stablyai/orca) launches, and adds a read-only
   Intent Navigator panel and a status bar item with the `lidc check` result,
-  refreshed on save, after agent tool calls and when LID files change.
+  refreshed on save, after agent tool calls and turns, and when LID files change.
   `lid-mcp` and `lidc` must be on `PATH`. The plugin runs a worker and asks
-  for `workspace:read`, `workspace:write` and `terminal:send`.
+  for `workspace:read`, `workspace:write`, `terminal:send` and `agent:read`.
   Language-server features and highlighting are not available in Orca, see
   `docs/orca.md`. CI builds, tests and validates it with the CLI from a
   pinned Orca release.
