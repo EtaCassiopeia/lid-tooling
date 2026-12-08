@@ -277,6 +277,45 @@ fn is_non_artifact_filename(path: &Path) -> bool {
     name.eq_ignore_ascii_case("README.md") || name.starts_with('_')
 }
 
+impl LidRepo {
+    /// The prefix a spec file's IDs use: its non-blank frontmatter `prefix:`, else
+    /// the one its path under `docs/intent/` implies. The two sources the
+    /// `spec-id-format` and `path-coherent-prefix` checks treat as
+    /// authoritative.
+    #[must_use]
+    pub fn effective_prefix(&self, file: &SpecFile) -> Option<String> {
+        file.prefix
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| crate::checks::derive_prefix(&self.root, &file.path))
+    }
+
+    /// The spec files whose effective prefix `P` owns `id`, i.e. `id`
+    /// starts with `P-`. Only the longest matching prefix counts, so
+    /// `AUTH-UI-001` belongs to an `AUTH-UI` file before an `AUTH` one.
+    /// Several files when they tie on that prefix; empty when none matches.
+    #[must_use]
+    pub fn spec_files_owning(&self, id: &crate::SpecId) -> Vec<&SpecFile> {
+        let owned: Vec<(usize, &SpecFile)> = self
+            .specs
+            .iter()
+            .filter_map(|f| {
+                let p = self.effective_prefix(f)?;
+                let rest = id.as_str().strip_prefix(p.as_str())?;
+                rest.starts_with('-').then_some((p.len(), f))
+            })
+            .collect();
+        let Some(longest) = owned.iter().map(|(len, _)| *len).max() else {
+            return Vec::new();
+        };
+        owned
+            .into_iter()
+            .filter(|(len, _)| *len == longest)
+            .map(|(_, f)| f)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -587,5 +626,105 @@ arrows:
         .unwrap();
         let err = LidRepo::discover(root).unwrap_err();
         assert!(matches!(err, LidError::Markdown { .. }), "got {err:?}");
+    }
+
+    mod owning {
+        use std::collections::BTreeMap;
+
+        use crate::model::SpecFile;
+        use crate::model::{ArrowIndex, Unmapped};
+        use crate::{LidRepo, SpecId};
+        use std::path::{Path, PathBuf};
+
+        fn file(rel: &str, prefix: Option<&str>) -> SpecFile {
+            SpecFile {
+                path: PathBuf::from("/r").join(rel),
+                specs: vec![],
+                implementing_artifacts: vec![],
+                lld: None,
+                prefix: prefix.map(str::to_owned),
+            }
+        }
+
+        fn repo(specs: Vec<SpecFile>) -> LidRepo {
+            LidRepo {
+                root: PathBuf::from("/r"),
+                index: ArrowIndex {
+                    schema_version: 2,
+                    last_updated: None,
+                    taxonomy: BTreeMap::new(),
+                    arrows: BTreeMap::new(),
+                    unmapped: Unmapped::default(),
+                },
+                specs,
+                llds: vec![],
+                arrow_docs: vec![],
+                citations: vec![],
+                decision_docs: vec![],
+                root_hld: None,
+            }
+        }
+
+        fn owners<'a>(r: &'a LidRepo, id: &str) -> Vec<&'a Path> {
+            r.spec_files_owning(&SpecId::parse(id).unwrap())
+                .into_iter()
+                .map(|f| f.path.as_path())
+                .collect()
+        }
+
+        #[test]
+        fn declared_prefix_wins_over_the_path() {
+            let r = repo(vec![file("docs/intent/auth/auth-specs.md", Some("LOGIN"))]);
+            assert_eq!(
+                owners(&r, "LOGIN-001"),
+                vec![Path::new("/r/docs/intent/auth/auth-specs.md")]
+            );
+            assert_eq!(owners(&r, "AUTH-001"), Vec::<&Path>::new());
+        }
+
+        #[test]
+        fn path_prefix_applies_without_frontmatter() {
+            let r = repo(vec![file("docs/intent/auth/ui/ui-specs.md", None)]);
+            assert_eq!(owners(&r, "AUTH-UI-001").len(), 1);
+            assert_eq!(r.effective_prefix(&r.specs[0]).as_deref(), Some("AUTH-UI"));
+        }
+
+        #[test]
+        fn blank_declared_prefix_falls_back_to_the_path() {
+            let r = repo(vec![file("docs/intent/auth/auth-specs.md", Some(" "))]);
+            assert_eq!(owners(&r, "AUTH-001").len(), 1);
+        }
+
+        #[test]
+        fn longest_prefix_wins() {
+            let r = repo(vec![
+                file("docs/intent/auth/auth-specs.md", None),
+                file("docs/intent/auth/ui/ui-specs.md", None),
+            ]);
+            assert_eq!(
+                owners(&r, "AUTH-UI-001"),
+                vec![Path::new("/r/docs/intent/auth/ui/ui-specs.md")]
+            );
+            assert_eq!(
+                owners(&r, "AUTH-001"),
+                vec![Path::new("/r/docs/intent/auth/auth-specs.md")]
+            );
+        }
+
+        #[test]
+        fn ties_return_every_file_and_no_match_returns_none() {
+            let r = repo(vec![
+                file("docs/intent/auth/auth-specs.md", None),
+                file("docs/intent/login/login-specs.md", Some("AUTH")),
+            ]);
+            assert_eq!(owners(&r, "AUTH-999").len(), 2);
+            assert_eq!(owners(&r, "BILL-001"), Vec::<&Path>::new());
+        }
+
+        #[test]
+        fn prefix_needs_a_dash_boundary() {
+            let r = repo(vec![file("docs/intent/auth/auth-specs.md", None)]);
+            assert_eq!(owners(&r, "AUTHX-001"), Vec::<&Path>::new());
+        }
     }
 }

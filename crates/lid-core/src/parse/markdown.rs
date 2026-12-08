@@ -70,6 +70,10 @@ pub struct SpecLineMatch {
     /// Byte range of the spec ID within the source line (without the
     /// surrounding `**`).
     pub id_byte_range: std::ops::Range<usize>,
+    /// Byte range of the one-character status marker inside `[ ]`. Always
+    /// `3..4`, since the line starts with `- [`; ASCII, so it is also the
+    /// UTF-16 range.
+    pub marker_byte_range: std::ops::Range<usize>,
 }
 
 /// Parse a single line and return the spec it defines, if any.
@@ -82,6 +86,7 @@ pub struct SpecLineMatch {
 pub fn find_spec_line_match(line: &str) -> Option<SpecLineMatch> {
     let caps = SPEC_LINE_RE.captures(line)?;
     let id_match = caps.get(2)?;
+    let marker = caps.get(1)?;
     let id = SpecId::parse(id_match.as_str()).ok()?;
     let status = match &caps[1] {
         "x" => SpecStatus::Implemented,
@@ -94,6 +99,7 @@ pub fn find_spec_line_match(line: &str) -> Option<SpecLineMatch> {
         status,
         text: caps[3].to_owned(),
         id_byte_range: id_match.start()..id_match.end(),
+        marker_byte_range: marker.start()..marker.end(),
     })
 }
 
@@ -237,9 +243,8 @@ pub fn update_spec_status_in_text(
     spec_id: &SpecId,
     new_status: SpecStatus,
 ) -> Option<String> {
-    let marker = status_marker(new_status);
     replace_definition_line(content, spec_id, |m| {
-        format!("- [{marker}] **{}**: {}", m.id.as_str(), m.text)
+        render_spec_line(&m.id, new_status, &m.text)
     })
 }
 
@@ -251,15 +256,37 @@ pub fn update_spec_status_in_text(
 #[must_use]
 pub fn update_spec_text_in_text(content: &str, spec_id: &SpecId, new_text: &str) -> Option<String> {
     replace_definition_line(content, spec_id, |m| {
-        format!(
-            "- [{}] **{}**: {new_text}",
-            status_marker(m.status),
-            m.id.as_str()
-        )
+        render_spec_line(&m.id, m.status, new_text)
     })
 }
 
-fn status_marker(status: SpecStatus) -> char {
+/// A spec line, `- [<marker>] **<id>**: <text>`, without a trailing newline.
+/// The one format every tool writes.
+#[must_use]
+pub fn render_spec_line(id: &SpecId, status: SpecStatus, text: &str) -> String {
+    format!("- [{}] **{}**: {text}", status_marker(status), id.as_str())
+}
+
+/// How to append `line` as the last line of `content`: insert the returned
+/// text at the **end** of the returned 0-based line. That line is the empty
+/// one after a trailing newline (or line 0 of an empty file), where the text
+/// is `line` plus a newline. When `content` lacks a trailing newline, it is
+/// the last line and the text starts with the missing newline. A line index
+/// rather than a byte offset, so an editor can place it in its own position
+/// encoding.
+#[must_use]
+pub fn append_spec_line_edit(content: &str, line: &str) -> (usize, String) {
+    let lines = content.lines().count();
+    if content.is_empty() || content.ends_with('\n') {
+        (lines, format!("{line}\n"))
+    } else {
+        (lines - 1, format!("\n{line}\n"))
+    }
+}
+
+/// The character inside `[ ]` that marks `status`.
+#[must_use]
+pub fn status_marker(status: SpecStatus) -> char {
     match status {
         SpecStatus::Implemented => 'x',
         SpecStatus::Open => ' ',
@@ -853,6 +880,54 @@ some prose
         assert_eq!(m.status, SpecStatus::Implemented);
         assert_eq!(m.text, "requirement text");
         assert_eq!(&line[m.id_byte_range.clone()], "AUTH-001");
+    }
+
+    #[test]
+    fn marker_byte_range_covers_the_status_character() {
+        for (line, marker) in [
+            ("- [ ] **AUTH-001**: a", " "),
+            ("- [x] **AUTH-001**: a — é", "x"),
+            ("- [D] **AUTH-001**: a", "D"),
+        ] {
+            let m = find_spec_line_match(line).unwrap();
+            assert_eq!(m.marker_byte_range, 3..4);
+            assert_eq!(&line[m.marker_byte_range], marker);
+        }
+    }
+
+    #[test]
+    fn render_spec_line_round_trips() {
+        let id = SpecId::parse("AUTH-UI-007").unwrap();
+        for status in [
+            SpecStatus::Open,
+            SpecStatus::Implemented,
+            SpecStatus::Deferred,
+        ] {
+            let line = render_spec_line(&id, status, "The system shall — log in");
+            let m = find_spec_line_match(&line).unwrap();
+            assert_eq!(
+                (m.id, m.status, m.text.as_str()),
+                (id.clone(), status, "The system shall — log in")
+            );
+        }
+        assert_eq!(
+            render_spec_line(&id, SpecStatus::Open, "t"),
+            "- [ ] **AUTH-UI-007**: t"
+        );
+    }
+
+    #[test]
+    fn append_spec_line_edit_inserts_at_the_end_of_the_right_line() {
+        assert_eq!(
+            append_spec_line_edit("# a\n\n- [ ] **A-1**: x\n", "L"),
+            (3, "L\n".to_owned())
+        );
+        assert_eq!(
+            append_spec_line_edit("# a\n- [ ] **A-1**: x", "L"),
+            (1, "\nL\n".to_owned())
+        );
+        assert_eq!(append_spec_line_edit("", "L"), (0, "L\n".to_owned()));
+        assert_eq!(append_spec_line_edit("# a\r\n", "L"), (1, "L\n".to_owned()));
     }
 
     #[test]

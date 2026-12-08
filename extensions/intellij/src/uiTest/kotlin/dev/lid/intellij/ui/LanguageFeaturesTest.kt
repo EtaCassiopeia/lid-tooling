@@ -79,6 +79,85 @@ class LanguageFeaturesTest {
         waitUntil("error back after revert") { lidProblems(rel).any { it.text.contains("AUTH-998") } }
     }
 
+    @Test
+    @Order(4)
+    fun statusQuickFixMarksASpecImplemented() {
+        open(specs, "AUTH-002")
+        waitUntil("drift on AUTH-002") { lidProblems(specs).any { it.line == 6 } }
+        // LSP4IJ registers its code actions as quick fixes on the highlight;
+        // they load lazily, so ask each for its text until ours shows up.
+        // Loading blocks the calling thread until the server answers, so
+        // probe from a background thread in a read action, never the EDT.
+        val fixes = """
+            function lspFixes() {
+                var d = doc('$specs');
+                var hs = com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerImpl.getHighlights(d, null, project);
+                var out = [];
+                for (var i = 0; i < hs.size(); i++) {
+                    var h = hs.get(i);
+                    if (d.getLineNumber(h.getStartOffset()) != 6) { continue; }
+                    h.findRegisteredQuickFix(new java.util.function.BiFunction({ apply: function (desc, range) {
+                        out.push(desc.getAction()); return null;
+                    }}));
+                }
+                return out;
+            }
+            // null (thrown as an error) until the action has loaded.
+            function textOf(a) { try { return String(a.getText()); } catch (e) { return '<loading>'; } }
+            var psi = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(doc('$specs'));
+            var ed = com.intellij.openapi.editor.EditorFactory.getInstance().getEditors(doc('$specs'), project)[0];
+        """.trimIndent()
+        val title = "Mark AUTH-002 implemented"
+        var seen = ""
+        try {
+            waitUntil("quick fix '$title'") {
+                seen = js(
+                    """
+                    String(com.intellij.openapi.application.ApplicationManager.getApplication().runReadAction(
+                        new com.intellij.openapi.util.Computable({ compute: function () {
+                            $fixes
+                            var acts = lspFixes(); var texts = [];
+                            for (var i = 0; i < acts.length; i++) {
+                                acts[i].isAvailable(project, ed, psi);
+                                texts.push(textOf(acts[i]));
+                            }
+                            return texts.join('\n');
+                        }})));
+                    """.trimIndent(),
+                    edt = false,
+                )
+                seen.lines().contains(title)
+            }
+        } catch (e: AssertionError) {
+            throw AssertionError("quick fixes on AUTH-002: [$seen]", e)
+        }
+        Ide.writeSafe(
+            """
+            $fixes
+            var acts = lspFixes();
+            for (var i = 0; i < acts.length; i++) {
+                if (textOf(acts[i]) == ${q(title)}) {
+                    com.intellij.codeInsight.intention.impl.ShowIntentionActionsHandler
+                        .chooseActionAndInvoke(psi, ed, acts[i], ${q(title)});
+                    break;
+                }
+            }
+            """.trimIndent(),
+        )
+        try {
+            waitUntil("AUTH-002 marked implemented") { Ide.read(specs).contains("- [x] **AUTH-002**") }
+            waitUntil("drift on AUTH-002 cleared") { lidProblems(specs).none { it.line == 6 } }
+        } finally {
+            if (Ide.read(specs).contains("- [x] **AUTH-002**")) {
+                replaceInDocument(specs, "- [x] **AUTH-002**", "- [ ] **AUTH-002**")
+            }
+            // Leave nothing unsaved: a later test rewrites this file on disk,
+            // and an unsaved buffer turns that into a modal conflict dialog.
+            Ide.saveAll()
+        }
+        waitUntil("drift on AUTH-002 back after revert") { lidProblems(specs).any { it.line == 6 } }
+    }
+
     // ── Hover / definition / references / completion ─────────────────────
 
     @Test

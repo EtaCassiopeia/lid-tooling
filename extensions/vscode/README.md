@@ -27,6 +27,7 @@ The language server (`lid-lsp`) is bundled inside the extension — nothing else
 | **Completion** | Type `@spec ` — autocomplete from all known spec IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix |
 | **Diagnostics** | Red squiggles on unknown or mismatched `@spec` references; coverage warnings on spec lines |
 | **Citation counts** | A lens above each spec line, e.g. `3 citations · 1 test` or `no citations`, counting code and test citations; click it to list them |
+| **Quick fixes** | From the lightbulb: add an unknown `@spec` ID to the spec file whose prefix owns it; mark a cited open spec implemented, or an uncited implemented one open |
 
 ### Intent Navigator
 

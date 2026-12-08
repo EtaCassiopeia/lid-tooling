@@ -168,3 +168,94 @@ fn did_open_publishes_diagnostic_for_unknown_spec_citation() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// Wait for the response to request `id`.
+fn read_response<R: Read>(reader: &mut R, id: u32) -> String {
+    loop {
+        let msg = read_framed_message(reader);
+        if msg.contains(&format!("\"id\":{id},")) || msg.contains(&format!("\"id\":{id}}}")) {
+            return msg;
+        }
+    }
+}
+
+#[test]
+fn code_action_offers_adding_an_unknown_citation_to_its_spec_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    make_minimal_lid_repo(&root);
+    let source_path = root.join("src/auth.rs");
+    fs::create_dir_all(source_path.parent().unwrap()).unwrap();
+    fs::write(&source_path, "// placeholder\n").unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lid-lsp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn lid-lsp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let uri = format!(
+        "file://{}",
+        source_path.to_string_lossy().replace('\\', "/")
+    );
+
+    let (tx, rx) = mpsc::channel::<(String, String)>();
+    std::thread::spawn(move || {
+        stdin
+            .write_all(&frame(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#,
+            ))
+            .unwrap();
+        let init = read_framed_message(&mut stdout);
+        stdin
+            .write_all(&frame(
+                r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
+            ))
+            .unwrap();
+        let did_open = format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"rust","version":1,"text":"// @spec AUTH-999\n"}}}}}}"#
+        );
+        stdin.write_all(&frame(&did_open)).unwrap();
+        let published = read_notification(&mut stdout, "textDocument/publishDiagnostics");
+        let parsed: serde_json::Value = serde_json::from_str(&published).unwrap();
+        let diagnostic = parsed["params"]["diagnostics"][0].clone();
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": diagnostic["range"],
+                "context": {"diagnostics": [diagnostic]},
+            },
+        });
+        stdin.write_all(&frame(&request.to_string())).unwrap();
+        let _ = tx.send((init, read_response(&mut stdout, 2)));
+    });
+
+    let (init, response) = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("timeout: codeAction response not received within 30 s");
+    assert!(init.contains("\"codeActionProvider\""), "got: {init}");
+
+    let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let actions = parsed["result"].as_array().expect("result is an array");
+    assert_eq!(actions.len(), 1, "got: {actions:?}");
+    let action = &actions[0];
+    assert_eq!(
+        action["title"],
+        "Add AUTH-999 to docs/intent/auth/auth-specs.md"
+    );
+    assert_eq!(action["kind"], "quickfix");
+    let changes = action["edit"]["changes"].as_object().unwrap();
+    let edits = changes.values().next().unwrap();
+    assert_eq!(
+        edits[0]["newText"],
+        "- [ ] **AUTH-999**: TODO: describe the requirement\n"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

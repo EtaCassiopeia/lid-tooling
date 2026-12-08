@@ -8,6 +8,17 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- Quick fixes for `lid-lsp` diagnostics (`textDocument/codeAction`): on
+  an unknown `@spec` ID, "Add AUTH-999 to docs/intent/auth/auth-specs.md"
+  appends an open spec line to each spec file whose prefix owns the ID
+  (frontmatter `prefix:`, else the path; the longest prefix wins); on a
+  cited open or deferred spec, "Mark AUTH-002 implemented"; on an uncited
+  implemented spec, "Mark AUTH-004 open". Each fix is a workspace edit the
+  editor previews and can undo. `lid-core` gains `render_spec_line`,
+  `append_spec_line_edit`, a public `status_marker` and `derive_prefix`,
+  `SpecLineMatch::marker_byte_range`, and
+  `LidRepo::{effective_prefix, spec_files_owning}`; MCP's `lid_add_spec`
+  writes its line through the same renderer.
 - Citation counts on spec lines: `lid-lsp` serves `textDocument/codeLens`
   for `*-specs.md` files. Each spec line shows e.g. `3 citations · 1 test`,
   or `no citations`, counting code and test citations as `lidc check`
