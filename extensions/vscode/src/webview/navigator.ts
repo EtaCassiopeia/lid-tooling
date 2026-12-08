@@ -8,8 +8,10 @@ import dagreLayout from 'cytoscape-dagre';
 
 cytoscape.use(dagreLayout);
 
-declare function acquireVsCodeApi(): { postMessage(data: unknown): void };
-const vscode = acquireVsCodeApi();
+import { connectHost } from './host';
+
+// Named for the VS Code API it wraps there; in Orca it talks to the plugin worker.
+const vscode = connectHost();
 
 // ── Types (must stay in sync with src/navigator.ts) ─────────────────────────
 
@@ -114,6 +116,19 @@ function buildLabel(n: GraphNode): string {
     return total > 0 ? `${n.id}\n${s.implemented}/${total}` : n.id;
 }
 
+const EMPTY_TEXT = 'No segments found in docs/arrows/index.yaml';
+
+// The host has no graph to show (no workspace, not a LID project, …): say why.
+function showNotice(message: string): void {
+    render({ nodes: [], edges: [], clusters: {} });
+    sidePanel.classList.remove('open');
+    const emptyDiv = document.getElementById('empty');
+    if (emptyDiv) {
+        emptyDiv.textContent = message;
+        emptyDiv.style.display = 'block';
+    }
+}
+
 function render(payload: GraphPayload): void {
     _clusters = payload.clusters ?? {};
     _allSegmentIds = payload.nodes.map(n => n.id).sort();
@@ -148,6 +163,7 @@ function render(payload: GraphPayload): void {
 
     const emptyDiv = document.getElementById('empty');
     if (emptyDiv) {
+        emptyDiv.textContent = EMPTY_TEXT;
         emptyDiv.style.display = payload.nodes.length === 0 ? 'block' : 'none';
     }
 
@@ -969,15 +985,14 @@ addSegOverlay.addEventListener('click', (e) => {
 
 // ── Message bridge ────────────────────────────────────────────────────────────
 
-window.addEventListener(
-    'message',
-    (event: MessageEvent<{ type: string; payload: GraphPayload; message?: string }>) => {
-        if (event.data.type === 'graph') {
-            render(event.data.payload);
-        } else if (event.data.type === 'mutationOk') {
-            showMutBanner(true, event.data.message ?? 'Done');
-        } else if (event.data.type === 'mutationError') {
-            showMutBanner(false, event.data.message ?? 'Error');
-        }
-    },
-);
+vscode.onMessage((message) => {
+    if (message.type === 'graph') {
+        render(message.payload as GraphPayload);
+    } else if (message.type === 'notice') {
+        showNotice(message.message ?? '');
+    } else if (message.type === 'mutationOk') {
+        showMutBanner(true, message.message ?? 'Done');
+    } else if (message.type === 'mutationError') {
+        showMutBanner(false, message.message ?? 'Error');
+    }
+});
