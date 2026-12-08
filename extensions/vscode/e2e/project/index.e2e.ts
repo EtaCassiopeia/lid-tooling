@@ -5,4 +5,5 @@ import './01-activation.suite';
 import './02-diagnostics.suite';
 import './03-navigation.suite';
 import './04-highlighting.suite';
+import './04-codelens.suite';
 import './05-rename.suite';

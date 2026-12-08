@@ -33,15 +33,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use lid_core::{DocStore, LidRepo};
 use tokio::sync::{OnceCell, RwLock};
 use tower_lsp::lsp_types::{
-    CompletionOptions, CompletionParams, CompletionResponse, DidChangeTextDocumentParams,
-    DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    FileSystemWatcher, GlobPattern, GotoDefinitionParams, GotoDefinitionResponse, Hover,
-    HoverParams, HoverProviderCapability, InitializeParams, InitializeResult, InitializedParams,
-    Location, MessageType, OneOf, PrepareRenameResponse, ReferenceParams, Registration,
-    RenameOptions, RenameParams, ServerCapabilities, ServerInfo, SymbolInformation,
-    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, Url,
-    WorkDoneProgressOptions, WorkspaceEdit, WorkspaceSymbolParams,
+    CodeLens, CodeLensOptions, CodeLensParams, CompletionOptions, CompletionParams,
+    CompletionResponse, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DidSaveTextDocumentParams, FileSystemWatcher, GlobPattern,
+    GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability,
+    InitializeParams, InitializeResult, InitializedParams, Location, MessageType, OneOf,
+    PrepareRenameResponse, ReferenceParams, Registration, RenameOptions, RenameParams,
+    ServerCapabilities, ServerInfo, SymbolInformation, TextDocumentPositionParams,
+    TextDocumentSyncCapability, TextDocumentSyncKind, Url, WorkDoneProgressOptions, WorkspaceEdit,
+    WorkspaceSymbolParams,
 };
 use tower_lsp::{Client, LanguageServer, jsonrpc::Result};
 
@@ -64,6 +65,8 @@ pub struct LidServer {
     /// Whether the client accepts snippet completions, from `initialize`.
     /// The LSP spec forbids sending snippets to a client that did not say so.
     snippet_support: AtomicBool,
+    /// Whether the client accepts `workspace/codeLens/refresh`, from `initialize`.
+    code_lens_refresh: AtomicBool,
 }
 
 impl LidServer {
@@ -74,6 +77,7 @@ impl LidServer {
             repo: RwLock::new(None),
             repo_root: OnceCell::new(),
             snippet_support: AtomicBool::new(false),
+            code_lens_refresh: AtomicBool::new(false),
         }
     }
 
@@ -193,6 +197,24 @@ impl LidServer {
     }
 }
 
+impl LidServer {
+    /// Ask the client to re-request code lenses after a reload: citation
+    /// counts in an open spec file change when other files do. Spawned,
+    /// because awaiting a server-to-client request inside a handler blocks
+    /// the dispatch loop that would deliver its response.
+    fn refresh_code_lenses(&self) {
+        if !self.code_lens_refresh.load(Ordering::Relaxed) {
+            return;
+        }
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            if let Err(e) = client.code_lens_refresh().await {
+                tracing::warn!(error = %e, "code lens refresh failed");
+            }
+        });
+    }
+}
+
 #[tower_lsp::async_trait]
 impl LanguageServer for LidServer {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
@@ -204,6 +226,15 @@ impl LanguageServer for LidServer {
             .and_then(|i| i.snippet_support)
             .unwrap_or(false);
         self.snippet_support.store(snippets, Ordering::Relaxed);
+        let lens_refresh = params
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|w| w.code_lens.as_ref())
+            .and_then(|c| c.refresh_support)
+            .unwrap_or(false);
+        self.code_lens_refresh
+            .store(lens_refresh, Ordering::Relaxed);
         let capabilities = ServerCapabilities {
             text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
             hover_provider: Some(HoverProviderCapability::Simple(true)),
@@ -218,6 +249,9 @@ impl LanguageServer for LidServer {
                 // `*` ends the `**` that opens a new spec line's ID.
                 trigger_characters: Some(vec![" ".into(), ",".into(), "*".into()]),
                 ..CompletionOptions::default()
+            }),
+            code_lens_provider: Some(CodeLensOptions {
+                resolve_provider: Some(false),
             }),
             ..ServerCapabilities::default()
         };
@@ -331,6 +365,7 @@ impl LanguageServer for LidServer {
         tracing::debug!(uri = %uri, "did_save");
         if let Some(repo) = self.reload_repo().await {
             self.republish_all_diagnostics(&repo).await;
+            self.refresh_code_lenses();
         }
     }
 
@@ -346,6 +381,7 @@ impl LanguageServer for LidServer {
         tracing::debug!(?paths, "did_change_watched_files");
         if let Some(repo) = self.reload_repo().await {
             self.republish_all_diagnostics(&repo).await;
+            self.refresh_code_lenses();
         }
     }
 
@@ -381,6 +417,22 @@ impl LanguageServer for LidServer {
             position,
             self.snippet_support.load(Ordering::Relaxed),
         ))
+    }
+
+    async fn code_lens(&self, params: CodeLensParams) -> Result<Option<Vec<CodeLens>>> {
+        let uri = params.text_document.uri;
+        if !is_spec_buffer(&uri) {
+            return Ok(None);
+        }
+        let Some(doc) = self.store.get(uri.as_str()) else {
+            return Ok(None);
+        };
+        let Some(repo) = self.get_repo(&uri).await else {
+            return Ok(None);
+        };
+        Ok(Some(handlers::code_lens::code_lenses(
+            &repo, &uri, &doc.text,
+        )))
     }
 
     async fn goto_definition(
