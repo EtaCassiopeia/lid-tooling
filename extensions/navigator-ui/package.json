@@ -1,0 +1,17 @@
+{
+  "name": "lid-navigator-ui",
+  "private": true,
+  "description": "The LID Intent Navigator page, bundled once and hosted by the VS Code and IntelliJ plugins.",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/main.ts --bundle --outfile=dist/navigator.js --platform=browser --format=iife --loader:.css=text --minify --legal-comments=none",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "cytoscape": "^3.33.4",
+    "cytoscape-dagre": "^3.0.0",
+    "dagre": "^0.8.5",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.4.0"
+  }
+}

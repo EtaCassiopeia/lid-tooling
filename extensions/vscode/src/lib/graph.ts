@@ -1,15 +1,31 @@
 // Builds the Intent Navigator graph from docs/arrows/index.yaml and docs/intent/.
-// Pure file-system code — no VS Code APIs — so every host builds the same graph.
+// Pure file-system code — no VS Code APIs.
+//
+// Used only by the Orca plugin (extensions/orca), which reads the project
+// itself. The VS Code Navigator gets its graph from lid-lsp (`lid/graph`).
+// This file, spec-info.ts, navigator-html.ts and src/webview/ go when the Orca
+// plugin moves onto the lid-lsp protocol (#95).
 
 import * as fs from 'fs';
 import * as path from 'path';
 
 import * as yaml from 'js-yaml';
 
-import { type ArrowEntry } from './index-yaml';
 import { buildSpecInfo, type SpecCounts, type SpecItem } from './spec-info';
 
-// ── Shared types (must stay in sync with src/webview/navigator.ts) ───────────
+// ── Types (must stay in sync with src/webview/navigator.ts) ──────────────────
+
+export interface ArrowEntry {
+    status?: string;
+    detail?: string;
+    blocks?: string[];
+    children?: string[];
+    parent?: string;
+    next?: string;
+    drift?: string;
+    sampled?: string;
+    audited?: string;
+}
 
 export interface ArrowIndex {
     arrows?: Record<string, ArrowEntry>;

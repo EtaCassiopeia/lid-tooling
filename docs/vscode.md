@@ -49,11 +49,15 @@ The `LID` item on the right of the status bar shows the result of the server's l
 
 Open with **LID: Show Intent Navigator** (`Cmd+Shift+P`).
 
+The Navigator gets the graph from the language server and sends every edit to it, so it needs `lid-lsp` running. With a `lid.serverPath` that points at an older `lid-lsp`, the panel says "This lid-lsp does not support the Navigator; update it or clear lid.serverPath" instead of the graph. A project that fails to load shows the load error in place of the graph.
+
 - **Single-click** a segment node → read-only detail panel (status, specs, dependencies, next/drift prose)
-- **Double-click** a segment node → edit mode: update status, cycle spec status, edit next/drift
-- **`+ Segment`** button → add a new segment via overlay form; scaffolds `index.yaml` entry, arrow doc stub, and intent files (`*-specs.md` with `prefix:` frontmatter, `*-design.md`); the Spec Prefix field is pre-filled by majority-namespace inference and updates live as you type the segment ID
-- **`+ Add spec`** → append a spec line directly from the panel
-- Live-reloads on any file change — whether from the navigator, a manual edit, or an MCP agent write
+- **Double-click** a segment node → edit mode: update status, cycle spec status, edit next/drift, remove connections
+- **Right-click** a segment node → open its arrow doc, spec file, LLD or decision doc (each entry only when the file exists), or copy the segment ID
+- **`+ Segment`** button → add a new segment via overlay form; scaffolds the `index.yaml` entry, the arrow doc stub and the intent files (`*-specs.md` with `prefix:` frontmatter, `*-design.md`), without overwriting files that exist; the Spec Prefix field is pre-filled with the uppercased segment ID and updates live as you type it (clear it to let the server derive the prefix from the segment's path)
+- **`+ Add spec`** → append a spec line to the segment's spec file directly from the panel
+- Edits follow `lidc`'s rules: the server checks IDs, statuses and the spec prefix, and a rejected edit shows its reason in the banner above the panel. `index.yaml` keeps its comments and formatting; removing a `blocks` connection also removes the matching `blockedBy` entry.
+- Live-reloads whenever the server reloads the project — after a Navigator edit, a save, or a change on disk by another tool such as an MCP agent
 
 ---
 

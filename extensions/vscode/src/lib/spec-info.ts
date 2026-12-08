@@ -1,4 +1,5 @@
 // Pure file-system scan of docs/intent/ — no VS Code APIs, fully testable.
+// Used only by the Orca plugin, through graph.ts (see there).
 
 import * as fs from 'fs';
 import * as path from 'path';

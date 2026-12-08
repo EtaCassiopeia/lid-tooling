@@ -40,10 +40,13 @@ The `LID` status bar item shows the findings count of the last `lidc check` run 
 
 Open the visual segment graph with **LID: Show Intent Navigator** (`Cmd+Shift+P`).
 
+The Navigator reads the project from the language server and sends edits to it, so it needs `lid-lsp` running (the bundled one, or a recent one at `lid.serverPath`).
+
 - **Single-click** a node → read-only detail panel (specs, next/drift, dependencies)
 - **Double-click** a node → edit mode: update status, cycle spec status, add specs, edit next/drift prose
-- **+ Segment** button → add a new segment via an overlay form
-- Live-reloads on any file change (manual edit, MCP agent write, or navigator edit)
+- **+ Segment** button → add a new segment via an overlay form; the spec prefix is pre-filled with the uppercased segment ID
+- Edits follow `lidc`'s rules and keep `index.yaml`'s comments; a rejected edit shows the server's reason
+- Live-reloads whenever the server reloads the project (manual edit, MCP agent write, or navigator edit)
 
 ### CLI integration
 

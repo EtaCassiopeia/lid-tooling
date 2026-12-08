@@ -1,5 +1,6 @@
-// The Intent Navigator page. Host-neutral: VS Code serves it in a webview with a
-// nonce-locked CSP, the Orca plugin writes it to a static file at build time.
+// The Orca plugin's Intent Navigator page, written to a static file at build
+// time (extensions/orca/build.mjs). The VS Code Navigator is the shared page in
+// extensions/navigator-ui; this copy goes when Orca moves onto lid-lsp (#95).
 
 export interface NavigatorHtmlOptions {
     /** URL of the bundled webview script (src/webview/navigator.ts). */
