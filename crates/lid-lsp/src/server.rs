@@ -836,6 +836,7 @@ impl LanguageServer for LidServer {
         };
         Ok(handlers::references::references_at_position(
             &repo,
+            &self.store,
             &doc.text,
             position,
             include_declaration,

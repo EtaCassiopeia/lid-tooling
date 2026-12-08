@@ -112,8 +112,11 @@ class LanguageFeaturesTest {
         """.trimIndent()
         val title = "Mark AUTH-002 implemented"
         var seen = ""
+        // Each publish replaces the highlights and their not-yet-loaded
+        // actions, so one can land between loading the fix and invoking it.
+        // Load and invoke again until an invocation actually ran.
         try {
-            waitUntil("quick fix '$title'") {
+            waitUntil("quick fix '$title' invoked") {
                 seen = js(
                     """
                     String(com.intellij.openapi.application.ApplicationManager.getApplication().runReadAction(
@@ -129,24 +132,27 @@ class LanguageFeaturesTest {
                     """.trimIndent(),
                     edt = false,
                 )
-                seen.lines().contains(title)
+                if (!seen.lines().contains(title)) return@waitUntil false
+                Ide.writeSafe(
+                    """
+                    java.lang.System.clearProperty('lid.test.fixInvoked');
+                    $fixes
+                    var acts = lspFixes();
+                    for (var i = 0; i < acts.length; i++) {
+                        if (textOf(acts[i]) == ${q(title)}) {
+                            com.intellij.codeInsight.intention.impl.ShowIntentionActionsHandler
+                                .chooseActionAndInvoke(psi, ed, acts[i], ${q(title)});
+                            java.lang.System.setProperty('lid.test.fixInvoked', 'yes');
+                            break;
+                        }
+                    }
+                    """.trimIndent(),
+                )
+                js("String(java.lang.System.getProperty('lid.test.fixInvoked'))") == "yes"
             }
         } catch (e: AssertionError) {
             throw AssertionError("quick fixes on AUTH-002: [$seen]", e)
         }
-        Ide.writeSafe(
-            """
-            $fixes
-            var acts = lspFixes();
-            for (var i = 0; i < acts.length; i++) {
-                if (textOf(acts[i]) == ${q(title)}) {
-                    com.intellij.codeInsight.intention.impl.ShowIntentionActionsHandler
-                        .chooseActionAndInvoke(psi, ed, acts[i], ${q(title)});
-                    break;
-                }
-            }
-            """.trimIndent(),
-        )
         try {
             waitUntil("AUTH-002 marked implemented") { Ide.read(specs).contains("- [x] **AUTH-002**") }
             // Implemented and cited from code only: drift gives way to a coverage

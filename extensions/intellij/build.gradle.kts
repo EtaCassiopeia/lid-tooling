@@ -15,7 +15,7 @@ repositories {
 dependencies {
     intellijPlatform {
         intellijIdeaCommunity("2024.3")
-        plugin("com.redhat.devtools.lsp4ij:0.9.0")
+        plugin("com.redhat.devtools.lsp4ij:0.30.3")
         instrumentationTools()
     }
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.0")
