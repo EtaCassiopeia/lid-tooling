@@ -952,13 +952,13 @@ document.getElementById('btn-seg-submit')!.addEventListener('click', () => {
     const detail     = (document.getElementById('seg-detail-input')  as HTMLInputElement).value.trim();
     const specPrefix = (document.getElementById('seg-prefix-input')  as HTMLInputElement).value.trim();
     const errEl      = document.getElementById('seg-add-err')!;
-    // Only required fields here: the server checks the ID, and its error
-    // shows in the banner.
+    // Only required fields here: the server checks the ID. The overlay
+    // stays open until it answers, and shows its error, so a rejected
+    // segment keeps what was typed.
     if (!segId)  { errEl.textContent = 'Segment ID is required'; return; }
     if (!status) { errEl.textContent = 'Status is required'; return; }
     if (!detail) { errEl.textContent = 'Detail path is required'; return; }
     errEl.textContent = '';
-    addSegOverlay.classList.remove('open');
     void runCommand('lid.navigator.addSegment', {
         segmentId: segId,
         status,
@@ -967,6 +967,9 @@ document.getElementById('btn-seg-submit')!.addEventListener('click', () => {
         children:   [..._addSegChildren],
         // Empty: the server derives the prefix, as lidc does.
         specPrefix: specPrefix || undefined,
+    }).then((error) => {
+        if (error === undefined) addSegOverlay.classList.remove('open');
+        else errEl.textContent = error;
     });
 });
 
@@ -1007,16 +1010,24 @@ async function loadGraph(): Promise<void> {
     }
 }
 
-/** Run an edit on the server, report it in the banner, and refresh the graph. */
-async function runCommand<K extends keyof Commands>(command: K, args: Commands[K]): Promise<void> {
+/**
+ * Run an edit on the server, report it in the banner, and refresh the graph.
+ * Resolves to the error message, or `undefined` on success.
+ */
+async function runCommand<K extends keyof Commands>(command: K, args: Commands[K]): Promise<string | undefined> {
+    let error: string | undefined;
     try {
         const result = await bridge.request<CommandResult | null>('workspace/executeCommand', { command, arguments: [args] });
         showMutBanner(true, result?.message ?? 'Done');
     } catch (e) {
-        showMutBanner(false, errorMessage(e));
+        error = errorMessage(e);
+        showMutBanner(false, error);
+        // A failed edit leaves the graph as it was, but the screen may show
+        // it optimistically (a spec marker, a status select): draw it again.
+        shownGraph = undefined;
     }
-    // Also after a failure: it undoes an optimistic spec-marker change.
     void loadGraph();
+    return error;
 }
 
 bridge.ready({

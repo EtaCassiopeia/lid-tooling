@@ -48,6 +48,8 @@ export class NavigatorPanel {
     private readonly _panel: vscode.WebviewPanel;
     private readonly _client: ClientGetter;
     private readonly _disposables: vscode.Disposable[] = [];
+    /** Set once the panel closes: replies still in flight are dropped. */
+    private _disposed = false;
     /** Set once the page has said `ready`; nothing is posted before. */
     private _pageReady = false;
 
@@ -197,12 +199,19 @@ export class NavigatorPanel {
     }
 
     private _post(message: HostMessage): void {
+        if (this._disposed) {
+            return;
+        }
         void this._panel.webview.postMessage(message);
     }
 
     // ── Lifecycle ───────────────────────────────────────────────────────────
 
     public dispose(): void {
+        if (this._disposed) {
+            return;
+        }
+        this._disposed = true;
         NavigatorPanel.currentPanel = undefined;
         this._panel.dispose();
         for (const d of this._disposables) {
