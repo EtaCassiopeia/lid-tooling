@@ -8,6 +8,7 @@
 //! Locations are line-granular for now. Precise byte-range
 //! highlighting per citation can land in a perf pass.
 
+use super::position::line_and_cursor;
 use lid_core::LidRepo;
 use lid_core::SpecId;
 use lid_core::model::SpecCitation;
@@ -52,9 +53,7 @@ pub fn references_at_position(
 /// or inside the `**ID**` span of a spec-file line. Returns `None`
 /// when neither applies.
 pub(crate) fn spec_id_at_cursor(text: &str, position: Position) -> Option<SpecId> {
-    let line_idx = usize::try_from(position.line).ok()?;
-    let line = text.lines().nth(line_idx)?;
-    let cursor_byte = usize::try_from(position.character).ok()?;
+    let (line, cursor_byte) = line_and_cursor(text, position)?;
 
     if let Some(c) = find_citations_in_line(line)
         .into_iter()
@@ -224,5 +223,13 @@ mod tests {
         let text = "- [x] **AUTH-001**: text\n";
         let id = spec_id_at_cursor(text, position(0, 10)).unwrap();
         assert_eq!(id.as_str(), "AUTH-001");
+    }
+
+    #[test]
+    fn citation_after_non_ascii_text_resolves_at_its_utf16_column() {
+        let text = "// é @spec AUTH-001\n";
+        let id = spec_id_at_cursor(text, position(0, 11)).unwrap();
+        assert_eq!(id.as_str(), "AUTH-001");
+        assert!(spec_id_at_cursor(text, position(0, 10)).is_none());
     }
 }

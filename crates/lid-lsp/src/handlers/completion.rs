@@ -13,6 +13,7 @@
 //! Outside both contexts the handler returns `None` so the editor falls
 //! back to its default completion source.
 
+use super::position::line_and_cursor;
 use lid_core::LidRepo;
 use lid_core::model::{SpecLine, SpecStatus};
 use tower_lsp::lsp_types::{
@@ -35,9 +36,7 @@ pub fn completions_at_position(
     position: Position,
 ) -> Option<CompletionResponse> {
     let line_idx = usize::try_from(position.line).ok()?;
-    let line = text.lines().nth(line_idx)?;
-    let cursor_byte = usize::try_from(position.character).ok()?;
-    let cursor_byte = cursor_byte.min(line.len());
+    let (line, cursor_byte) = line_and_cursor(text, position)?;
     let prefix = &line[..cursor_byte];
 
     if is_arrow_doc(repo, uri) && prefix.starts_with("### ") && in_references_block(text, line_idx)
@@ -438,5 +437,27 @@ ok
     fn in_references_block_false_with_no_preceding_h2() {
         assert!(!in_references_block("### ", 0));
         assert!(!in_references_block("some prose\n### ", 1));
+    }
+
+    #[test]
+    fn cursor_inside_a_multibyte_char_does_not_panic() {
+        let repo = repo_with_specs(&["AUTH-001"]);
+        // `😀` is two UTF-16 units; column 1 falls between them.
+        let resp = completions_at_position(&repo, "src/a.rs", "😀@spec ", position(0, 1));
+        assert!(
+            resp.is_none(),
+            "cursor before `@spec` offers nothing: {resp:?}"
+        );
+        // A column on a char boundary after the emoji still works.
+        let resp = completions_at_position(&repo, "src/a.rs", "😀@spec ", position(0, 8)).unwrap();
+        assert_eq!(labels(&resp), vec!["AUTH-001".to_owned()]);
+    }
+
+    #[test]
+    fn prefix_after_non_ascii_text_filters_by_utf16_column() {
+        let repo = repo_with_specs(&["AUTH-001", "BILL-001"]);
+        let resp =
+            completions_at_position(&repo, "src/a.rs", "// é — @spec AU", position(0, 15)).unwrap();
+        assert_eq!(labels(&resp), vec!["AUTH-001".to_owned()]);
     }
 }

@@ -23,11 +23,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
+use super::position::{byte_range_to_lsp_range, line_and_cursor};
 use lid_core::parse::markdown::{find_spec_line_match, spec_line_matches};
 use lid_core::parse::source::find_citations_in_line;
 use lid_core::{DocStore, LidRepo, SpecId, model::SpecCitation};
 use thiserror::Error;
-use tower_lsp::lsp_types::{Position, PrepareRenameResponse, Range, TextEdit, Url, WorkspaceEdit};
+use tower_lsp::lsp_types::{Position, PrepareRenameResponse, TextEdit, Url, WorkspaceEdit};
 
 use super::references::spec_id_at_cursor;
 
@@ -45,9 +46,7 @@ pub enum RenameError {
 /// Validate the cursor sits on a spec ID and return the range the
 /// editor should let the user type into.
 pub fn prepare_rename_at_position(text: &str, position: Position) -> Option<PrepareRenameResponse> {
-    let line_idx = usize::try_from(position.line).ok()?;
-    let line = text.lines().nth(line_idx)?;
-    let cursor_byte = usize::try_from(position.character).ok()?;
+    let (line, cursor_byte) = line_and_cursor(text, position)?;
 
     if let Some(c) = find_citations_in_line(line)
         .into_iter()
@@ -55,6 +54,7 @@ pub fn prepare_rename_at_position(text: &str, position: Position) -> Option<Prep
     {
         return Some(PrepareRenameResponse::Range(byte_range_to_lsp_range(
             position.line,
+            line,
             &c.byte_range,
         )));
     }
@@ -62,6 +62,7 @@ pub fn prepare_rename_at_position(text: &str, position: Position) -> Option<Prep
         if m.id_byte_range.start <= cursor_byte && cursor_byte <= m.id_byte_range.end {
             return Some(PrepareRenameResponse::Range(byte_range_to_lsp_range(
                 position.line,
+                line,
                 &m.id_byte_range,
             )));
         }
@@ -121,13 +122,18 @@ pub fn rename_at_position(
         let Some((uri, content)) = read_path(store, &spec_file.path) else {
             continue;
         };
+        let lines: Vec<&str> = content.lines().collect();
         for (line_idx, m) in spec_line_matches(&content) {
             if m.id != old_id {
                 continue;
             }
+            let Some(line) = lines.get(line_idx) else {
+                continue;
+            };
             changes.entry(uri.clone()).or_default().push(TextEdit {
                 range: byte_range_to_lsp_range(
                     u32::try_from(line_idx).unwrap_or(u32::MAX),
+                    line,
                     &m.id_byte_range,
                 ),
                 new_text: new_name.to_owned(),
@@ -155,6 +161,7 @@ pub fn rename_at_position(
                     edits.push(TextEdit {
                         range: byte_range_to_lsp_range(
                             u32::try_from(line_idx).unwrap_or(u32::MAX),
+                            line,
                             &lc.byte_range,
                         ),
                         new_text: new_name.to_owned(),
@@ -185,19 +192,6 @@ fn read_path(store: &DocStore, path: &Path) -> Option<(Url, String)> {
     }
     let content = fs::read_to_string(path).ok()?;
     Some((uri, content))
-}
-
-fn byte_range_to_lsp_range(line: u32, byte_range: &std::ops::Range<usize>) -> Range {
-    Range {
-        start: Position {
-            line,
-            character: u32::try_from(byte_range.start).unwrap_or(u32::MAX),
-        },
-        end: Position {
-            line,
-            character: u32::try_from(byte_range.end).unwrap_or(u32::MAX),
-        },
-    }
 }
 
 #[cfg(test)]
@@ -520,5 +514,41 @@ mod tests {
         assert_eq!(spec_edits[0].range.start.line, 4);
         assert_eq!(spec_edits[0].range.start.character, 8);
         assert_eq!(spec_edits[0].range.end.character, 16);
+    }
+
+    #[test]
+    fn prepare_rename_after_non_ascii_text_uses_utf16_columns() {
+        let resp = prepare_rename_at_position("// é @spec AUTH-001\n", position(0, 11)).unwrap();
+        match resp {
+            PrepareRenameResponse::Range(r) => {
+                assert_eq!((r.start.character, r.end.character), (11, 19));
+            }
+            other => panic!("expected a range, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rename_edit_after_non_ascii_text_uses_utf16_columns() {
+        let spec = "# auth\n\n- [x] **AUTH-001**: café — text\n";
+        let source = "// é @spec AUTH-001\nfn login() {}\n";
+        let (_dir, repo) = make_repo_on_disk(spec, 3, source, 1);
+        let store = DocStore::new();
+        let edit = rename_at_position(&repo, &store, source, position(0, 11), "AUTH-002").unwrap();
+        let mut ranges: Vec<(u32, u32, u32)> = edit
+            .changes
+            .unwrap()
+            .values()
+            .flatten()
+            .map(|e| {
+                (
+                    e.range.start.line,
+                    e.range.start.character,
+                    e.range.end.character,
+                )
+            })
+            .collect();
+        ranges.sort_unstable();
+        // Source citation on line 0 at 11..19; spec definition on line 2 at 8..16.
+        assert_eq!(ranges, vec![(0, 11, 19), (2, 8, 16)]);
     }
 }

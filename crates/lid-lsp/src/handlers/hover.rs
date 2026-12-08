@@ -13,11 +13,12 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use super::position::{byte_range_to_lsp_range, line_and_cursor};
 use lid_core::model::SpecStatus;
 use lid_core::parse::markdown::{SpecLineMatch, find_spec_line_match};
 use lid_core::parse::source::find_citations_in_line;
 use lid_core::{LidRepo, SpecId};
-use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Range};
+use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
 
 /// Compute the hover response for the cursor position in `text`.
 ///
@@ -29,8 +30,7 @@ pub fn hover_at_position(repo: &LidRepo, text: &str, position: Position) -> Opti
 
 /// Hover when the cursor sits on `@spec SPEC-ID` in source.
 fn citation_hover(repo: &LidRepo, text: &str, position: Position) -> Option<Hover> {
-    let line = line_at(text, position.line)?;
-    let cursor_byte = usize::try_from(position.character).ok()?;
+    let (line, cursor_byte) = line_and_cursor(text, position)?;
 
     let citation = find_citations_in_line(line)
         .into_iter()
@@ -42,13 +42,12 @@ fn citation_hover(repo: &LidRepo, text: &str, position: Position) -> Option<Hove
         .find_map(|f| f.specs.iter().find(|s| s.id == citation.id).map(|s| (f, s)))?;
 
     let body = render_citation_markdown(repo, &citation.id, spec_line, &spec_file.path);
-    Some(make_hover(body, position.line, citation.byte_range))
+    Some(make_hover(body, position.line, line, &citation.byte_range))
 }
 
 /// Hover when the cursor sits on `**SPEC-ID**` in a spec file line.
 fn definition_hover(repo: &LidRepo, text: &str, position: Position) -> Option<Hover> {
-    let line = line_at(text, position.line)?;
-    let cursor_byte = usize::try_from(position.character).ok()?;
+    let (line, cursor_byte) = line_and_cursor(text, position)?;
 
     let m = find_spec_line_match(line)?;
     if cursor_byte < m.id_byte_range.start || cursor_byte > m.id_byte_range.end {
@@ -58,30 +57,16 @@ fn definition_hover(repo: &LidRepo, text: &str, position: Position) -> Option<Ho
     let citations: Vec<_> = repo.citations.iter().filter(|c| c.id == m.id).collect();
 
     let body = render_definition_markdown(repo, &m, &citations);
-    Some(make_hover(body, position.line, m.id_byte_range))
+    Some(make_hover(body, position.line, line, &m.id_byte_range))
 }
 
-fn line_at(text: &str, line: u32) -> Option<&str> {
-    let idx = usize::try_from(line).ok()?;
-    text.lines().nth(idx)
-}
-
-fn make_hover(body: String, line: u32, byte_range: std::ops::Range<usize>) -> Hover {
+fn make_hover(body: String, line_idx: u32, line: &str, bytes: &std::ops::Range<usize>) -> Hover {
     Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
             value: body,
         }),
-        range: Some(Range {
-            start: Position {
-                line,
-                character: u32::try_from(byte_range.start).unwrap_or(u32::MAX),
-            },
-            end: Position {
-                line,
-                character: u32::try_from(byte_range.end).unwrap_or(u32::MAX),
-            },
-        }),
+        range: Some(byte_range_to_lsp_range(line_idx, line, bytes)),
     }
 }
 
@@ -350,5 +335,16 @@ mod tests {
         let repo = make_repo_with_citations("text", SpecStatus::Open, &[]);
         let text = "## Section header\n";
         assert!(hover_at_position(&repo, text, position(0, 5)).is_none());
+    }
+
+    #[test]
+    fn citation_hover_after_non_ascii_text_uses_utf16_columns() {
+        let repo = make_repo_with_citations("logs in", SpecStatus::Implemented, &[]);
+        let text = "// é @spec AUTH-001\n";
+        let hover = hover_at_position(&repo, text, position(0, 11)).unwrap();
+        let r = hover.range.unwrap();
+        assert_eq!((r.start.character, r.end.character), (11, 19));
+        assert!(hover_at_position(&repo, text, position(0, 19)).is_some());
+        assert!(hover_at_position(&repo, text, position(0, 10)).is_none());
     }
 }

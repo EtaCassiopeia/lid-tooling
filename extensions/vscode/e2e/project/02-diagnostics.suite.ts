@@ -62,6 +62,29 @@ suite('diagnostics', () => {
         await waitFor('diagnostic back after undoing the fix', () => lidDiagnostics('src/auth.ts').length === 1);
     });
 
+    test('a diagnostic after non-ASCII text covers exactly the spec ID', async () => {
+        const editor = await open('src/auth.ts');
+        await waitFor('initial diagnostic', () => lidDiagnostics('src/auth.ts').length === 1);
+        // `é` and `—` are multi-byte in UTF-8 but one UTF-16 unit each, so
+        // AUTH-999 sits at columns 13..21 here, not at its byte offsets.
+        await editor.edit((e) => e.replace(editor.document.lineAt(5).range, '// é — @spec AUTH-999'));
+        try {
+            const d = await waitFor('diagnostic at the shifted citation', () => {
+                const [diag] = lidDiagnostics('src/auth.ts');
+                return diag && diag.range.start.character !== 9 ? diag : undefined;
+            });
+            assert.strictEqual(d.range.start.character, 13, JSON.stringify(d.range));
+            assert.strictEqual(d.range.end.character, 21, JSON.stringify(d.range));
+            assert.strictEqual(editor.document.getText(d.range), 'AUTH-999');
+        } finally {
+            await editor.edit((e) => e.replace(editor.document.lineAt(5).range, '// @spec AUTH-999'));
+            await waitFor('diagnostic back at the original column', () => {
+                const [diag] = lidDiagnostics('src/auth.ts');
+                return diag?.range.start.character === 9;
+            });
+        }
+    });
+
     test('a diagnostic clears when the spec is added to the spec file on disk', async () => {
         await open('src/auth.ts');
         await waitFor('initial diagnostic', () => lidDiagnostics('src/auth.ts').length === 1);
