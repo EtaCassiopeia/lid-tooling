@@ -1,5 +1,7 @@
 package dev.lid.intellij.navigator
 
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
@@ -13,12 +15,15 @@ import com.intellij.ui.jcef.JBCefBrowserBase
 import com.intellij.ui.jcef.JBCefJSQuery
 import com.redhat.devtools.lsp4ij.LanguageServerItem
 import com.redhat.devtools.lsp4ij.LanguageServerManager
+import com.redhat.devtools.lsp4ij.LanguageServersRegistry
 import com.redhat.devtools.lsp4ij.ServerStatus
+import com.redhat.devtools.lsp4ij.server.LanguageServerException
 import dev.lid.intellij.LidLanguageServerFactory
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import java.awt.BorderLayout
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.SwingConstants
@@ -32,6 +37,10 @@ import javax.swing.SwingConstants
  * the LSP4IJ server and posts the answer back. The server's `lid/graphChanged`
  * notification, which [dev.lid.intellij.LidLanguageClient] publishes on
  * [LidNavigatorListener.TOPIC], tells the page to re-request the graph.
+ *
+ * Only opening the page starts the server. A status change, or a request from
+ * the page, never does: a server the user stopped, or one LSP4IJ shut down,
+ * stays down, and the page says so.
  */
 class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), Disposable {
 
@@ -40,6 +49,13 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
     /** Set once the page has said `ready`; nothing is posted before. */
     @Volatile
     private var pageReady = false
+
+    /** Set while a server this panel started has not reached `started` (or failed) yet. */
+    @Volatile
+    private var startRequested = false
+
+    /** Page requests sent to the server and not answered yet, by page request id. */
+    private val inFlight = ConcurrentHashMap<Long, CompletableFuture<*>>()
 
     init {
         if (!JBCefApp.isSupported()) {
@@ -68,7 +84,10 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
                     }
 
                     override fun serverStatusChanged(status: ServerStatus) {
-                        if (pageReady) sync(start = false)
+                        if (status != ServerStatus.started) failInFlight()
+                        if (status == ServerStatus.started || status == ServerStatus.stopped) startRequested = false
+                        // LSP4IJ reports status changes holding the server wrapper's lock.
+                        if (pageReady) pooled(::postNotRunning) { sync() }
                     }
                 },
             )
@@ -92,43 +111,44 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
             null -> LOG.warn("LID Navigator: ignoring malformed page message")
             PageMessage.Ready -> {
                 pageReady = true
-                sync(start = true)
+                // Starting takes the server wrapper's lock: keep it off the JCEF thread.
+                pooled(::postNotRunning) { startAndSync() }
             }
             is PageMessage.OpenFile -> openFile(msg.path, msg.line)
             is PageMessage.Lsp -> forward(msg)
         }
     }
 
-    /**
-     * Tell the page whether it can reach a Navigator-capable server: if so it
-     * gets `graphChanged` and fetches the graph. While the server is still
-     * starting the page says so, and the `started` status change syncs again.
-     * With [start], a server that is not running is started (the page has just
-     * opened); a status change never starts one, so a server the user stopped
-     * stays stopped.
-     */
-    private fun sync(start: Boolean) {
-        if (start && serverStatus() in NOT_RUNNING) {
-            LanguageServerManager.getInstance(project).start(LidLanguageServerFactory.SERVER_ID, LanguageServerManager.StartOptions().setForceStart(true))
-        }
-        server().whenComplete { item, error ->
-            when {
-                item != null ->
-                    post(
-                        if (NavigatorBridge.supportsNavigator(item.serverCapabilities?.experimental)) {
-                            NavigatorBridge.graphChanged()
-                        } else {
-                            NavigatorBridge.serverUnavailable(NavigatorBridge.SERVER_UNSUPPORTED)
-                        },
-                    )
-                error == null && serverStatus() in STARTING ->
-                    post(NavigatorBridge.serverUnavailable(NavigatorBridge.SERVER_STARTING))
-                else -> {
-                    if (error != null) LOG.warn("LID Navigator: no language server", error)
-                    post(NavigatorBridge.serverUnavailable(NavigatorBridge.SERVER_NOT_RUNNING))
-                }
+    /** The page has just opened: start the server if it is enabled and down, then sync. */
+    private fun startAndSync() {
+        val manager = LanguageServerManager.getInstance(project)
+        if (serverEnabled() && manager.getServerStatus(SERVER_ID) in DOWN) {
+            try {
+                manager.start(SERVER_ID, LanguageServerManager.StartOptions().setForceStart(true))
+                startRequested = true
+            } catch (e: LanguageServerException) {
+                LOG.warn("LID Navigator: could not start the language server", e)
+                postNotRunning()
+                return
             }
         }
+        sync()
+        if (startRequested) {
+            // Wait for the server this panel started; its `started` status syncs too.
+            manager.getLanguageServer(SERVER_ID).whenComplete { _, error ->
+                if (error != null) LOG.warn("LID Navigator: the language server did not start", error)
+                startRequested = false
+                pooled(::postNotRunning) { sync() }
+            }
+        }
+    }
+
+    /** Tell the page what it can do with the server as it is now. Never starts it. */
+    private fun sync() {
+        if (!pageReady) return
+        val status = LanguageServerManager.getInstance(project).getServerStatus(SERVER_ID)
+        val capabilities = if (status == ServerStatus.started) startedServer()?.serverCapabilities else null
+        post(NavigatorBridge.availability(status, serverEnabled(), startRequested, capabilities))
     }
 
     private fun forward(msg: PageMessage.Lsp) {
@@ -141,42 +161,77 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
                 is LspCall.Graph -> { api -> api.graph(call.params) }
                 is LspCall.ExecuteCommand -> { api -> api.workspaceService.executeCommand(call.params) }
             }
-        server()
-            .thenCompose { item ->
-                val api = item?.server as? LidLanguageServerApi
-                    ?: throw IllegalStateException(NavigatorBridge.SERVER_NOT_RUNNING)
-                send(api)
-            }
-            .whenComplete { result, error ->
-                post(
-                    if (error == null) NavigatorBridge.lspResult(msg.id, result)
-                    else NavigatorBridge.lspError(msg.id, errorMessage(error)),
-                )
-            }
-    }
-
-    /** The running, initialized server; null when there is none. */
-    private fun server(): CompletableFuture<LanguageServerItem?> =
-        LanguageServerManager.getInstance(project)
-            .getLanguageServer(LidLanguageServerFactory.SERVER_ID)
-            .thenCompose { item ->
-                item?.initializedServer?.thenApply<LanguageServerItem?> { item }
-                    ?: CompletableFuture.completedFuture(null)
-            }
-
-    /** Null when the server is not registered. */
-    private fun serverStatus(): ServerStatus? =
-        LanguageServerManager.getInstance(project).getServerStatus(LidLanguageServerFactory.SERVER_ID)
-
-    private fun openFile(path: String, line: Int?) {
-        ApplicationManager.getApplication().invokeLater {
-            if (project.isDisposed) return@invokeLater
-            val vf = LocalFileSystem.getInstance().refreshAndFindFileByPath(path) ?: return@invokeLater
-            val desc = if (line != null && line > 0) OpenFileDescriptor(project, vf, line - 1, 0)
-            else OpenFileDescriptor(project, vf)
-            desc.navigate(true)
+        val running = LanguageServerManager.getInstance(project).getServerStatus(SERVER_ID) == ServerStatus.started
+        val api = if (running) startedServer()?.server as? LidLanguageServerApi else null
+        if (api == null) {
+            post(NavigatorBridge.lspError(msg.id, NavigatorBridge.SERVER_NOT_RUNNING))
+            return
+        }
+        val future = try {
+            send(api)
+        } catch (e: RuntimeException) {
+            CompletableFuture.failedFuture<Any>(e)
+        }
+        inFlight[msg.id] = future
+        future.whenComplete { result, error ->
+            // Already answered if the server stopped meanwhile.
+            if (inFlight.remove(msg.id) == null) return@whenComplete
+            post(
+                if (error == null) NavigatorBridge.lspResult(msg.id, result)
+                else NavigatorBridge.lspError(msg.id, errorMessage(error)),
+            )
         }
     }
+
+    /** The server stopped: answer every request it will not, so the page never waits forever. */
+    private fun failInFlight() {
+        for (id in inFlight.keys.toList()) {
+            if (inFlight.remove(id) != null) post(NavigatorBridge.lspError(id, NavigatorBridge.SERVER_NOT_RUNNING))
+        }
+    }
+
+    /** The started server, if any; looking does not start one. */
+    private fun startedServer(): LanguageServerItem? =
+        LanguageServerManager.getInstance(project).getStartedLanguageServers(SERVER_ID).firstOrNull()
+
+    /** False when the user stopped the server, LSP4IJ disabled it after crashes, or it is disabled in settings. */
+    private fun serverEnabled(): Boolean =
+        LanguageServersRegistry.getInstance().getServerDefinition(SERVER_ID)?.isEnabled(project) == true
+
+    private fun openFile(path: String, line: Int?) {
+        // The refresh touches the disk: find the file off the EDT, open it on it.
+        pooled {
+            val vf = LocalFileSystem.getInstance().refreshAndFindFileByPath(path)
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                if (vf == null) {
+                    NotificationGroupManager.getInstance()
+                        .getNotificationGroup("LID")
+                        .createNotification("LID Navigator: could not open $path", NotificationType.ERROR)
+                        .notify(project)
+                    return@invokeLater
+                }
+                val desc = if (line != null && line > 0) OpenFileDescriptor(project, vf, line - 1, 0)
+                else OpenFileDescriptor(project, vf)
+                desc.navigate(true)
+            }
+        }
+    }
+
+    /** Run [task] on a pooled thread; if it throws, log it and run [onFailure]. */
+    private fun pooled(onFailure: () -> Unit = {}, task: () -> Unit) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            if (project.isDisposed) return@executeOnPooledThread
+            try {
+                task()
+            } catch (e: RuntimeException) {
+                LOG.warn("LID Navigator", e)
+                onFailure()
+            }
+        }
+    }
+
+    private fun postNotRunning() = post(NavigatorBridge.serverUnavailable(NavigatorBridge.SERVER_NOT_RUNNING))
 
     private fun post(messageJson: String) {
         val b = browser ?: return
@@ -186,13 +241,16 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
 
     override fun dispose() {
         pageReady = false
+        inFlight.clear()
         browser = null
     }
 
     private companion object {
         val LOG = logger<LidNavigatorPanel>()
-        val NOT_RUNNING = setOf(ServerStatus.none, ServerStatus.stopped)
-        val STARTING = setOf(ServerStatus.none, ServerStatus.checking_installed, ServerStatus.installing, ServerStatus.installed, ServerStatus.starting)
+        const val SERVER_ID = LidLanguageServerFactory.SERVER_ID
+
+        /** Statuses in which opening the page starts the server. */
+        val DOWN = setOf(ServerStatus.none, ServerStatus.stopped)
 
         /** A JSON-RPC error's own message (the page shows it), else the failure's. */
         fun errorMessage(error: Throwable): String {

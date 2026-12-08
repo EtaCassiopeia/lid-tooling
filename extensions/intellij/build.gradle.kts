@@ -85,6 +85,14 @@ tasks.processResources {
     }
 }
 
+// NavigatorBridgeTest checks the built bundle can be inlined in the panel's shell.
+tasks.test {
+    dependsOn(buildNavigatorUi)
+    val bundle = navigatorUi.file("dist/navigator.js").asFile
+    inputs.file(bundle)
+    systemProperty("lid.navigatorBundle", bundle.path)
+}
+
 // Bundle the lid-lsp binary (populated by CI) into the plugin zip
 // so end-users need no separate install.  The server/ dir is .gitignored
 // locally; the release pipeline copies the platform binary before buildPlugin.

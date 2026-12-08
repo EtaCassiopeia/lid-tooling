@@ -3,6 +3,8 @@ package dev.lid.intellij.navigator
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.redhat.devtools.lsp4ij.ServerStatus
+import org.eclipse.lsp4j.ServerCapabilities
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
@@ -10,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.File
 
 /** The envelope of extensions/navigator-ui/README.md § Bridge, host side. */
 class NavigatorBridgeTest {
@@ -131,5 +134,69 @@ class NavigatorBridgeTest {
         assertThrows(IllegalArgumentException::class.java) {
             NavigatorBridge.shellHtml("file:///p", "", "var s = '</script>';")
         }
+    }
+
+    // ── Server availability ──────────────────────────────────────────────────
+
+    private val navigatorCaps = ServerCapabilities().apply { experimental = obj("""{"lidNavigator":{"version":1}}""") }
+    private val oldCaps = ServerCapabilities()
+
+    private fun unavailable(message: String) = NavigatorBridge.serverUnavailable(message)
+
+    private fun availability(status: ServerStatus?, enabled: Boolean = true, startRequested: Boolean = false, caps: ServerCapabilities? = null) =
+        NavigatorBridge.availability(status, enabled, startRequested, caps)
+
+    @Test
+    fun `a started Navigator-capable server gets the graph`() {
+        assertEquals(NavigatorBridge.graphChanged(), availability(ServerStatus.started, caps = navigatorCaps))
+    }
+
+    @Test
+    fun `a started server without the capability is unsupported`() {
+        assertEquals(unavailable(NavigatorBridge.SERVER_UNSUPPORTED), availability(ServerStatus.started, caps = oldCaps))
+    }
+
+    @Test
+    fun `a started server not listed yet is still starting`() {
+        assertEquals(unavailable(NavigatorBridge.SERVER_STARTING), availability(ServerStatus.started, caps = null))
+    }
+
+    @Test
+    fun `starting and installing statuses are starting`() {
+        for (status in listOf(ServerStatus.starting, ServerStatus.checking_installed, ServerStatus.installing, ServerStatus.installed)) {
+            assertEquals(unavailable(NavigatorBridge.SERVER_STARTING), availability(status), status.name)
+        }
+    }
+
+    @Test
+    fun `none is starting only right after this panel started the server`() {
+        assertEquals(unavailable(NavigatorBridge.SERVER_STARTING), availability(ServerStatus.none, startRequested = true))
+        assertEquals(unavailable(NavigatorBridge.SERVER_NOT_RUNNING), availability(ServerStatus.none))
+    }
+
+    @Test
+    fun `stopping, stopped, not installed or unregistered is not running`() {
+        for (status in listOf(ServerStatus.stopping, ServerStatus.stopped, ServerStatus.not_installed, null)) {
+            assertEquals(unavailable(NavigatorBridge.SERVER_NOT_RUNNING), availability(status, startRequested = true, caps = navigatorCaps), "$status")
+        }
+    }
+
+    @Test
+    fun `a disabled server says so whatever its status`() {
+        for (status in listOf(ServerStatus.none, ServerStatus.stopped, ServerStatus.started)) {
+            assertEquals(unavailable(NavigatorBridge.SERVER_DISABLED), availability(status, enabled = false, startRequested = true, caps = navigatorCaps), "$status")
+        }
+    }
+
+    // ── The real bundle ──────────────────────────────────────────────────────
+
+    @Test
+    fun `the built navigator bundle fits in the shell`() {
+        // Gradle builds extensions/navigator-ui before the tests and passes its output.
+        val path = System.getProperty("lid.navigatorBundle")
+        assertTrue(!path.isNullOrEmpty(), "lid.navigatorBundle is set by the Gradle test task")
+        val bundle = File(path!!).readText()
+        val html = NavigatorBridge.shellHtml("file:///p", "cefQuery(msgJson);", bundle)
+        assertTrue(html.contains(bundle))
     }
 }

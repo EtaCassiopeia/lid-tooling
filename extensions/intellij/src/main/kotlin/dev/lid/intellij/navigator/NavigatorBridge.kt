@@ -7,7 +7,9 @@ import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
+import com.redhat.devtools.lsp4ij.ServerStatus
 import org.eclipse.lsp4j.ExecuteCommandParams
+import org.eclipse.lsp4j.ServerCapabilities
 
 // The IntelliJ side of the Navigator bridge that needs no IDE: the envelope
 // the page and the panel exchange (extensions/navigator-ui/README.md), the
@@ -45,6 +47,8 @@ object NavigatorBridge {
     const val SERVER_UNSUPPORTED =
         "This lid-lsp does not support the Navigator; update it or clear lid.serverPath"
     const val SERVER_STARTING = "The LID language server is starting…"
+    const val SERVER_DISABLED =
+        "The LID language server is disabled. Enable it in the Language Servers tool window, or in Settings → Languages & Frameworks → Language Servers."
     const val SERVER_NOT_RUNNING =
         "The LID language server is not running. Check the Language Servers tool window, or restart the LID server there."
 
@@ -109,6 +113,41 @@ object NavigatorBridge {
             ?: return false
         return version.asDouble == PROTOCOL_VERSION.toDouble()
     }
+
+    /**
+     * What the page should be told about the server: the `graphChanged` or
+     * `serverUnavailable` message to post.
+     *
+     * [status] is LSP4IJ's status for the server (null when it is not
+     * registered), [enabled] whether its definition is enabled (a server the
+     * user stopped, or disabled in settings, is not), [startRequested] whether
+     * this panel has just started it and is waiting for it, and [capabilities]
+     * those of the started server, if any.
+     */
+    fun availability(
+        status: ServerStatus?,
+        enabled: Boolean,
+        startRequested: Boolean,
+        capabilities: ServerCapabilities?,
+    ): String = when {
+        !enabled -> serverUnavailable(SERVER_DISABLED)
+        status == ServerStatus.started -> when {
+            // Status flips before the started item is listed; the next status change or ready syncs again.
+            capabilities == null -> serverUnavailable(SERVER_STARTING)
+            supportsNavigator(capabilities.experimental) -> graphChanged()
+            else -> serverUnavailable(SERVER_UNSUPPORTED)
+        }
+        status in STARTING -> serverUnavailable(SERVER_STARTING)
+        status == ServerStatus.none && startRequested -> serverUnavailable(SERVER_STARTING)
+        else -> serverUnavailable(SERVER_NOT_RUNNING)
+    }
+
+    private val STARTING = setOf(
+        ServerStatus.checking_installed,
+        ServerStatus.installing,
+        ServerStatus.installed,
+        ServerStatus.starting,
+    )
 
     // ── Host to page ─────────────────────────────────────────────────────────
 
