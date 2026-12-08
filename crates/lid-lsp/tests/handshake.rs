@@ -154,6 +154,13 @@ fn server_responds_to_initialize_and_shutdown() {
         "expected textDocumentSync capability, got: {init_response}"
     );
     assert!(
+        init_response
+            .split_once(r#""triggerCharacters":["#)
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .is_some_and(|(chars, _)| chars.split(',').any(|c| c == r#""*""#)),
+        "expected `*` among the completion trigger characters, got: {init_response}"
+    );
+    assert!(
         shutdown_response.contains("\"result\""),
         "shutdown should return a result, got: {shutdown_response}"
     );

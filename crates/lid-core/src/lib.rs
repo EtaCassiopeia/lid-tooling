@@ -13,6 +13,7 @@ pub mod model;
 pub mod parse;
 pub mod repo;
 pub mod scaffold;
+pub mod spec_ids;
 pub mod store;
 
 pub use checks::{Category, Check, CheckId, Finding, Location, Severity};

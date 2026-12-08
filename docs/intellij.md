@@ -35,7 +35,7 @@ Install from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/32
 | **Go to Definition** | `F12` on `@spec ID` — jumps to the spec line in the spec file |
 | **Find References** | `Alt+F7` on a spec definition — lists every source citation |
 | **Rename** | `Shift+F6` on a spec ID — renames across the spec file and all `@spec` citations |
-| **Completion** | Type `@spec ` — autocompletes from all known spec IDs |
+| **Completion** | Type `@spec ` — autocompletes from all known spec IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix |
 | **Diagnostics** | Squiggles on unknown `@spec` references; coverage warnings on spec lines |
 | **Syntax highlighting** | `@spec` keyword and spec IDs highlighted in all supported languages; status markers highlighted in `*-specs.md` files |
 

@@ -24,7 +24,7 @@ The language server (`lid-lsp`) is bundled inside the extension — nothing else
 | **Go to Definition** | `F12` on a `@spec ID` — jump to the spec line |
 | **Find References** | `Shift+F12` on a spec definition — list every citation |
 | **Rename** | `F2` on a spec ID — atomically renames across the spec file and all `@spec` citations |
-| **Completion** | Type `@spec ` — autocomplete from all known spec IDs |
+| **Completion** | Type `@spec ` — autocomplete from all known spec IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix |
 | **Diagnostics** | Red squiggles on unknown or mismatched `@spec` references; coverage warnings on spec lines |
 
 ### Intent Navigator
