@@ -7,11 +7,15 @@
 //!
 //! Keeping the logic pure lets us unit-test every handler against a
 //! programmatically-constructed `LidRepo` without any LSP plumbing.
+//!
+//! Positions are UTF-16 columns at the LSP boundary and byte offsets
+//! inside `lid-core`; handlers convert only through [`position`].
 
 pub mod completion;
 pub mod definition;
 pub mod diagnostics;
 pub mod hover;
+pub mod position;
 pub mod references;
 pub mod rename;
 pub mod workspace_symbol;

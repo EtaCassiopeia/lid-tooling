@@ -12,11 +12,12 @@
 
 use std::collections::BTreeSet;
 
+use super::position::byte_range_to_lsp_range;
 use lid_core::model::SpecStatus;
 use lid_core::parse::markdown::spec_line_matches;
 use lid_core::parse::source::find_citations_in_line;
 use lid_core::{LidRepo, SpecId};
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 
 /// Compute diagnostics for `text` against the repository's known spec IDs.
 ///
@@ -38,16 +39,7 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
                 continue;
             }
             out.push(Diagnostic {
-                range: Range {
-                    start: Position {
-                        line: line_num,
-                        character: u32::try_from(c.byte_range.start).unwrap_or(u32::MAX),
-                    },
-                    end: Position {
-                        line: line_num,
-                        character: u32::try_from(c.byte_range.end).unwrap_or(u32::MAX),
-                    },
-                },
+                range: byte_range_to_lsp_range(line_num, line, &c.byte_range),
                 severity: Some(DiagnosticSeverity::ERROR),
                 code: Some(NumberOrString::String("reverse-orphan".into())),
                 source: Some(env!("CARGO_PKG_NAME").to_owned()),
@@ -78,27 +70,20 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
 #[must_use]
 pub fn diagnostics_for_spec_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
 
     for (line_idx, m) in spec_line_matches(text) {
         let line_num = u32::try_from(line_idx).unwrap_or(u32::MAX);
+        let Some(line) = lines.get(line_idx) else {
+            continue;
+        };
 
         let citation_count = repo
             .citations
             .iter()
             .filter(|c| c.id == m.id && c.kind.is_source_reference())
             .count();
-        let start_char = u32::try_from(m.id_byte_range.start).unwrap_or(u32::MAX);
-        let end_char = u32::try_from(m.id_byte_range.end).unwrap_or(u32::MAX);
-        let range = Range {
-            start: Position {
-                line: line_num,
-                character: start_char,
-            },
-            end: Position {
-                line: line_num,
-                character: end_char,
-            },
-        };
+        let range = byte_range_to_lsp_range(line_num, line, &m.id_byte_range);
 
         match m.status {
             SpecStatus::Implemented if citation_count == 0 => {
@@ -407,5 +392,30 @@ mod tests {
         let text = "# Auth specs\n\n- [x] **AUTH-001**: text\n";
         let diags = diagnostics_for_spec_buffer(&repo, text);
         assert_eq!(diags[0].range.start.line, 2);
+    }
+
+    #[test]
+    fn diagnostic_range_after_non_ascii_text_uses_utf16_columns() {
+        let repo = repo_with_spec("AUTH-001");
+        // `é` is 2 bytes and `—` is 3 bytes, each one UTF-16 unit.
+        let diags = diagnostics_for_buffer(&repo, "// é — @spec UNKNOWN-1\n");
+        let r = diags[0].range;
+        assert_eq!((r.start.character, r.end.character), (13, 22));
+    }
+
+    #[test]
+    fn diagnostic_range_in_a_crlf_buffer_uses_utf16_columns() {
+        let repo = repo_with_spec("AUTH-001");
+        let diags = diagnostics_for_buffer(&repo, "// é @spec UNKNOWN-1\r\n");
+        let r = diags[0].range;
+        assert_eq!((r.start.character, r.end.character), (11, 20));
+    }
+
+    #[test]
+    fn spec_buffer_range_with_non_ascii_text_after_the_id() {
+        let repo = repo_with_spec("AUTH-001");
+        let diags = diagnostics_for_spec_buffer(&repo, "- [x] **AUTH-001**: café — text\n");
+        let r = diags[0].range;
+        assert_eq!((r.start.character, r.end.character), (8, 16));
     }
 }
