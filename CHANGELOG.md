@@ -84,6 +84,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   [Orca](https://github.com/stablyai/orca) launches, and adds a read-only
   Intent Navigator panel and a status bar item with the `lidc check` result,
   refreshed on save, after agent tool calls and turns, and when LID files change.
+  Pressing the item runs `lidc check` in a terminal, replacing the one it
+  opened before in that workspace, and focuses it.
   `lid-mcp` and `lidc` must be on `PATH`. The plugin runs a worker and asks
   for `workspace:read`, `workspace:write`, `terminal:send` and `agent:read`.
   Language-server features and highlighting are not available in Orca, see

@@ -48,9 +48,9 @@ The Navigator and the status item need code, so the plugin runs a worker: a Node
 
 | Capability | Used for |
 |------------|----------|
-| `workspace:read` | Finding the focused workspace and its folder |
-| `workspace:write` | Opening a spec or arrow file in Orca's editor |
-| `terminal:send` | Opening a terminal that runs `lidc check` when you press the status item |
+| `workspace:read` | Finding the focused workspace and its folder, and whether the `lidc check` terminal is still open |
+| `workspace:write` | Opening a spec or arrow file in Orca's editor, and focusing the `lidc check` terminal |
+| `terminal:send` | Opening a terminal that runs `lidc check` when you press the status item, and closing the one it opened before |
 | `agent:read` | Re-running the check when an agent finishes a turn or stops to ask for input |
 
 The worker reads `docs/arrows/index.yaml` and `docs/intent/` and runs `lidc --json check` in the workspace folder. It writes nothing.
@@ -82,7 +82,7 @@ The status item shows the `lidc check` result for the focused workspace:
 | **LID: lidc not found** | `lidc` is not on the `PATH` Orca was started with |
 | **LID: check failed** | `lidc` could not produce a report; the tooltip has its first line of output |
 
-The check re-runs when a file is saved in Orca's editor, when an agent in a terminal finishes a tool call, when any agent (terminal or chat) finishes a turn or stops to ask for input, when a watched LID file changes, and when you switch workspace. Changes made outside Orca, in another editor or by `git checkout`, show up at the next of these, or when you press the item. Saves are never held up or altered by it. Pressing the item opens a terminal running `lidc check`, which lists the findings. The item is hidden in workspaces that are not LID projects.
+The check re-runs when a file is saved in Orca's editor, when an agent in a terminal finishes a tool call, when any agent (terminal or chat) finishes a turn or stops to ask for input, when a watched LID file changes, and when you switch workspace. Changes made outside Orca, in another editor or by `git checkout`, show up at the next of these, or when you press the item. Saves are never held up or altered by it. Pressing the item opens a terminal running `lidc check`, which lists the findings, and focuses it. Pressing it again in the same workspace closes the `lidc check` terminal the plugin opened there before, so there is one such tab per workspace. A terminal you opened yourself is never closed. After Orca restarts the plugin, the next press opens a new tab without closing the old one. The item is hidden in workspaces that are not LID projects.
 
 ---
 

@@ -139,6 +139,43 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
     await check()
   })
 
+  // The lidc check terminal this worker last opened in each workspace, by id rather than by
+  // title: titles are not unique, and Orca lets a plugin close any terminal of the focused
+  // workspace, including one the user happened to name "lidc check".
+  const checkTerminals = new Map<string, string>()
+  let pressQueue: Promise<unknown> = Promise.resolve()
+
+  // Replace the previous check terminal rather than reuse it: it may still be running, or
+  // hold text typed at its prompt. Every press ends with a fresh terminal running the check,
+  // even when the old one cannot be found or closed (or Orca predates terminal.list).
+  const openCheckTerminal = async (workspaceId: string): Promise<void> => {
+    const previous = checkTerminals.get(workspaceId)
+    if (previous !== undefined) {
+      checkTerminals.delete(workspaceId)
+      try {
+        // A truncated list that leaves it out counts as gone: one extra tab at worst.
+        const { terminals } = await orca.host.call('terminal.list', { workspaceId })
+        if (terminals.some((terminal) => terminal.id === previous)) {
+          await orca.host.call('terminal.close', { terminalId: previous })
+        }
+      } catch (error) {
+        orca.log(`LID: could not replace the lidc check terminal: ${reason(error)}`)
+      }
+    }
+    const { terminalId } = await orca.host.call('terminal.create', {
+      workspaceId,
+      title: 'lidc check',
+      command: 'lidc check'
+    })
+    checkTerminals.set(workspaceId, terminalId)
+    // terminal.create opens it in the background; focus is desktop-only and best effort.
+    try {
+      await orca.host.call('terminal.focus', { terminalId })
+    } catch (error) {
+      orca.log(`LID: could not focus the lidc check terminal: ${reason(error)}`)
+    }
+  }
+
   const disposables = [
     orca.panels.handle('navigator.state', async () => {
       const resolved = await resolve()
@@ -198,16 +235,18 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
       if (event.state !== 'working') scheduleCheck()
     }),
 
-    orca.commands.register('lid.check', async () => {
-      const resolved = await resolve()
-      if (!resolved.ok) return resolved.notice
-      await orca.host.call('terminal.create', {
-        workspaceId: resolved.workspace.workspaceId,
-        title: 'lidc check',
-        command: 'lidc check'
+    orca.commands.register('lid.check', () => {
+      // One press at a time: two overlapping presses would both find no terminal to
+      // replace and open two tabs. A failed press must not stop the next one.
+      const run = pressQueue.then(async () => {
+        const resolved = await resolve()
+        if (!resolved.ok) return resolved.notice
+        await openCheckTerminal(resolved.workspace.workspaceId)
+        scheduleCheck()
+        return 'Running lidc check in a terminal.'
       })
-      scheduleCheck()
-      return 'Running lidc check in a terminal.'
+      pressQueue = run.catch(() => undefined)
+      return run
     })
   ]
 

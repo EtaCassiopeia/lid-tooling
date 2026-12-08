@@ -1,4 +1,4 @@
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { CheckRun } from './check'
 import { activateWith, insideWorkspace, type Deps } from './core'
 
@@ -272,11 +272,171 @@ test('moving to another workspace rewatches, refreshes the panel and re-checks',
   assert.deepEqual(worker.posts.at(-1), { event: 'navigator.changed', payload: { type: 'refresh' } })
 })
 
-test('the status item command opens a terminal running lidc check', async () => {
-  const { host, mount } = setup()
+/** A host whose terminals behave like Orca's: `terminal.create` hands out `term_1`, `term_2`, …,
+ *  `terminal.list` lists those still open in the workspace, and `terminal.close` closes one. */
+function terminals() {
+  let next = 0
+  const open = new Map<string, string>()
+  const closeByHand = (terminalId: string) => open.delete(terminalId)
+  const results = {
+    'terminal.create': ({ workspaceId }: { workspaceId: string }) => {
+      const terminalId = `term_${++next}`
+      open.set(terminalId, workspaceId)
+      return { terminalId }
+    },
+    'terminal.list': ({ workspaceId }: { workspaceId: string }) => ({
+      terminals: [...open].filter(([, ws]) => ws === workspaceId).map(([id]) => ({ id, title: 'lidc check' })),
+      truncated: false
+    }),
+    'terminal.close': ({ terminalId }: { terminalId: string }) => {
+      open.delete(terminalId)
+      return { closed: true }
+    },
+    'terminal.focus': { focused: true }
+  }
+  return { results, open, closeByHand }
+}
+
+const CHECK = { title: 'lidc check', command: 'lidc check' }
+const RUNNING = 'Running lidc check in a terminal.'
+
+test('the status item command opens a terminal running lidc check and focuses it', async () => {
+  const { results } = terminals()
+  const { host, mount } = setup({}, results)
   const worker = await mount()
-  assert.equal(await worker.command('lid.check'), 'Running lidc check in a terminal.')
-  assert.deepEqual(host.callsOf('terminal.create'), [{ workspaceId: WS, title: 'lidc check', command: 'lidc check' }])
+  assert.equal(await worker.command('lid.check'), RUNNING)
+  assert.deepEqual(host.callsOf('terminal.create'), [{ workspaceId: WS, ...CHECK }])
+  assert.deepEqual(host.callsOf('terminal.focus'), [{ terminalId: 'term_1' }])
+  assert.deepEqual(host.callsOf('terminal.list'), [])
+  assert.deepEqual(host.callsOf('terminal.close'), [])
+  assert.deepEqual(host.refusals, [])
+})
+
+test('pressing again replaces the previous lidc check terminal instead of adding a tab', async () => {
+  const { results, open } = terminals()
+  const { host, mount } = setup({}, results)
+  const worker = await mount()
+  assert.equal(await worker.command('lid.check'), RUNNING)
+  assert.equal(await worker.command('lid.check'), RUNNING)
+  assert.deepEqual(host.callsOf('terminal.create'), [{ workspaceId: WS, ...CHECK }, { workspaceId: WS, ...CHECK }])
+  assert.deepEqual(host.callsOf('terminal.list'), [{ workspaceId: WS }])
+  assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'term_1' }])
+  assert.deepEqual(host.callsOf('terminal.focus'), [{ terminalId: 'term_1' }, { terminalId: 'term_2' }])
+  assert.deepEqual([...open.keys()], ['term_2'])
+  assert.deepEqual(host.refusals, [])
+})
+
+test('each workspace keeps its own lidc check terminal', async () => {
+  const BLOG = 'proj::/work/blog'
+  const { results, open } = terminals()
+  const { host, mount } = setup({}, results)
+  const worker = await mount()
+  const focus = (workspaceId: string, path: string) => {
+    host.respond('workspace.readContext', { ...focused, workspaceId })
+    host.respond('workspace.list', {
+      workspaces: [{ id: workspaceId, kind: 'folder', name: 'x', path, branch: null, hostId: 'local' }],
+      truncated: false
+    })
+  }
+  await worker.command('lid.check') // shop: term_1
+  focus(BLOG, '/work/blog')
+  await worker.command('lid.check') // blog: term_2
+  focus(WS, ROOT)
+  await worker.command('lid.check') // shop: term_3 replaces term_1
+  assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'term_1' }])
+  assert.deepEqual([...open.keys()].sort(), ['term_2', 'term_3'])
+  assert.deepEqual(host.refusals, [])
+})
+
+test('a terminal closed by hand is not closed again', async () => {
+  const { results, closeByHand } = terminals()
+  const { host, mount } = setup({}, results)
+  const worker = await mount()
+  await worker.command('lid.check')
+  closeByHand('term_1')
+  assert.equal(await worker.command('lid.check'), RUNNING)
+  assert.deepEqual(host.callsOf('terminal.close'), [])
+  assert.equal(host.callsOf('terminal.create').length, 2)
+})
+
+test('a terminal missing from a truncated list counts as gone', async () => {
+  const { results } = terminals()
+  const { host, mount } = setup({}, { ...results, 'terminal.list': { terminals: [], truncated: true } })
+  const worker = await mount()
+  await worker.command('lid.check')
+  assert.equal(await worker.command('lid.check'), RUNNING)
+  assert.deepEqual(host.callsOf('terminal.close'), [])
+  assert.equal(host.callsOf('terminal.create').length, 2)
+})
+
+test('a failed close still opens the new terminal and is logged', async () => {
+  const { results } = terminals()
+  const { host, mount } = setup({}, {
+    ...results,
+    'terminal.close': () => { throw hostError('action_failed', 'not yours') }
+  })
+  const worker = await mount()
+  await worker.command('lid.check')
+  assert.equal(await worker.command('lid.check'), RUNNING)
+  assert.deepEqual(host.callsOf('terminal.focus').at(-1), { terminalId: 'term_2' })
+  assert.ok(
+    worker.logs.some((line) => line.startsWith('LID: could not replace the lidc check terminal:')),
+    `logs: ${JSON.stringify(worker.logs)}`
+  )
+})
+
+test('an Orca without terminal.list still opens a terminal on every press', async () => {
+  const { results } = terminals()
+  const { host, mount } = setup({}, {
+    ...results,
+    'terminal.list': () => { throw hostError('unknown_method') }
+  })
+  const worker = await mount()
+  await worker.command('lid.check')
+  assert.equal(await worker.command('lid.check'), RUNNING)
+  assert.equal(host.callsOf('terminal.create').length, 2)
+  assert.deepEqual(host.callsOf('terminal.close'), [])
+})
+
+test('a focus that fails or does not move the window does not fail the command', async () => {
+  for (const focus of [() => { throw hostError('action_failed') }, { focused: false }]) {
+    const { results } = terminals()
+    const { host, mount } = setup({}, { ...results, 'terminal.focus': focus })
+    const worker = await mount()
+    assert.equal(await worker.command('lid.check'), RUNNING)
+    assert.equal(host.callsOf('terminal.create').length, 1)
+  }
+})
+
+test('two quick presses still leave a single lidc check terminal', async () => {
+  const { results, open } = terminals()
+  const { host, mount } = setup({}, results)
+  const worker = await mount()
+  assert.deepEqual(await Promise.all([worker.command('lid.check'), worker.command('lid.check')]), [RUNNING, RUNNING])
+  const order = host.calls.map((c) => c.method).filter((m) => m === 'terminal.create' || m === 'terminal.close')
+  assert.deepEqual(order, ['terminal.create', 'terminal.close', 'terminal.create'])
+  assert.deepEqual([...open.keys()], ['term_2'])
+  assert.deepEqual(host.refusals, [])
+})
+
+test('a press after a failed press still runs', async () => {
+  const { results } = terminals()
+  let fail = true
+  const { host, mount } = setup({}, {
+    ...results,
+    'terminal.create': (params: { workspaceId: string }) => {
+      if (fail) {
+        fail = false
+        throw hostError('action_failed', 'no pty')
+      }
+      return results['terminal.create'](params)
+    }
+  })
+  const worker = await mount()
+  await assert.rejects(worker.command('lid.check'))
+  assert.equal(await worker.command('lid.check'), RUNNING)
+  assert.deepEqual(host.callsOf('terminal.list'), [])
+  assert.deepEqual(host.callsOf('terminal.focus'), [{ terminalId: 'term_1' }])
 })
 
 test('the command explains itself when there is nothing to check', async () => {
