@@ -122,6 +122,16 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- IntelliJ: diagnostics no longer stay stale after an edit is reverted.
+  LSP4IJ 0.9.0 showed a publish by restarting highlighting, and IntelliJ
+  2024.3 can lose that restart, so the editor kept the previous highlights
+  although `lid-lsp` had published the right ones. The plugin now builds
+  against LSP4IJ 0.30.3, which applies each publish to the editor directly.
+- Find references returns the spec ID's own range instead of its whole
+  line, read from the open buffer or the file on disk. LSP4IJ 0.30.3 drops
+  a usage whose range contains another usage's range, so whole lines made
+  citations on a longer line (`// @spec AUTH-001, AUTH-002`) disappear from
+  IntelliJ's usage view.
 - `lid-mcp` now exposes its tools. Since 0.2.0 `tools/list` returned an
   empty list and every `tools/call` was rejected as an unknown method, so
   agents saw the server but could not use it. The server also reports

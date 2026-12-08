@@ -42,29 +42,6 @@ class LanguageFeaturesTest {
     /** A status-drift warning (open spec cited from code) on [line] of the spec file. */
     private fun drift(line: Int) = lidProblems(specs).any { it.line == line && it.description.contains("is marked `[ ]`") }
 
-
-    /**
-     * Wait for a diagnostics state that follows a revert. LSP4IJ 0.9.0 applies
-     * the server's publish and restarts highlighting, but on the Linux CI
-     * runner that restart is now and then not reflected in the editor: the
-     * server's last publish is right (checked against the protocol), and the
-     * highlights catch up on the next highlighting pass. So give LSP4IJ a
-     * while, then restart highlighting once ourselves before failing.
-     */
-    private fun waitShown(what: String, rel: String, probe: () -> Boolean) {
-        try {
-            waitUntil(what, java.time.Duration.ofSeconds(10), probe)
-        } catch (e: AssertionError) {
-            Ide.run(
-                """
-                var f = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(doc('$rel'));
-                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project).restart(f);
-                """.trimIndent(),
-            )
-            waitUntil("$what (after restarting highlighting)", java.time.Duration.ofSeconds(20), probe)
-        }
-    }
-
     // ── Diagnostics ───────────────────────────────────────────────────────
 
     @ParameterizedTest(name = "unknown citation is an error in {0}")
@@ -135,8 +112,11 @@ class LanguageFeaturesTest {
         """.trimIndent()
         val title = "Mark AUTH-002 implemented"
         var seen = ""
+        // Each publish replaces the highlights and their not-yet-loaded
+        // actions, so one can land between loading the fix and invoking it.
+        // Load and invoke again until an invocation actually ran.
         try {
-            waitUntil("quick fix '$title'") {
+            waitUntil("quick fix '$title' invoked") {
                 seen = js(
                     """
                     String(com.intellij.openapi.application.ApplicationManager.getApplication().runReadAction(
@@ -152,24 +132,27 @@ class LanguageFeaturesTest {
                     """.trimIndent(),
                     edt = false,
                 )
-                seen.lines().contains(title)
+                if (!seen.lines().contains(title)) return@waitUntil false
+                Ide.writeSafe(
+                    """
+                    java.lang.System.clearProperty('lid.test.fixInvoked');
+                    $fixes
+                    var acts = lspFixes();
+                    for (var i = 0; i < acts.length; i++) {
+                        if (textOf(acts[i]) == ${q(title)}) {
+                            com.intellij.codeInsight.intention.impl.ShowIntentionActionsHandler
+                                .chooseActionAndInvoke(psi, ed, acts[i], ${q(title)});
+                            java.lang.System.setProperty('lid.test.fixInvoked', 'yes');
+                            break;
+                        }
+                    }
+                    """.trimIndent(),
+                )
+                js("String(java.lang.System.getProperty('lid.test.fixInvoked'))") == "yes"
             }
         } catch (e: AssertionError) {
             throw AssertionError("quick fixes on AUTH-002: [$seen]", e)
         }
-        Ide.writeSafe(
-            """
-            $fixes
-            var acts = lspFixes();
-            for (var i = 0; i < acts.length; i++) {
-                if (textOf(acts[i]) == ${q(title)}) {
-                    com.intellij.codeInsight.intention.impl.ShowIntentionActionsHandler
-                        .chooseActionAndInvoke(psi, ed, acts[i], ${q(title)});
-                    break;
-                }
-            }
-            """.trimIndent(),
-        )
         try {
             waitUntil("AUTH-002 marked implemented") { Ide.read(specs).contains("- [x] **AUTH-002**") }
             // Implemented and cited from code only: drift gives way to a coverage
@@ -183,7 +166,7 @@ class LanguageFeaturesTest {
             // and an unsaved buffer turns that into a modal conflict dialog.
             Ide.saveAll()
         }
-        waitShown("drift on AUTH-002 back after revert", specs) { drift(6) }
+        waitUntil("drift on AUTH-002 back after revert") { drift(6) }
     }
 
     @Test
@@ -207,7 +190,7 @@ class LanguageFeaturesTest {
             // on-disk write into a modal conflict dialog.
             Ide.saveAll()
         }
-        waitShown("schema error cleared", index) { lidProblems(index).none { it.description.contains("bilming") } }
+        waitUntil("schema error cleared") { lidProblems(index).none { it.description.contains("bilming") } }
     }
 
     // ── Hover / definition / references / completion ─────────────────────
@@ -216,6 +199,13 @@ class LanguageFeaturesTest {
     @Order(10)
     fun hoverShowsSpecTextAndStatus() {
         open("src/Auth.java", "AUTH-001")
+        // Java has documentation of its own, so LSP4IJ waits only 500 ms for
+        // the server's hover before showing Java's. Ask once the server serves
+        // the reopened file (its @spec highlight is there), not while LSP4IJ
+        // is still connecting it.
+        waitUntil("server highlights in src/Auth.java") {
+            highlights("src/Auth.java").any { it.key == "LID_SPEC_KEYWORD" }
+        }
         action("QuickJavaDoc")
         waitUntil("hover text") { Ide.visibleText().contains("hash passwords") }
     }
