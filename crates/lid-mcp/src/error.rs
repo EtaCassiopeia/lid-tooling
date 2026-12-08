@@ -55,6 +55,7 @@ impl From<EditError> for McpToolError {
             e @ (EditError::InvalidDetail(_)
             | EditError::InvalidSpecText(_)
             | EditError::InvalidIndex(_)
+            | EditError::InvalidRelation(_)
             | EditError::ConnectionNotFound { .. }) => Self::InvalidInput(e.to_string()),
             EditError::Io(e) => Self::Io(e),
         }

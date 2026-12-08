@@ -33,6 +33,8 @@ pub enum EditError {
     InvalidDetail(String),
     #[error("invalid spec text: {0}")]
     InvalidSpecText(String),
+    #[error("invalid relation: {0}")]
+    InvalidRelation(String),
     #[error("malformed index.yaml: {0}")]
     InvalidIndex(String),
     #[error("segment already exists: {0}")]
@@ -114,6 +116,18 @@ pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditErr
     }
     check_detail(&repo.root, &input.detail)?;
     let parent = input.parent.as_ref().map(SegmentId::as_str);
+    if parent == Some(seg) || input.children.iter().any(|c| c.as_str() == seg) {
+        return Err(EditError::InvalidRelation(format!(
+            "{seg} cannot be its own parent or child"
+        )));
+    }
+    if let Some(p) = parent {
+        if input.children.iter().any(|c| c.as_str() == p) {
+            return Err(EditError::InvalidRelation(format!(
+                "{p} cannot be both parent and child of {seg}"
+            )));
+        }
+    }
     let spec_prefix = input
         .spec_prefix
         .clone()
@@ -121,15 +135,17 @@ pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditErr
 
     let index_path = index_path(&repo.root);
     let mut text = Text::parse(&std::fs::read_to_string(&index_path)?);
-    let block = build_segment_block(
-        seg,
-        input.status.as_str(),
-        &input.detail,
-        &input.blocks,
-        &input.children,
-        parent,
-    );
-    text.insert_segment(&block)?;
+    text.insert_segment(|si, fi| {
+        build_segment_block_indented(
+            seg,
+            input.status.as_str(),
+            &input.detail,
+            &input.blocks,
+            &input.children,
+            parent,
+            (si, fi),
+        )
+    })?;
 
     if let Some(p) = parent {
         let mut siblings = text.list(p, "children")?;
@@ -153,9 +169,10 @@ pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditErr
         text.set_scalar(c, "parent", Some(seg))?;
     }
 
+    let rendered = text.render_checked(&index_path)?;
     scaffold::scaffold_arrow_doc(&repo.root, &input.detail, seg, parent)?;
     scaffold::scaffold_intent_dir(&repo.root, parent, seg, &spec_prefix)?;
-    atomic_write(&index_path, &text.render())?;
+    atomic_write(&index_path, &rendered)?;
 
     Ok(format!("added segment {seg} (prefix: {spec_prefix})"))
 }
@@ -188,10 +205,10 @@ pub fn update_segment(repo: &LidRepo, input: &UpdateSegment) -> Result<String, E
         text.set_list(seg, "children", &ids_to_strings(c))?;
     }
     if let Some(p) = &input.parent {
-        text.set_scalar(seg, "parent", non_empty(p))?;
+        set_parent(&mut text, &input.segment_id, non_empty(p))?;
     }
 
-    atomic_write(&index_path, &text.render())?;
+    atomic_write(&index_path, &text.render_checked(&index_path)?)?;
     Ok(format!("updated segment {seg}"))
 }
 
@@ -247,7 +264,7 @@ pub fn remove_connection(
         });
     }
 
-    atomic_write(&index_path, &text.render())?;
+    atomic_write(&index_path, &text.render_checked(&index_path)?)?;
     Ok(format!("removed connection {s} -> {t}"))
 }
 
@@ -367,8 +384,36 @@ fn ids_to_strings(ids: &[SegmentId]) -> Vec<String> {
     ids.iter().map(|i| i.as_str().to_owned()).collect()
 }
 
+/// Point `segment` at `new` as its parent (or clear it), moving it between the
+/// old and new parent's `children` so both sides agree.
+fn set_parent(text: &mut Text, segment: &SegmentId, new: Option<&str>) -> Result<(), EditError> {
+    let seg = segment.as_str();
+    if let Some(n) = new {
+        SegmentId::parse(n).map_err(|_| EditError::InvalidSegmentId(n.to_owned()))?;
+        if n == seg {
+            return Err(EditError::InvalidRelation(format!(
+                "{seg} cannot be its own parent"
+            )));
+        }
+        if !text.has_segment(n) {
+            return Err(EditError::SegmentNotFound(n.to_owned()));
+        }
+    }
+    if let Some(old) = text.scalar(seg, "parent")? {
+        text.remove_from_list(&old, "children", seg)?;
+    }
+    if let Some(n) = new {
+        let mut siblings = text.list(n, "children")?;
+        if !siblings.iter().any(|c| c == seg) {
+            siblings.push(seg.to_owned());
+            text.set_list(n, "children", &siblings)?;
+        }
+    }
+    text.set_scalar(seg, "parent", new)
+}
+
 /// Reject a `detail` that is empty, absolute, or resolves (lexically, from
-/// `docs/arrows/`) outside the repo root. `../intent/...` stays allowed.
+/// `docs/arrows/`) outside `docs/`. `../intent/...` stays allowed.
 fn check_detail(root: &Path, detail: &str) -> Result<(), EditError> {
     let bad = |why: &str| EditError::InvalidDetail(format!("{detail:?}: {why}"));
     if detail.is_empty() {
@@ -385,8 +430,9 @@ fn check_detail(root: &Path, detail: &str) -> Result<(), EditError> {
             Component::RootDir | Component::Prefix(_) => return Err(bad("must be relative")),
         }
     }
-    if resolved == root || !resolved.starts_with(root) {
-        return Err(bad("resolves outside the repository"));
+    let docs = root.join("docs");
+    if resolved == docs || !resolved.starts_with(&docs) {
+        return Err(bad("must resolve under docs/"));
     }
     Ok(())
 }
@@ -449,14 +495,58 @@ fn derive_prefix_from_id(spec_id: &str) -> Option<String> {
 /// `index.yaml` as lines, remembering its line ending so a CRLF file stays
 /// CRLF. Segment headers are matched only inside the `arrows:` block, and a
 /// field spans from its header line to the last line that belongs to its value
-/// (block lists, block scalars, values on the following line).
+/// (block lists, block scalars, values on the following line). Comment-only
+/// lines never end a block, indentation is detected from the file, and quoted
+/// keys match like plain ones.
 struct Text {
     lines: Vec<String>,
     crlf: bool,
 }
 
-/// Index of a segment's header line and the end (exclusive) of its fields.
-type SegBounds = (usize, usize);
+/// Where a segment sits: its header line, the end (exclusive) of its fields,
+/// and the indent its fields use.
+#[derive(Clone, Copy)]
+struct SegBounds {
+    header: usize,
+    end: usize,
+    field_indent: usize,
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+fn is_comment(line: &str) -> bool {
+    line.trim_start().starts_with('#')
+}
+
+/// Split a `key: rest` line (already without indent) into the unquoted key
+/// and the text after the colon. `None` when the line is not a mapping entry.
+fn key_of(trimmed: &str) -> Option<(&str, &str)> {
+    if let Some(q) = trimmed.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        let close = trimmed[1..].find(q)? + 1;
+        let rest = trimmed[close + 1..].trim_start().strip_prefix(':')?;
+        return Some((&trimmed[1..close], rest));
+    }
+    let bytes = trimmed.as_bytes();
+    (0..bytes.len())
+        .find(|&i| bytes[i] == b':' && bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace))
+        .map(|i| (trimmed[..i].trim_end(), &trimmed[i + 1..]))
+}
+
+/// A value with its trailing comment removed.
+fn value_of(rest: &str) -> &str {
+    let t = rest.trim();
+    if t.starts_with('#') {
+        ""
+    } else {
+        strip_comment(t)
+    }
+}
 
 impl Text {
     fn parse(content: &str) -> Self {
@@ -478,38 +568,93 @@ impl Text {
         self.lines.join(if self.crlf { "\r\n" } else { "\n" })
     }
 
+    /// The rendered text, refused unless `index.yaml`'s own loader accepts it,
+    /// so a patch the line editor got wrong is never written.
+    fn render_checked(&self, path: &Path) -> Result<String, EditError> {
+        let out = self.render();
+        crate::parse::yaml::load_from_str(&out, path)
+            .map_err(|e| EditError::InvalidIndex(e.to_string()))?;
+        Ok(out)
+    }
+
     /// (header index, end exclusive) of the `arrows:` block. The block ends at
-    /// the next non-blank line that is not indented.
+    /// the next unindented line that is neither blank nor a comment.
     fn arrows_bounds(&self) -> Result<(usize, usize), EditError> {
         let header = self
             .lines
             .iter()
-            .position(|l| is_key_line(l, "arrows"))
+            .position(|l| indent_of(l) == 0 && key_of(l).is_some_and(|(k, _)| k == "arrows"))
             .ok_or_else(|| EditError::InvalidIndex("no top-level `arrows:` key".to_owned()))?;
         let end = self.lines[header + 1..]
             .iter()
-            .position(|l| !l.trim().is_empty() && !l.starts_with(char::is_whitespace))
+            .position(|l| !is_blank(l) && !is_comment(l) && indent_of(l) == 0)
             .map_or(self.lines.len(), |i| header + 1 + i);
         Ok((header, end))
     }
 
+    fn arrows_is_empty_mapping(&self, header: usize) -> bool {
+        key_of(&self.lines[header]).is_some_and(|(_, rest)| value_of(rest) == "{}")
+    }
+
+    /// Indent of segment headers: that of the first entry under `arrows:`.
+    fn segment_indent(&self, header: usize, end: usize) -> Option<usize> {
+        self.lines[header + 1..end]
+            .iter()
+            .find(|l| !is_blank(l) && !is_comment(l))
+            .map(|l| indent_of(l))
+            .filter(|&i| i > 0)
+    }
+
     fn segment_bounds(&self, id: &str) -> Result<SegBounds, EditError> {
+        let not_found = || EditError::SegmentNotFound(id.to_owned());
         let (arrows, arrows_end) = self.arrows_bounds()?;
+        let sindent = self
+            .segment_indent(arrows, arrows_end)
+            .ok_or_else(not_found)?;
         let header = (arrows + 1..arrows_end)
-            .find(|&i| is_segment_header(&self.lines[i], id))
-            .ok_or_else(|| EditError::SegmentNotFound(id.to_owned()))?;
-        let mut end = header + 1;
+            .find(|&i| {
+                let l = &self.lines[i];
+                !is_comment(l)
+                    && indent_of(l) == sindent
+                    && key_of(l.trim_start())
+                        .is_some_and(|(k, rest)| k == id && value_of(rest).is_empty())
+            })
+            .ok_or_else(not_found)?;
+
+        let mut bounds = SegBounds {
+            header,
+            end: header + 1,
+            field_indent: sindent + 2,
+        };
+        let mut seen_field = false;
         for i in header + 1..arrows_end {
             let l = &self.lines[i];
-            if l.trim().is_empty() {
+            if is_blank(l) {
                 continue;
             }
-            if !l.starts_with("    ") {
-                break;
+            let ind = indent_of(l);
+            if seen_field {
+                // A comment at or left of the field indent is not part of a
+                // value; deeper "comments" are block-scalar content.
+                if is_comment(l) && ind <= bounds.field_indent {
+                    continue;
+                }
+                if ind <= sindent {
+                    break;
+                }
+            } else {
+                if is_comment(l) {
+                    continue;
+                }
+                if ind <= sindent {
+                    break;
+                }
+                seen_field = true;
+                bounds.field_indent = ind;
             }
-            end = i + 1;
+            bounds.end = i + 1;
         }
-        Ok((header, end))
+        Ok(bounds)
     }
 
     fn has_segment(&self, id: &str) -> bool {
@@ -518,20 +663,28 @@ impl Text {
 
     /// Line range of `field` inside a segment: its header line through the
     /// last line of its value.
-    fn field_bounds(&self, (header, end): SegBounds, field: &str) -> Option<(usize, usize)> {
-        let start = (header + 1..end).find(|&i| is_field_line(&self.lines[i], field))?;
-        let mut last = start;
-        for i in start + 1..end {
+    fn field_bounds(&self, b: SegBounds, field: &str) -> Option<(usize, usize)> {
+        let fi = b.field_indent;
+        let start = (b.header + 1..b.end).find(|&i| {
             let l = &self.lines[i];
-            if l.trim().is_empty() {
+            !is_comment(l)
+                && indent_of(l) == fi
+                && key_of(l.trim_start()).is_some_and(|(k, _)| k == field)
+        })?;
+        let mut last = start;
+        for i in start + 1..b.end {
+            let l = &self.lines[i];
+            if is_blank(l) {
                 continue;
             }
-            let block_item = l
-                .strip_prefix("    -")
-                .is_some_and(|r| r.is_empty() || r.starts_with(' '));
-            if l.starts_with("     ") || block_item {
+            let ind = indent_of(l);
+            let block_item = ind == fi
+                && l.trim_start()
+                    .strip_prefix('-')
+                    .is_some_and(|r| r.is_empty() || r.starts_with(' '));
+            if ind > fi || block_item {
                 last = i;
-            } else {
+            } else if !is_comment(l) {
                 break;
             }
         }
@@ -543,11 +696,7 @@ impl Text {
     fn field_text(&self, id: &str, field: &str) -> Result<Option<String>, EditError> {
         let bounds = self.segment_bounds(id)?;
         Ok(self.field_bounds(bounds, field).map(|(s, e)| {
-            let head = self.lines[s]
-                .trim_start()
-                .strip_prefix(field)
-                .and_then(|r| r.strip_prefix(':'))
-                .unwrap_or("");
+            let head = key_of(self.lines[s].trim_start()).map_or("", |(_, rest)| rest);
             let mut parts = vec![head.trim().to_owned()];
             parts.extend(self.lines[s + 1..e].iter().map(|l| l.trim().to_owned()));
             parts.join("\n")
@@ -568,39 +717,36 @@ impl Text {
             .filter(|v| !v.is_empty()))
     }
 
-    /// Replace the field's whole range with `new_line`, add it at the end of
-    /// the segment when absent, or delete it when `new_line` is `None`.
+    /// Replace the field's whole range with `field: value`, add it at the end
+    /// of the segment when absent, or delete it when `value` is `None`.
     fn replace_field(
         &mut self,
         id: &str,
         field: &str,
-        new_line: Option<String>,
+        value: Option<String>,
     ) -> Result<(), EditError> {
         let bounds = self.segment_bounds(id)?;
-        match (self.field_bounds(bounds, field), new_line) {
+        let line = value.map(|v| format!("{}{field}: {v}", " ".repeat(bounds.field_indent)));
+        match (self.field_bounds(bounds, field), line) {
             (Some((s, e)), Some(l)) => {
                 self.lines.splice(s..e, [l]);
             }
             (Some((s, e)), None) => {
                 self.lines.drain(s..e);
             }
-            (None, Some(l)) => self.lines.insert(bounds.1, l),
+            (None, Some(l)) => self.lines.insert(bounds.end, l),
             (None, None) => {}
         }
         Ok(())
     }
 
     fn set_scalar(&mut self, id: &str, field: &str, value: Option<&str>) -> Result<(), EditError> {
-        self.replace_field(
-            id,
-            field,
-            value.map(|v| format!("    {field}: {}", yaml_scalar(v))),
-        )
+        self.replace_field(id, field, value.map(yaml_scalar))
     }
 
     fn set_list(&mut self, id: &str, field: &str, items: &[String]) -> Result<(), EditError> {
-        let line = (!items.is_empty()).then(|| format!("    {field}: [{}]", items.join(", ")));
-        self.replace_field(id, field, line)
+        let value = (!items.is_empty()).then(|| format!("[{}]", items.join(", ")));
+        self.replace_field(id, field, value)
     }
 
     /// Drop `item` from a list when present; `false` when the segment is
@@ -618,47 +764,44 @@ impl Text {
         Ok(true)
     }
 
-    /// Append `block` as the last entry of `arrows:`, turning an empty
-    /// `arrows: {}` into a block mapping first.
-    fn insert_segment(&mut self, block: &str) -> Result<(), EditError> {
+    /// Append a segment as the last entry of `arrows:`, turning an empty
+    /// `arrows: {}` into a block mapping first. `build` receives the segment
+    /// and field indents of the file (2 and 4 when it has no segments yet) and
+    /// returns the block's text.
+    fn insert_segment(
+        &mut self,
+        build: impl FnOnce(usize, usize) -> String,
+    ) -> Result<(), EditError> {
         let (header, _) = self.arrows_bounds()?;
-        if self.lines[header].trim_end().starts_with("arrows: {}") {
+        if self.arrows_is_empty_mapping(header) {
             "arrows:".clone_into(&mut self.lines[header]);
         }
         let (header, end) = self.arrows_bounds()?;
+        let (sindent, findent) = match self.segment_indent(header, end) {
+            Some(si) => {
+                let first = (header + 1..end)
+                    .find(|&i| !is_blank(&self.lines[i]) && !is_comment(&self.lines[i]))
+                    .unwrap_or(header + 1);
+                let fi = self.lines[first + 1..end]
+                    .iter()
+                    .find(|l| !is_blank(l) && !is_comment(l))
+                    .map(|l| indent_of(l))
+                    .filter(|&i| i > si)
+                    .unwrap_or(si + 2);
+                (si, fi)
+            }
+            None => (2, 4),
+        };
         let at = (header + 1..end)
             .rev()
-            .find(|&i| !self.lines[i].trim().is_empty())
+            .find(|&i| !is_blank(&self.lines[i]) && !is_comment(&self.lines[i]))
             .map_or(header + 1, |i| i + 1);
-        self.lines.insert(at, block.to_owned());
+        let block = build(sindent, findent);
+        for (k, line) in block.split('\n').enumerate() {
+            self.lines.insert(at + k, line.to_owned());
+        }
         Ok(())
     }
-}
-
-/// `key:` at column 0, optionally followed by a comment.
-fn is_key_line(line: &str, key: &str) -> bool {
-    line.strip_prefix(key)
-        .and_then(|r| r.strip_prefix(':'))
-        .is_some_and(|r| r.trim().is_empty() || r.trim_start().starts_with('#') || r.trim() == "{}")
-}
-
-/// `  id:` with optional trailing whitespace and comment.
-fn is_segment_header(line: &str, id: &str) -> bool {
-    line.strip_prefix("  ")
-        .and_then(|r| r.strip_prefix(id))
-        .and_then(|r| r.strip_prefix(':'))
-        .is_some_and(|r| {
-            r.trim().is_empty() || (r.starts_with([' ', '\t']) && r.trim_start().starts_with('#'))
-        })
-}
-
-/// `    field:` followed by nothing or whitespace (so `next` never matches
-/// `nextx`).
-fn is_field_line(line: &str, field: &str) -> bool {
-    line.strip_prefix("    ")
-        .and_then(|r| r.strip_prefix(field))
-        .and_then(|r| r.strip_prefix(':'))
-        .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']))
 }
 
 fn strip_comment(s: &str) -> &str {
@@ -705,19 +848,31 @@ pub fn build_segment_block(
     children: &[SegmentId],
     parent: Option<&str>,
 ) -> String {
-    let mut lines = vec![format!("  {seg_id}:")];
-    lines.push(format!("    status: {status}"));
-    lines.push(format!("    detail: {}", yaml_scalar(detail)));
+    build_segment_block_indented(seg_id, status, detail, blocks, children, parent, (2, 4))
+}
+
+/// [`build_segment_block`] with the segment and field indents to use.
+fn build_segment_block_indented(
+    seg_id: &str,
+    status: &str,
+    detail: &str,
+    blocks: &[SegmentId],
+    children: &[SegmentId],
+    parent: Option<&str>,
+    (seg_indent, field_indent): (usize, usize),
+) -> String {
+    let (si, fi) = (" ".repeat(seg_indent), " ".repeat(field_indent));
+    let mut lines = vec![format!("{si}{seg_id}:")];
+    lines.push(format!("{fi}status: {status}"));
+    lines.push(format!("{fi}detail: {}", yaml_scalar(detail)));
     if !blocks.is_empty() {
-        let list = join_ids(blocks);
-        lines.push(format!("    blocks: [{list}]"));
+        lines.push(format!("{fi}blocks: [{}]", join_ids(blocks)));
     }
     if !children.is_empty() {
-        let list = join_ids(children);
-        lines.push(format!("    children: [{list}]"));
+        lines.push(format!("{fi}children: [{}]", join_ids(children)));
     }
     if let Some(p) = parent {
-        lines.push(format!("    parent: {p}"));
+        lines.push(format!("{fi}parent: {p}"));
     }
     lines.join("\n")
 }
@@ -736,7 +891,7 @@ fn join_ids(ids: &[SegmentId]) -> String {
 /// [`EditError::InvalidIndex`] when there is no top-level `arrows:` key.
 pub fn insert_into_arrows(content: &str, block: &str) -> Result<String, EditError> {
     let mut text = Text::parse(content);
-    text.insert_segment(block)?;
+    text.insert_segment(|_, _| block.to_owned())?;
     Ok(text.render())
 }
 
@@ -785,6 +940,11 @@ pub fn list_field(content: &str, seg_id: &str, field: &str) -> Result<Vec<String
     Text::parse(content).list(seg_id, field)
 }
 
+/// Control characters and the Unicode line separators YAML treats as breaks.
+fn is_special_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 /// Serialize a scalar value for inline YAML. Double-quotes anything a plain
 /// scalar could misread: indicators, surrounding space, control characters, or
 /// words YAML would turn into a bool, null or number.
@@ -795,7 +955,7 @@ pub fn yaml_scalar(s: &str) -> String {
         || s.contains([
             ':', '#', '[', ']', '{', '}', '|', '>', '&', '*', '!', ',', '\'', '"',
         ])
-        || s.contains(char::is_control)
+        || s.contains(is_special_char)
         || s.starts_with(['-', '?', '%', '@', '`', ' '])
         || s.ends_with(' ')
         || matches!(
@@ -815,7 +975,7 @@ pub fn yaml_scalar(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            c if c.is_control() => {
+            c if is_special_char(c) => {
                 use std::fmt::Write as _;
                 // Writing to a String cannot fail.
                 let _ = write!(out, "\\u{:04X}", c as u32);
@@ -832,6 +992,7 @@ pub fn yaml_scalar(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_support::fixture_repo;
+    use std::path::Path;
 
     fn seg(s: &str) -> SegmentId {
         SegmentId::parse(s).unwrap()
@@ -1527,6 +1688,256 @@ arrows:
             list_field(BLOCK_FORM, "nope", "blocks"),
             Err(EditError::SegmentNotFound(_))
         ));
+    }
+
+    // ── second review round ─────────────────────────────────────────────────
+
+    fn index_with(repo: &LidRepo, content: &str) -> (LidRepo, String) {
+        (write_index(repo, content), content.to_owned())
+    }
+
+    fn only_one(haystack: &str, needle: &str) {
+        assert_eq!(haystack.matches(needle).count(), 1, "{haystack}");
+    }
+
+    #[test]
+    fn a_patch_that_does_not_reload_is_refused_and_writes_nothing() {
+        let (_dir, repo) = fixture_repo();
+        // A complex key is a shape the patcher does not recognise: it would
+        // append a second `next` and produce an index that cannot load.
+        let src = "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n    ? next\n    : old\n";
+        let (repo, src) = index_with(&repo, src);
+        let mut input = update("auth");
+        input.next = Some("new".to_owned());
+        let err = update_segment(&repo, &input).unwrap_err();
+        assert!(matches!(err, EditError::InvalidIndex(_)), "{err:?}");
+        assert_eq!(read_index(&repo), src);
+    }
+
+    #[test]
+    fn column_zero_commented_out_field_inside_a_segment_does_not_end_it() {
+        let (_dir, repo) = fixture_repo();
+        let (repo, _) = index_with(
+            &repo,
+            "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n#    blocks: [billing]\n    detail: auth.md\n    next: old\n  billing:\n    status: OK\n    detail: billing.md\n",
+        );
+        let mut input = update("auth");
+        input.next = Some("new".to_owned());
+        update_segment(&repo, &input).unwrap();
+        only_one(&read_index(&repo), "next:");
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("auth")].next.as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn indented_comment_between_fields_does_not_end_the_segment() {
+        let (_dir, repo) = fixture_repo();
+        let (repo, _) = index_with(
+            &repo,
+            "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n  # note\n    detail: auth.md\n    next: old\n  billing:\n    status: OK\n    detail: billing.md\n",
+        );
+        let mut input = update("auth");
+        input.next = Some("new".to_owned());
+        update_segment(&repo, &input).unwrap();
+        only_one(&read_index(&repo), "next:");
+    }
+
+    #[test]
+    fn column_zero_section_comment_between_segments_does_not_hide_later_ones() {
+        let (_dir, repo) = fixture_repo();
+        let (repo, _) = index_with(
+            &repo,
+            "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n# --- billing ---\n  billing:\n    status: OK\n    detail: billing.md\n",
+        );
+        let mut input = update("billing");
+        input.status = Some(Status::Audited);
+        update_segment(&repo, &input).unwrap();
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("billing")].status,
+            Status::Audited
+        );
+    }
+
+    #[test]
+    fn update_parent_must_be_a_valid_existing_segment() {
+        let (_dir, repo) = fixture_repo();
+        let before = read_index(&repo);
+        let mut bad = update("auth");
+        bad.parent = Some("Not An Id".to_owned());
+        assert!(matches!(
+            update_segment(&repo, &bad).unwrap_err(),
+            EditError::InvalidSegmentId(_)
+        ));
+        let mut ghost = update("auth");
+        ghost.parent = Some("ghost".to_owned());
+        assert!(matches!(
+            update_segment(&repo, &ghost).unwrap_err(),
+            EditError::SegmentNotFound(s) if s == "ghost"
+        ));
+        assert_eq!(read_index(&repo), before);
+    }
+
+    #[test]
+    fn update_parent_keeps_children_of_old_and_new_parent_in_step() {
+        let (_dir, repo) = fixture_repo();
+        add_segment(&repo, &add("pay")).unwrap();
+        let repo = reload(&repo);
+
+        let mut set = update("pay");
+        set.parent = Some("auth".to_owned());
+        update_segment(&repo, &set).unwrap();
+        let r = reload(&repo);
+        assert_eq!(r.index.arrows[&seg("auth")].children, vec![seg("pay")]);
+        assert_eq!(r.index.arrows[&seg("pay")].parent, Some(seg("auth")));
+
+        let mut moved = update("pay");
+        moved.parent = Some("billing".to_owned());
+        update_segment(&r, &moved).unwrap();
+        let r = reload(&r);
+        assert_eq!(r.index.arrows[&seg("auth")].children, []);
+        assert_eq!(r.index.arrows[&seg("billing")].children, vec![seg("pay")]);
+
+        let mut clear = update("pay");
+        clear.parent = Some(String::new());
+        update_segment(&r, &clear).unwrap();
+        let r = reload(&r);
+        assert_eq!(r.index.arrows[&seg("billing")].children, []);
+        assert_eq!(r.index.arrows[&seg("pay")].parent, None);
+    }
+
+    #[test]
+    fn four_space_files_get_four_and_eight_space_inserts() {
+        let (_dir, repo) = fixture_repo();
+        let (repo, _) = index_with(
+            &repo,
+            "schema_version: 2\narrows:\n    auth:\n        status: MAPPED\n        detail: auth.md\n",
+        );
+        add_segment(&repo, &add("pay")).unwrap();
+        let r = reload(&repo);
+        assert!(read_index(&repo).contains("\n    pay:\n        status: UNMAPPED\n"));
+
+        let mut input = update("auth");
+        input.next = Some("x".to_owned());
+        update_segment(&r, &input).unwrap();
+        assert!(read_index(&repo).contains("\n        next: x\n"));
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("auth")].next.as_deref(),
+            Some("x")
+        );
+    }
+
+    #[test]
+    fn six_space_fields_are_matched_per_segment() {
+        let (_dir, repo) = fixture_repo();
+        let (repo, _) = index_with(
+            &repo,
+            "schema_version: 2\narrows:\n  auth:\n      status: MAPPED\n      detail: auth.md\n",
+        );
+        let mut input = update("auth");
+        input.next = Some("x".to_owned());
+        update_segment(&repo, &input).unwrap();
+        assert!(read_index(&repo).contains("\n      next: x\n"));
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("auth")].next.as_deref(),
+            Some("x")
+        );
+    }
+
+    #[test]
+    fn arrows_empty_mapping_with_spacing_or_comment_is_recognised() {
+        for first in ["arrows:  {}", "arrows: {}  # none yet", "arrows: # none"] {
+            let (_dir, repo) = fixture_repo();
+            let repo = write_index(&repo, &format!("schema_version: 2\n{first}\n"));
+            add_segment(&repo, &add("first")).unwrap();
+            assert!(
+                reload(&repo).index.arrows.contains_key(&seg("first")),
+                "{first}"
+            );
+        }
+    }
+
+    #[test]
+    fn yaml_scalar_escapes_unicode_line_separators() {
+        for v in ["a\u{2028}b", "a\u{2029}b", "a\u{85}b"] {
+            let q = yaml_scalar(v);
+            assert!(q.starts_with('"') && q.is_ascii(), "{v:?} -> {q}");
+            let src = format!(
+                "schema_version: 2\narrows:\n  a:\n    status: OK\n    detail: a.md\n    next: {q}\n"
+            );
+            let idx = crate::parse::yaml::load_from_str(&src, Path::new("x")).unwrap();
+            assert_eq!(idx.arrows[&seg("a")].next.as_deref(), Some(v));
+        }
+    }
+
+    #[test]
+    fn crlf_file_stays_all_crlf_after_add_segment() {
+        let (_dir, repo) = fixture_repo();
+        let (repo, _) = index_with(
+            &repo,
+            "schema_version: 2\r\narrows:\r\n  auth:\r\n    status: MAPPED\r\n    detail: auth.md\r\n",
+        );
+        let mut input = add("pay");
+        input.parent = Some(seg("auth"));
+        add_segment(&repo, &input).unwrap();
+        let after = read_index(&repo);
+        assert_eq!(
+            after.matches('\n').count(),
+            after.matches("\r\n").count(),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn quoted_keys_are_the_same_keys() {
+        let (_dir, repo) = fixture_repo();
+        let (repo, _) = index_with(
+            &repo,
+            "schema_version: 2\narrows:\n  \"auth\":\n    status: MAPPED\n    detail: auth.md\n    \"next\": old\n    'drift': d\n",
+        );
+        let mut input = update("auth");
+        input.next = Some("new".to_owned());
+        input.drift = Some(String::new());
+        update_segment(&repo, &input).unwrap();
+        let a = reload(&repo).index.arrows[&seg("auth")].clone();
+        assert_eq!((a.next.as_deref(), a.drift), (Some("new"), None));
+    }
+
+    #[test]
+    fn add_segment_rejects_self_relations() {
+        let (_dir, repo) = fixture_repo();
+        let before = read_index(&repo);
+        let mut own_parent = add("pay");
+        own_parent.parent = Some(seg("pay"));
+        let mut parent_is_child = add("pay");
+        parent_is_child.parent = Some(seg("auth"));
+        parent_is_child.children = vec![seg("auth")];
+        let mut own_child = add("pay");
+        own_child.children = vec![seg("pay")];
+        for input in [own_parent, parent_is_child, own_child] {
+            let err = add_segment(&repo, &input).unwrap_err();
+            assert!(
+                matches!(err, EditError::InvalidRelation(_)),
+                "{input:?}: {err:?}"
+            );
+        }
+        assert_eq!(read_index(&repo), before);
+    }
+
+    #[test]
+    fn detail_must_stay_under_docs() {
+        let (_dir, repo) = fixture_repo();
+        for bad in [
+            "../../Cargo.toml",
+            "../../.git/x.md",
+            "./a/../../../intent/z.md",
+        ] {
+            let mut input = add("zz");
+            input.detail = bad.to_owned();
+            let err = add_segment(&repo, &input).unwrap_err();
+            assert!(matches!(err, EditError::InvalidDetail(_)), "{bad}: {err:?}");
+        }
     }
 
     // ── pure helpers ────────────────────────────────────────────────────────
