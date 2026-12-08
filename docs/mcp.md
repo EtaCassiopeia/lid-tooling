@@ -30,6 +30,7 @@ nav_order: 6
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` |
 | GitHub Copilot (VS Code) | VS Code `settings.json` or `.vscode/mcp.json` at project root |
 | Claude Code | `.mcp.json` at project root |
+| Orca | none — install the [Orca plugin]({{ site.baseurl }}/orca) |
 
 ### Claude Desktop (macOS)
 

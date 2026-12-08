@@ -45,6 +45,33 @@ jobs:
         if: matrix.kind == 'test'
         run: cargo test --workspace
 
+  orca-plugin:
+    name: Orca plugin validate
+    runs-on: ubuntu-latest
+    env:
+      # Orca release whose CLI validates the manifest. Bump the version and its checksum together.
+      ORCA_VERSION: 1.4.295
+      ORCA_SHA256: 0b2e07f1a57e141bda30e90a5ba472f3eb98700fd6457bc5c0b332bf90dabbb9
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download the Orca CLI
+        run: |
+          curl -fsSL -o orca-server.tar.gz \
+            "https://github.com/stablyai/orca/releases/download/v${ORCA_VERSION}/orca-server-linux-x64.tar.gz"
+          echo "${ORCA_SHA256}  orca-server.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/orca"
+          tar -xzf orca-server.tar.gz -C "$RUNNER_TEMP/orca" --strip-components=1
+
+      - name: orca plugin validate
+        run: |
+          "$RUNNER_TEMP/orca/bin/orca-ide" plugin validate extensions/orca
+
+      - name: Server command matches the lid-mcp binary
+        run: |
+          test "$(jq -r '.contributes.mcpServers[0].command' extensions/orca/orca-plugin.json)" = "lid-mcp"
+          grep -q '^name = "lid-mcp"' crates/lid-mcp/Cargo.toml
+
   vscode-extension:
     name: VS Code extension build
     runs-on: ubuntu-latest

@@ -18,6 +18,7 @@ LID answers one recurring problem: *you know what the code does, but you've lost
 |------|-------------|
 | **VS Code extension** | LSP diagnostics, hover, go-to-definition, rename, completion, visual Intent Navigator |
 | **IntelliJ IDEA plugin** | LSP diagnostics, hover, go-to-definition, find references, rename, completion, and visual Intent Navigator for all JetBrains IDEs |
+| **Orca plugin** | Offers `lid-mcp` to every agent Orca launches |
 | **`lidc` CLI** | `lidc check` for CI, `lidc init` to scaffold new projects, `lidc status` for a quick summary |
 | **`lid-mcp` MCP server** | 13 tools so AI agents can read and write LID projects with full integrity guarantees |
 
@@ -50,6 +51,7 @@ Full documentation: **[etacassiopeia.github.io/lid-tooling](https://etacassiopei
 | [Installation](https://etacassiopeia.github.io/lid-tooling/installation) | VS Code Marketplace, JetBrains Marketplace, Homebrew, curl, Windows, from source |
 | [VS Code extension](https://etacassiopeia.github.io/lid-tooling/vscode) | LSP features, Intent Navigator, commands, settings |
 | [IntelliJ IDEA plugin](https://etacassiopeia.github.io/lid-tooling/intellij) | LSP features, Intent Navigator, actions, settings, plugin signing |
+| [Orca plugin](https://etacassiopeia.github.io/lid-tooling/orca) | Install, what works in Orca and what does not |
 | [`lidc` CLI reference](https://etacassiopeia.github.io/lid-tooling/cli) | Commands, check IDs, exit codes, CI integration |
 | [MCP server](https://etacassiopeia.github.io/lid-tooling/mcp) | Configuration, all 13 tools, agent workflow |
 | [Project layout](https://etacassiopeia.github.io/lid-tooling/project-layout) | Schema v2, `index.yaml`, spec format, citation format |

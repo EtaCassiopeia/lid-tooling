@@ -8,6 +8,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- Orca plugin (`extensions/orca`): offers `lid-mcp` to every agent
+  [Orca](https://github.com/stablyai/orca) launches. Manifest only; `lid-mcp`
+  must be on `PATH`. Language-server features and highlighting are not
+  available in Orca, see `docs/orca.md`. CI validates the manifest with the
+  CLI from a pinned Orca release.
 - IntelliJ: the documented `lid.serverPath` setting now exists, under
   **Settings → Tools → LID**. It takes precedence over the bundled `lid-lsp`
   and `PATH`, and changing it restarts the server. **Initialize LID Project**

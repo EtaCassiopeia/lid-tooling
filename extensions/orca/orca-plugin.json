@@ -1,0 +1,26 @@
+{
+  "manifestVersion": 2,
+  "execution": "declarative",
+  "id": "lid",
+  "name": "LID",
+  "version": "0.2.1",
+  "description": "Linked-Intent Development: offers the lid-mcp server to every agent Orca launches, so agents can read, check and edit LID specs. Needs lid-mcp on PATH.",
+  "author": {
+    "name": "lid-tooling",
+    "url": "https://etacassiopeia.github.io/lid-tooling"
+  },
+  "repository": "https://github.com/EtaCassiopeia/lid-tooling",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://etacassiopeia.github.io/lid-tooling/orca",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "contributes": {
+    "mcpServers": [
+      {
+        "name": "lid",
+        "command": "lid-mcp"
+      }
+    ]
+  }
+}
