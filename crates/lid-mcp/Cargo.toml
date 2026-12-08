@@ -32,4 +32,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+rmcp = { version = "1.7", features = ["client"] }
 tempfile = "3"
+tokio = { version = "1", features = ["io-util"] }

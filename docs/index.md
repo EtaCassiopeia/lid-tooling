@@ -27,7 +27,7 @@ LID answers one recurring problem: *you know what the code does, but you've lost
 | **[IntelliJ IDEA plugin]({{ site.baseurl }}/intellij)** | LSP diagnostics, hover, go-to-definition, find references, rename, completion, and visual Intent Navigator for all JetBrains IDEs |
 | **[Orca plugin]({{ site.baseurl }}/orca)** | Offers `lid-mcp` to every agent Orca launches; Intent Navigator panel and `lidc check` status |
 | **[`lidc` CLI]({{ site.baseurl }}/cli)** | `lidc check` for CI, `lidc init` to scaffold new projects, `lidc status` for a quick summary |
-| **[`lid-mcp` MCP server]({{ site.baseurl }}/mcp)** | 13 tools so AI agents can read and write LID projects with full integrity guarantees |
+| **[`lid-mcp` MCP server]({{ site.baseurl }}/mcp)** | Tools so AI agents can read and write LID projects with full integrity guarantees |
 
 ---
 
