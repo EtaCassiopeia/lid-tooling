@@ -199,6 +199,13 @@ class LanguageFeaturesTest {
     @Order(10)
     fun hoverShowsSpecTextAndStatus() {
         open("src/Auth.java", "AUTH-001")
+        // Java has documentation of its own, so LSP4IJ waits only 500 ms for
+        // the server's hover before showing Java's. Ask once the server serves
+        // the reopened file (its @spec highlight is there), not while LSP4IJ
+        // is still connecting it.
+        waitUntil("server highlights in src/Auth.java") {
+            highlights("src/Auth.java").any { it.key == "LID_SPEC_KEYWORD" }
+        }
         action("QuickJavaDoc")
         waitUntil("hover text") { Ide.visibleText().contains("hash passwords") }
     }
