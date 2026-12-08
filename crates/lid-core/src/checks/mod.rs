@@ -32,7 +32,7 @@ pub use implementing_artifacts::ImplementingArtifactsCheck;
 pub use lld_decisions::LldDecisionsCheck;
 pub use misplaced_ears::MisplacedEarsCheck;
 pub use orphans::OrphanCheck;
-pub use path_coherent_prefix::PathCoherentPrefixCheck;
+pub use path_coherent_prefix::{PathCoherentPrefixCheck, derive_prefix};
 pub use references::ReferenceCoherenceCheck;
 pub use reverse_orphan::ReverseOrphanCheck;
 pub use schema::SchemaCheck;

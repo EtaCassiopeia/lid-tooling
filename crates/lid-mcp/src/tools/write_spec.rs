@@ -207,7 +207,7 @@ pub async fn lid_add_spec(
     let derived_prefix = declared_prefix.or_else(|| derive_prefix_from_id(&input.spec_id));
     append_spec_line(
         &specs_path,
-        &input.spec_id,
+        &spec_id,
         &input.text,
         derived_prefix.as_deref(),
     )
@@ -247,11 +247,11 @@ async fn rewrite_spec_status(
 
 async fn append_spec_line(
     path: &Path,
-    spec_id: &str,
+    spec_id: &SpecId,
     text: &str,
     prefix: Option<&str>,
 ) -> Result<(), McpToolError> {
-    let line = format!("- [ ] **{spec_id}**: {text}\n");
+    let line = markdown::render_spec_line(spec_id, SpecStatus::Open, text) + "\n";
     if path.exists() {
         let mut existing = tokio::fs::read_to_string(path).await?;
         if !existing.ends_with('\n') {

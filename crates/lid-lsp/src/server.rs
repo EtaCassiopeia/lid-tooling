@@ -33,8 +33,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use lid_core::{DocStore, LidRepo};
 use tokio::sync::{OnceCell, RwLock};
 use tower_lsp::lsp_types::{
-    CodeLens, CodeLensOptions, CodeLensParams, CompletionOptions, CompletionParams,
-    CompletionResponse, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    CodeActionKind, CodeActionOptions, CodeActionParams, CodeActionProviderCapability,
+    CodeActionResponse, CodeLens, CodeLensOptions, CodeLensParams, CompletionOptions,
+    CompletionParams, CompletionResponse, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, FileSystemWatcher, GlobPattern,
     GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability,
@@ -250,6 +251,10 @@ impl LanguageServer for LidServer {
                 trigger_characters: Some(vec![" ".into(), ",".into(), "*".into()]),
                 ..CompletionOptions::default()
             }),
+            code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+                code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                ..CodeActionOptions::default()
+            })),
             code_lens_provider: Some(CodeLensOptions {
                 resolve_provider: Some(false),
             }),
@@ -417,6 +422,24 @@ impl LanguageServer for LidServer {
             position,
             self.snippet_support.load(Ordering::Relaxed),
         ))
+    }
+
+    async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
+        let uri = params.text_document.uri;
+        let Some(doc) = self.store.get(uri.as_str()) else {
+            return Ok(None);
+        };
+        let Some(repo) = self.get_repo(&uri).await else {
+            return Ok(None);
+        };
+        let actions = handlers::code_action::code_actions(
+            &repo,
+            &self.store,
+            &uri,
+            &doc.text,
+            &params.context.diagnostics,
+        );
+        Ok(Some(actions))
     }
 
     async fn code_lens(&self, params: CodeLensParams) -> Result<Option<Vec<CodeLens>>> {

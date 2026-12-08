@@ -7,3 +7,4 @@ import './03-navigation.suite';
 import './04-highlighting.suite';
 import './04-codelens.suite';
 import './05-rename.suite';
+import './06-quick-fixes.suite';

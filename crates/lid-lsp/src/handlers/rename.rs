@@ -185,7 +185,7 @@ pub fn rename_at_position(
 /// editor's in-memory buffer (via `DocStore`) over disk. Returns
 /// `None` when the URI can't be constructed or neither source is
 /// readable.
-fn read_path(store: &DocStore, path: &Path) -> Option<(Url, String)> {
+pub(crate) fn read_path(store: &DocStore, path: &Path) -> Option<(Url, String)> {
     let uri = Url::from_file_path(path).ok()?;
     if let Some(doc) = store.get(uri.as_str()) {
         return Some((uri, (*doc.text).clone()));
