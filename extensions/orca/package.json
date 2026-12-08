@@ -1,0 +1,12 @@
+{
+  "name": "lid-orca-plugin",
+  "private": true,
+  "description": "Build and test scripts for the LID Orca plugin. No dependencies of its own: it builds with the VS Code extension's toolchain (run `npm ci` in ../vscode first).",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "orca plugin test .",
+    "typecheck": "orca plugin types . && ../vscode/node_modules/.bin/tsc -p .",
+    "validate": "orca plugin validate ."
+  }
+}

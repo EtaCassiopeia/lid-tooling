@@ -46,7 +46,7 @@ jobs:
         run: cargo test --workspace
 
   orca-plugin:
-    name: Orca plugin validate
+    name: Orca plugin
     runs-on: ubuntu-latest
     env:
       # Orca release whose CLI validates the manifest. Bump the version and its checksum together.
@@ -63,9 +63,40 @@ jobs:
           mkdir -p "$RUNNER_TEMP/orca"
           tar -xzf orca-server.tar.gz -C "$RUNNER_TEMP/orca" --strip-components=1
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+
+      # The plugin builds with the VS Code extension's toolchain and shares its navigator sources.
+      - name: Install the build toolchain
+        working-directory: extensions/vscode
+        run: npm ci
+
+      - name: dist/ is up to date
+        working-directory: extensions/orca
+        run: |
+          node build.mjs
+          git diff --exit-code -- dist || {
+            echo "::error::extensions/orca/dist is stale: run 'npm run build' in extensions/orca and commit the result"
+            exit 1
+          }
+          test -z "$(git status --porcelain -- dist)"
+
       - name: orca plugin validate
         run: |
           "$RUNNER_TEMP/orca/bin/orca-ide" plugin validate extensions/orca
+
+      - name: orca plugin test
+        run: |
+          "$RUNNER_TEMP/orca/bin/orca-ide" plugin test extensions/orca
+
+      - name: Type-check the worker
+        working-directory: extensions/orca
+        run: |
+          "$RUNNER_TEMP/orca/bin/orca-ide" plugin types .
+          ../vscode/node_modules/.bin/tsc -p .
 
       - name: Server command matches the lid-mcp binary
         run: |

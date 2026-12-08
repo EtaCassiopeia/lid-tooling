@@ -99,7 +99,7 @@ cd extensions/intellij
 
 ## Orca
 
-The Orca plugin offers `lid-mcp` to the agents Orca launches. Install `lid-mcp` first ([below](#cli--mcp-server)), then:
+The Orca plugin offers `lid-mcp` to the agents Orca launches, and adds the Intent Navigator panel and a `lidc check` status item. Install `lid-mcp` and `lidc` first ([below](#cli--mcp-server)), then:
 
 ```sh
 git clone https://github.com/EtaCassiopeia/lid-tooling
