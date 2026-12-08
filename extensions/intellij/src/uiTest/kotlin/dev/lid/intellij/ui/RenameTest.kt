@@ -61,7 +61,7 @@ class RenameTest {
         Ide.awaitProject()
         // NavigatorTest rewrote the spec file on disk; load that into the
         // IDE's documents before rename edits land on them.
-        Ide.run("com.intellij.openapi.vfs.VirtualFileManager.getInstance().syncRefresh();")
+        writeSafe("com.intellij.openapi.vfs.VirtualFileManager.getInstance().syncRefresh();")
         // SettingsAndActionsTest restarted the server: wait until it serves again.
         open("src/Auth.java")
         waitFor("error on AUTH-998 from the running server", Duration.ofSeconds(60)) {
@@ -84,6 +84,20 @@ class RenameTest {
         Ide.escape()
         Ide.closeAllEditors()
     }
+
+    /**
+     * Run [script] on the EDT at the non-modal modality state. A VFS refresh
+     * or a save changes the model, and TransactionGuard rejects that from the
+     * robot's own EDT call.
+     */
+    private fun writeSafe(script: String) = Ide.run(
+        """
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait(
+            new java.lang.Runnable({ run: function () { $script } }),
+            com.intellij.openapi.application.ModalityState.nonModal());
+        """.trimIndent(),
+        edt = false,
+    )
 
     /** Text of the rename dialog's name field, once the dialog is showing. */
     private fun dialogText(): String = waitFor("the rename dialog", Duration.ofSeconds(30)) {
@@ -150,7 +164,7 @@ class RenameTest {
         // The edits are applied after the dialog closes; save until every
         // file on disk has them.
         waitUntil("the rename edits saved") {
-            Ide.saveAll()
+            writeSafe("FDM.saveAllDocuments();")
             disk(specs).contains("**$newName**") && filesContaining(placeholder).isEmpty()
         }
         return placeholder
