@@ -185,9 +185,23 @@ object Ide {
         append('"')
     }
 
+    /**
+     * Run [script] on the EDT at the non-modal modality state. Document
+     * edits, saves and VFS refreshes change the model, and TransactionGuard
+     * rejects that from the robot's own EDT call ("Write-unsafe context").
+     */
+    fun writeSafe(script: String) = run(
+        """
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait(
+            new java.lang.Runnable({ run: function () { $script } }),
+            com.intellij.openapi.application.ModalityState.nonModal());
+        """.trimIndent(),
+        edt = false,
+    )
+
     fun read(rel: String): String = js("String(doc('$rel').getText());")
 
-    fun saveAll() = run("FDM.saveAllDocuments();")
+    fun saveAll() = writeSafe("FDM.saveAllDocuments();")
 
     fun closeAllEditors() = run("var fs = FEM.getOpenFiles(); for (var i = 0; i < fs.length; i++) { FEM.closeFile(fs[i]); }")
 
