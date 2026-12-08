@@ -156,11 +156,11 @@ describe('Intent Navigator (UI)', function () {
         await toggle.click();
         const marker = await driver.findElement(By.css('.si-toggle[data-id="AUTH-002"]'));
         await marker.click();
-        await waitUntil(
-            'AUTH-002 marker changed',
-            () => !read('docs/intent/auth/auth-specs.md').includes('- [ ] **AUTH-002**'),
+        // Wait for the new marker, not for the old one to go: the file is rewritten in place,
+        // and a read between truncate and write sees it empty.
+        await waitUntil('AUTH-002 marker changed', () =>
+            /- \[(x|D)\] \*\*AUTH-002\*\*/.test(read('docs/intent/auth/auth-specs.md')),
         );
-        assert.match(read('docs/intent/auth/auth-specs.md'), /- \[(x|D)\] \*\*AUTH-002\*\*/);
         await waitUntil('navigator shows the new AUTH-002 marker', async () =>
             (await nodeData('auth'))?.specItems?.some((i) => i.id === 'AUTH-002' && i.marker !== 'open') === true,
         );
@@ -203,11 +203,14 @@ describe('Intent Navigator (UI)', function () {
         assert.ok(prefix.length > 0, 'spec prefix is pre-filled as the segment ID is typed');
         await driver.findElement(By.css('#btn-seg-submit')).click();
         await waitUntil('payments in index.yaml', () => /\n {2}payments:\n/.test(read('docs/arrows/index.yaml')));
-        await waitUntil('payments intent files', () =>
+        // A file can exist before its content is written, so wait for the content itself.
+        await waitUntil('payments specs file with the inferred prefix', () =>
             fs.existsSync(path.join(root, 'docs/intent/payments/payments-specs.md')) &&
+            read('docs/intent/payments/payments-specs.md').includes(`prefix: ${prefix}`),
+        );
+        await waitUntil('payments design file', () =>
             fs.existsSync(path.join(root, 'docs/intent/payments/payments-design.md')),
         );
-        assert.match(read('docs/intent/payments/payments-specs.md'), new RegExp(`prefix: ${prefix}`));
         await waitUntil('payments node rendered', async () => (await nodeIds()).includes('payments'));
     });
 
