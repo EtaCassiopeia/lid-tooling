@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -95,6 +96,8 @@ struct Session {
     next_id: RefCell<u64>,
     /// Notifications seen while waiting for a response.
     notifications: RefCell<Vec<Value>>,
+    /// Responses that arrived while waiting for something else.
+    responses: RefCell<HashMap<u64, Value>>,
     init: Value,
 }
 
@@ -131,6 +134,7 @@ impl Session {
             rx,
             next_id: RefCell::new(1),
             notifications: RefCell::new(Vec::new()),
+            responses: RefCell::new(HashMap::new()),
             init: Value::Null,
         };
         let params = root.map_or_else(
@@ -166,21 +170,33 @@ impl Session {
         id
     }
 
-    /// The response to request `id`; other messages are kept or dropped.
+    /// The response to request `id`. Concurrent requests can be answered
+    /// out of order, so other responses are kept for their own wait.
     fn await_response(&self, id: u64) -> Value {
         let deadline = Instant::now() + TIMEOUT;
         loop {
+            if let Some(msg) = self.responses.borrow_mut().remove(&id) {
+                return msg;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             let msg = self
                 .rx
                 .recv_timeout(left)
                 .unwrap_or_else(|_| panic!("timeout waiting for response {id}"));
-            if msg["id"] == id && msg.get("method").is_none() {
-                return msg;
+            self.keep(msg);
+        }
+    }
+
+    /// File a message from the server: responses by id, `lid/graphChanged`
+    /// in order; anything else is not under test.
+    fn keep(&self, msg: Value) {
+        if msg.get("method").is_none() {
+            if let Some(id) = msg["id"].as_u64() {
+                self.responses.borrow_mut().insert(id, msg);
             }
-            if msg["method"] == "lid/graphChanged" {
-                self.notifications.borrow_mut().push(msg);
-            }
+        } else if msg["method"] == "lid/graphChanged" {
+            assert_eq!(msg["params"], json!({}));
+            self.notifications.borrow_mut().push(msg);
         }
     }
 
@@ -209,10 +225,7 @@ impl Session {
                 .rx
                 .recv_timeout(left)
                 .expect("timeout waiting for lid/graphChanged");
-            if msg["method"] == "lid/graphChanged" {
-                assert_eq!(msg["params"], json!({}));
-                self.notifications.borrow_mut().push(msg);
-            }
+            self.keep(msg);
         }
     }
 
