@@ -7,30 +7,38 @@
 //!
 //! ## Live reload
 //!
-//! The repo is initially discovered on the first request, then kept in
-//! an `Arc` inside an `RwLock` so it can be atomically swapped on
-//! reload without blocking in-flight handlers. Two events trigger a
-//! reload:
+//! The repo is kept in an `Arc` inside an `RwLock` so it can be swapped on
+//! reload without blocking in-flight handlers. It is first discovered in
+//! `initialized` from the workspace root (or on the first request), then
+//! reloaded on:
 //!
-//! * **`didSave`** — the editor tells us it flushed a buffer to disk;
-//!   we re-read the whole repo so that spec-file and source-file
-//!   changes both land immediately.
-//! * **`workspace/didChangeWatchedFiles`** — the LSP client notifies
-//!   us of on-disk changes made outside the editor (e.g. an AI agent
-//!   writing spec files or a `git checkout`). We register watchers in
-//!   `initialized` for `**/*.md`, `**/index.yaml`, and common source
-//!   extensions.
+//! * **`didSave`** — the editor flushed a buffer to disk;
+//! * **`workspace/didChangeWatchedFiles`** — something outside the editor
+//!   (an AI agent, `git checkout`) changed files. Watchers for `**/*.md`,
+//!   `**/index.yaml` and common source extensions are registered in
+//!   `initialized`.
 //!
-//! Reload errors (e.g. a file that is half-written while the user is
-//! still typing) are swallowed — the previous good repo is kept and a
-//! warning is logged. This makes the server resilient to transient
-//! filesystem states without surfacing spurious error messages.
+//! Both go through one trailing debounce ([`RELOAD_DEBOUNCE`]) with a
+//! generation counter, so a burst of events causes one reload and an older
+//! reload never overwrites a newer one.
+//!
+//! ## Diagnostics
+//!
+//! Every load runs `lid-core`'s full check suite and publishes each finding
+//! on its file, open or not (see `handlers::workspace_diagnostics`). Open
+//! buffers add the per-buffer producers' diagnostics, which see unsaved
+//! edits. When loading fails (say `index.yaml` no longer parses), one
+//! `load` error replaces the findings, as in `lidc check`; the per-buffer
+//! producers keep using the last good snapshot.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
-use lid_core::{DocStore, LidRepo};
+use lid_core::checks::{Finding, default_checks};
+use lid_core::{DocStore, LidError, LidRepo};
 use tokio::sync::{OnceCell, RwLock};
 use tower_lsp::lsp_types::{
     CodeActionKind, CodeActionOptions, CodeActionParams, CodeActionProviderCapability,
@@ -51,6 +59,72 @@ use tower_lsp::lsp_types::{
 use tower_lsp::{Client, LanguageServer, jsonrpc::Result};
 
 use crate::handlers;
+use crate::handlers::workspace_diagnostics::{self as wsd, WorkspaceDiagnostic, WorkspaceMap};
+
+/// How long reload waits for further saves or file events before running.
+/// Below what people notice after a save, above a client's batch of
+/// watcher events.
+const RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// The outcome of loading the repo and running every check.
+enum Load {
+    Loaded(Box<LidRepo>, WorkspaceMap),
+    /// No `docs/arrows/index.yaml` at or above the start path.
+    NotALidRepo,
+    /// The repo at `root` failed to load: the error as diagnostics.
+    Failed {
+        root: PathBuf,
+        map: WorkspaceMap,
+    },
+}
+
+/// Discover the repo above `start` and run the full check suite.
+/// Blocking: call it from `spawn_blocking`.
+fn load(start: &Path) -> Load {
+    match LidRepo::discover(start) {
+        Ok(repo) => {
+            let findings: Vec<Finding> =
+                default_checks().iter().flat_map(|c| c.run(&repo)).collect();
+            let map = wsd::group_findings(&repo.root, &findings);
+            Load::Loaded(Box::new(repo), map)
+        }
+        Err(LidError::NotALidRepo { .. }) => Load::NotALidRepo,
+        Err(e) => {
+            tracing::warn!(error = %e, "LID repo failed to load");
+            match LidRepo::find_root(start) {
+                Ok(root) => {
+                    let map = wsd::load_error_diagnostics(&root, &e);
+                    Load::Failed { root, map }
+                }
+                Err(root_err) => {
+                    tracing::warn!(error = %root_err, "no LID repo root for the load error");
+                    Load::NotALidRepo
+                }
+            }
+        }
+    }
+}
+
+/// The file behind `uri`, resolved the way `lid-core` resolves the repo
+/// root, so an open file and a finding about it compare equal (a client may
+/// say `/var/...` where the root is `/private/var/...`).
+fn canonical_path(uri: &Url) -> Option<PathBuf> {
+    let path = uri.to_file_path().ok()?;
+    Some(std::fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// The per-buffer producers' diagnostics for the open buffer `text`.
+fn buffer_diagnostics(
+    repo: &LidRepo,
+    uri: &Url,
+    text: &str,
+) -> Vec<tower_lsp::lsp_types::Diagnostic> {
+    if is_spec_buffer(uri) {
+        handlers::diagnostics::diagnostics_for_spec_buffer(repo, text)
+    } else {
+        handlers::diagnostics::diagnostics_for_buffer(repo, text)
+    }
+}
 
 fn is_spec_buffer(uri: &Url) -> bool {
     uri.path().ends_with("-specs.md")
@@ -71,8 +145,22 @@ fn is_arrow_doc_buffer(uri: &Url) -> bool {
         && path.contains("/docs/arrows/")
 }
 
+/// The language server: a handle on [`State`], which a spawned reload can
+/// share without holding up tower-lsp's dispatch loop.
 #[derive(Debug)]
 pub struct LidServer {
+    state: Arc<State>,
+}
+
+impl std::ops::Deref for LidServer {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+#[derive(Debug)]
+pub struct State {
     client: Client,
     store: DocStore,
     /// Current LID repository snapshot. Wrapped in `Arc` so handlers
@@ -86,10 +174,40 @@ pub struct LidServer {
     snippet_support: AtomicBool,
     /// Whether the client accepts `workspace/codeLens/refresh`, from `initialize`.
     code_lens_refresh: AtomicBool,
+    /// The full check suite's diagnostics from the last load, by file.
+    workspace_diags: RwLock<WorkspaceMap>,
+    /// Bumped by every reload request; a reload only applies its result
+    /// while it is still the latest.
+    reload_gen: AtomicU64,
+    /// The client's workspace root, from `initialize`: where to discover
+    /// the repo before any file is opened.
+    workspace_root: OnceCell<PathBuf>,
+    /// The workspace root resolved (as `lid-core` resolves paths) and as
+    /// the client spells it, so files are published under the client's
+    /// spelling (`/var/...`, not `/private/var/...`).
+    client_root: OnceCell<(PathBuf, PathBuf)>,
 }
 
 impl LidServer {
     pub(crate) fn new(client: Client) -> Self {
+        Self {
+            state: Arc::new(State::new(client)),
+        }
+    }
+
+    /// Reload after a save or a file change, debounced in a spawned task so
+    /// the notification returns at once: wait [`RELOAD_DEBOUNCE`], and give
+    /// up if another reload was requested meanwhile, or once loaded if one
+    /// was requested while loading.
+    fn schedule_reload(&self) {
+        let generation = self.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let state = Arc::clone(&self.state);
+        tokio::spawn(async move { state.reload(generation).await });
+    }
+}
+
+impl State {
+    fn new(client: Client) -> Self {
         Self {
             client,
             store: DocStore::new(),
@@ -97,6 +215,10 @@ impl LidServer {
             repo_root: OnceCell::new(),
             snippet_support: AtomicBool::new(false),
             code_lens_refresh: AtomicBool::new(false),
+            workspace_diags: RwLock::new(WorkspaceMap::new()),
+            reload_gen: AtomicU64::new(0),
+            workspace_root: OnceCell::new(),
+            client_root: OnceCell::new(),
         }
     }
 
@@ -123,24 +245,34 @@ impl LidServer {
         self.discover_and_store(path).await
     }
 
-    /// Run `LidRepo::discover` on a blocking thread, store the result,
-    /// and return it. If discovery fails the error is logged and `None`
-    /// is returned without touching the existing cached repo.
+    /// Load the repo above `hint` on a blocking thread, store it and
+    /// publish its findings. A load error is published in their place;
+    /// `None` is returned unless a repo loaded.
     async fn discover_and_store(&self, hint: PathBuf) -> Option<Arc<LidRepo>> {
-        let result = tokio::task::spawn_blocking(move || LidRepo::discover(&hint)).await;
-        match result {
-            Ok(Ok(repo)) => {
+        let generation = self.reload_gen.load(Ordering::SeqCst);
+        let loaded = tokio::task::spawn_blocking(move || load(&hint)).await;
+        // A reload requested meanwhile, or another discovery that already
+        // stored a repo, has newer state: keep it.
+        if self.reload_gen.load(Ordering::SeqCst) != generation || self.repo.read().await.is_some()
+        {
+            return self.repo.read().await.clone();
+        }
+        match loaded {
+            Ok(Load::Loaded(repo, map)) => {
                 tracing::info!(root = ?repo.root, "LID repo discovered");
-                let _ = self
-                    .repo_root
-                    .get_or_init(|| async { repo.root.clone() })
-                    .await;
-                let arc = Arc::new(repo);
-                *self.repo.write().await = Some(Arc::clone(&arc));
+                let arc = self.store_repo(repo).await;
+                // A second first-discovery (two requests racing) finds the
+                // same findings: publish only what changed.
+                self.publish_workspace(map, true).await;
                 Some(arc)
             }
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e, "LID repo discovery failed");
+            Ok(Load::NotALidRepo) => None,
+            Ok(Load::Failed { root, map }) => {
+                // Remember the root so saves reload it once it is fixed.
+                let _ = self.repo_root.get_or_init(|| async { root }).await;
+                // Requests retry discovery while there is no repo; publish
+                // the error once, not on every hover.
+                self.publish_workspace(map, true).await;
                 None
             }
             Err(e) => {
@@ -150,73 +282,146 @@ impl LidServer {
         }
     }
 
-    /// Reload the repo from the cached root. On any error the existing
-    /// snapshot is preserved and a warning is emitted — this keeps the
-    /// server stable while a file is being written mid-edit.
-    async fn reload_repo(&self) -> Option<Arc<LidRepo>> {
-        let Some(root) = self.repo_root.get().cloned() else {
-            tracing::debug!("reload skipped: repo root not yet known");
-            return self.repo.read().await.clone();
-        };
+    async fn store_repo(&self, repo: Box<LidRepo>) -> Arc<LidRepo> {
+        let _ = self
+            .repo_root
+            .get_or_init(|| async { repo.root.clone() })
+            .await;
+        let arc = Arc::from(repo);
+        *self.repo.write().await = Some(Arc::clone(&arc));
+        arc
+    }
 
-        let result = tokio::task::spawn_blocking(move || LidRepo::discover(&root)).await;
-        match result {
-            Ok(Ok(new_repo)) => {
-                tracing::info!(root = ?new_repo.root, "LID repo reloaded");
-                let arc = Arc::new(new_repo);
-                *self.repo.write().await = Some(Arc::clone(&arc));
-                Some(arc)
-            }
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e, "repo reload failed — keeping previous snapshot");
-                self.repo.read().await.clone()
-            }
+    /// The reload requested as `generation` by [`LidServer::schedule_reload`].
+    async fn reload(&self, generation: u64) {
+        let current = || self.reload_gen.load(Ordering::SeqCst) == generation;
+        tokio::time::sleep(RELOAD_DEBOUNCE).await;
+        if !current() {
+            return;
+        }
+        let Some(root) = self
+            .repo_root
+            .get()
+            .or_else(|| self.workspace_root.get())
+            .cloned()
+        else {
+            tracing::debug!("reload skipped: repo root not yet known");
+            return;
+        };
+        let loaded = match tokio::task::spawn_blocking(move || load(&root)).await {
+            Ok(loaded) => loaded,
             Err(e) => {
                 tracing::warn!(error = %e, "repo reload task panicked — keeping previous snapshot");
-                self.repo.read().await.clone()
+                return;
             }
+        };
+        if !current() {
+            return;
         }
+        match loaded {
+            Load::Loaded(repo, map) => {
+                tracing::info!(root = ?repo.root, "LID repo reloaded");
+                self.store_repo(repo).await;
+                self.publish_workspace(map, false).await;
+            }
+            // `index.yaml` is gone: this is no longer a LID repo. Drop the
+            // snapshot too, or open buffers keep its diagnostics.
+            Load::NotALidRepo => {
+                *self.repo.write().await = None;
+                self.publish_workspace(WorkspaceMap::new(), false).await;
+            }
+            Load::Failed { map, .. } => self.publish_workspace(map, false).await,
+        }
+        self.refresh_code_lenses();
     }
 
     // ── Diagnostics ────────────────────────────────────────────────────────────
 
-    /// Compute and publish diagnostics for `uri` using `text` as the
-    /// source of truth. No-ops when no LID repo is reachable.
+    /// The URI of `path` as the client spells it: rebased onto the client's
+    /// workspace root when it lies under the resolved one.
+    fn client_uri(&self, path: &Path) -> Option<Url> {
+        let path = match self.client_root.get() {
+            Some((resolved, spelled)) => path
+                .strip_prefix(resolved)
+                .map_or_else(|_| path.to_path_buf(), |rest| spelled.join(rest)),
+            None => path.to_path_buf(),
+        };
+        Url::from_file_path(path).ok()
+    }
+
+    /// The stored workspace diagnostics for the file behind `uri`.
+    async fn workspace_entries(&self, uri: &Url) -> Vec<WorkspaceDiagnostic> {
+        let Some(path) = canonical_path(uri) else {
+            return Vec::new();
+        };
+        self.workspace_diags
+            .read()
+            .await
+            .get(&path)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Compute and publish diagnostics for the open buffer `uri` using
+    /// `text` as the source of truth. No-ops when no LID repo is loaded.
     async fn publish_diagnostics_for(&self, uri: Url, version: Option<i32>, text: &str) {
         let Some(repo) = self.get_repo(&uri).await else {
             return;
         };
-        let diagnostics = if is_spec_buffer(&uri) {
-            handlers::diagnostics::diagnostics_for_spec_buffer(&repo, text)
-        } else {
-            handlers::diagnostics::diagnostics_for_buffer(&repo, text)
-        };
+        let buffer = buffer_diagnostics(&repo, &uri, text);
+        let workspace = self.workspace_entries(&uri).await;
         self.client
-            .publish_diagnostics(uri, diagnostics, version)
+            .publish_diagnostics(uri, wsd::merge(&workspace, Some(buffer)), version)
             .await;
     }
 
-    /// Re-publish diagnostics for every document currently open in the
-    /// editor. Called after a repo reload so stale squiggles are
-    /// refreshed without waiting for the user to re-type something.
-    async fn republish_all_diagnostics(&self, repo: &LidRepo) {
+    /// Store `map` as the workspace diagnostics and publish every file
+    /// whose diagnostics may have changed: each file in the old or new map,
+    /// and each open buffer (whose buffer diagnostics follow the repo). With
+    /// `only_if_changed`, nothing is published when `map` is the stored one.
+    async fn publish_workspace(&self, map: WorkspaceMap, only_if_changed: bool) {
+        let old = {
+            let mut stored = self.workspace_diags.write().await;
+            if only_if_changed && *stored == map {
+                return;
+            }
+            std::mem::replace(&mut *stored, map.clone())
+        };
+        let repo = self.repo.read().await.clone();
+        let mut published = BTreeSet::new();
         for doc in self.store.snapshot_all() {
             let Ok(uri) = Url::parse(&doc.uri) else {
                 continue;
             };
-            let diagnostics = if is_spec_buffer(&uri) {
-                handlers::diagnostics::diagnostics_for_spec_buffer(repo, &doc.text)
-            } else {
-                handlers::diagnostics::diagnostics_for_buffer(repo, &doc.text)
-            };
+            let path = canonical_path(&uri);
+            let workspace = path
+                .as_ref()
+                .and_then(|p| map.get(p))
+                .map_or(&[][..], Vec::as_slice);
+            let buffer = repo
+                .as_deref()
+                .map(|r| buffer_diagnostics(r, &uri, &doc.text));
             self.client
-                .publish_diagnostics(uri, diagnostics, Some(doc.version))
+                .publish_diagnostics(uri, wsd::merge(workspace, buffer), Some(doc.version))
+                .await;
+            published.extend(path);
+        }
+        for path in old.keys().chain(map.keys()) {
+            if !published.insert(path.clone()) {
+                continue;
+            }
+            let Some(uri) = self.client_uri(path) else {
+                continue;
+            };
+            let workspace = map.get(path).map_or(&[][..], Vec::as_slice);
+            self.client
+                .publish_diagnostics(uri, wsd::merge(workspace, None), None)
                 .await;
         }
     }
 }
 
-impl LidServer {
+impl State {
     /// Ask the client to re-request code lenses after a reload: citation
     /// counts in an open spec file change when other files do. Spawned,
     /// because awaiting a server-to-client request inside a handler blocks
@@ -237,6 +442,19 @@ impl LidServer {
 #[tower_lsp::async_trait]
 impl LanguageServer for LidServer {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
+        #[allow(deprecated)] // `root_uri` is the fallback for clients without folders
+        let root = params
+            .workspace_folders
+            .as_ref()
+            .and_then(|f| f.first())
+            .and_then(|f| f.uri.to_file_path().ok())
+            .or_else(|| params.root_uri.as_ref().and_then(|u| u.to_file_path().ok()));
+        if let Some(root) = root {
+            if let Ok(resolved) = std::fs::canonicalize(&root) {
+                let _ = self.client_root.set((resolved, root.clone()));
+            }
+            let _ = self.workspace_root.set(root);
+        }
         let snippets = params
             .capabilities
             .text_document
@@ -302,6 +520,14 @@ impl LanguageServer for LidServer {
     }
 
     async fn initialized(&self, _: InitializedParams) {
+        // Load the repo now, so the problem list fills before any file is
+        // opened. A request may already have loaded it.
+        if let Some(root) = self.workspace_root.get().cloned() {
+            if self.repo.read().await.is_none() {
+                self.discover_and_store(root).await;
+            }
+        }
+
         tracing::info!("client connected, server is ready");
 
         // Spawn all client calls in a background task so the handler
@@ -389,25 +615,25 @@ impl LanguageServer for LidServer {
         let uri = params.text_document.uri.clone();
         tracing::debug!(uri = %uri, "did_close");
         let _ = self.store.remove(uri.as_str());
-        self.client.publish_diagnostics(uri, Vec::new(), None).await;
+        // Back to the saved file's workspace findings, the buffer-owned
+        // checks included.
+        let workspace = self.workspace_entries(&uri).await;
+        self.client
+            .publish_diagnostics(uri, wsd::merge(&workspace, None), None)
+            .await;
     }
 
-    /// On save: reload the repo from disk so that any changes to spec
-    /// files, the index, or source `@spec` annotations are picked up
-    /// immediately. If the reload fails (e.g. the file is still being
-    /// written by a tool), the previous snapshot is silently kept.
+    /// On save: reload the repo from disk (debounced) so changes to spec
+    /// files, the index or source `@spec` annotations are picked up.
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         let uri = params.text_document.uri;
         tracing::debug!(uri = %uri, "did_save");
-        if let Some(repo) = self.reload_repo().await {
-            self.republish_all_diagnostics(&repo).await;
-            self.refresh_code_lenses();
-        }
+        self.schedule_reload();
     }
 
     /// External file change (AI agent, git, script). Reload the repo
-    /// and refresh diagnostics for every open buffer so squiggles stay
-    /// accurate without the user having to touch anything.
+    /// (debounced) and republish diagnostics, so they stay accurate without
+    /// the user touching anything.
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let paths: Vec<_> = params
             .changes
@@ -415,10 +641,7 @@ impl LanguageServer for LidServer {
             .filter_map(|e| e.uri.to_file_path().ok())
             .collect();
         tracing::debug!(?paths, "did_change_watched_files");
-        if let Some(repo) = self.reload_repo().await {
-            self.republish_all_diagnostics(&repo).await;
-            self.refresh_code_lenses();
-        }
+        self.schedule_reload();
     }
 
     // ── Feature handlers ────────────────────────────────────────────────────

@@ -7,13 +7,19 @@
 //!   spec file.
 //!
 //! * `diagnostics_for_spec_buffer` — `*-specs.md` files. Flags coverage
-//!   gaps (`[x]` spec with no `@spec` citation) and status mismatches
-//!   (`[ ]`/`[D]` spec that already has citations).
+//!   gaps (`[x]` spec with no `@spec` citation in a test) and status
+//!   mismatches (`[ ]`/`[D]` spec that already has citations).
+//!
+//! Each mirrors a `lid-core` check (`reverse-orphan`, `coverage`,
+//! `spec-status-counts`) with the same code, severity and message, but
+//! reads the unsaved buffer. For an open file they stand in for those
+//! checks' workspace findings (see `workspace_diagnostics`).
 
 use std::collections::BTreeSet;
 
 use super::position::byte_range_to_lsp_range;
-use lid_core::model::SpecStatus;
+use lid_core::checks::CheckId;
+use lid_core::model::{CitationKind, SpecStatus};
 use lid_core::parse::markdown::spec_line_matches;
 use lid_core::parse::source::find_citations_in_line;
 use lid_core::{LidRepo, SpecId};
@@ -41,7 +47,9 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
             out.push(Diagnostic {
                 range: byte_range_to_lsp_range(line_num, line, &c.byte_range),
                 severity: Some(DiagnosticSeverity::ERROR),
-                code: Some(NumberOrString::String("reverse-orphan".into())),
+                code: Some(NumberOrString::String(
+                    CheckId::ReverseOrphan.as_str().into(),
+                )),
                 source: Some(env!("CARGO_PKG_NAME").to_owned()),
                 message: format!(
                     "`@spec {}` references a spec ID that is not defined in any spec file",
@@ -56,13 +64,13 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
 
 /// Compute diagnostics for a spec file (`*-specs.md`) buffer.
 ///
-/// Scans for spec lines (`- [x] **ID**: …`) and flags two mismatches,
-/// counting only citations from code and tests (a `@spec` mention in
-/// documentation is an example, not a reference):
-/// * `[x]` (implemented) with no `@spec` citations in code or tests
-///   → `Error` / code `coverage`.
-/// * `[ ]` or `[D]` with one or more citations
-///   → `Warning` / code `spec-status`.
+/// Scans for spec lines (`- [x] **ID**: …`) and flags two mismatches, as
+/// `lid-core`'s checks do:
+/// * `[x]` (implemented) with no `@spec` citation in a test
+///   → `Warning` / code `coverage`.
+/// * `[ ]` or `[D]` cited from code or tests (a `@spec` mention in
+///   documentation is an example, not a reference)
+///   → `Warning` / code `spec-status-counts`.
 ///
 /// The diagnostic range covers the bare spec ID (the text inside `**…**`)
 /// so the squiggly appears precisely under the identifier, matching the
@@ -83,18 +91,22 @@ pub fn diagnostics_for_spec_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic
             .iter()
             .filter(|c| c.id == m.id && c.kind.is_source_reference())
             .count();
+        let tested = repo
+            .citations
+            .iter()
+            .any(|c| c.id == m.id && c.kind == CitationKind::Test);
         let range = byte_range_to_lsp_range(line_num, line, &m.id_byte_range);
 
         match m.status {
-            SpecStatus::Implemented if citation_count == 0 => {
+            SpecStatus::Implemented if !tested => {
                 out.push(Diagnostic {
                     range,
-                    severity: Some(DiagnosticSeverity::ERROR),
-                    code: Some(NumberOrString::String("coverage".into())),
+                    severity: Some(DiagnosticSeverity::WARNING),
+                    code: Some(NumberOrString::String(CheckId::Coverage.as_str().into())),
                     source: Some(env!("CARGO_PKG_NAME").to_owned()),
                     message: format!(
-                        "`{}` is marked implemented (`[x]`) but has no `@spec` citations \
-                         in any source or test file",
+                        "spec `{}` is marked [x] (implemented) but has no `@spec` citation \
+                         in any test file",
                         m.id
                     ),
                     ..Diagnostic::default()
@@ -109,7 +121,9 @@ pub fn diagnostics_for_spec_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic
                 out.push(Diagnostic {
                     range,
                     severity: Some(DiagnosticSeverity::WARNING),
-                    code: Some(NumberOrString::String("spec-status".into())),
+                    code: Some(NumberOrString::String(
+                        CheckId::SpecStatusCounts.as_str().into(),
+                    )),
                     source: Some(env!("CARGO_PKG_NAME").to_owned()),
                     message: format!(
                         "`{}` is marked `{marker}` but has {citation_count} `@spec` \
@@ -294,13 +308,13 @@ mod tests {
     }
 
     #[test]
-    fn implemented_spec_without_citation_yields_error() {
+    fn implemented_spec_without_citation_yields_warning() {
         let repo = repo_with_spec_and_citations("AUTH-001", SpecStatus::Implemented, &[]);
         let text = "- [x] **AUTH-001**: When the user logs in\n";
         let diags = diagnostics_for_spec_buffer(&repo, text);
         assert_eq!(diags.len(), 1);
         let d = &diags[0];
-        assert_eq!(d.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(d.severity, Some(DiagnosticSeverity::WARNING));
         assert_eq!(d.code, Some(NumberOrString::String("coverage".into())));
         assert!(d.message.contains("AUTH-001"));
         assert!(d.message.contains("[x]"));
@@ -327,7 +341,10 @@ mod tests {
         assert_eq!(diags.len(), 1);
         let d = &diags[0];
         assert_eq!(d.severity, Some(DiagnosticSeverity::WARNING));
-        assert_eq!(d.code, Some(NumberOrString::String("spec-status".into())));
+        assert_eq!(
+            d.code,
+            Some(NumberOrString::String("spec-status-counts".into()))
+        );
         assert!(d.message.contains("AUTH-001"));
         assert!(d.message.contains("[ ]"));
     }
@@ -359,6 +376,36 @@ mod tests {
         assert_eq!(
             found[0].code,
             Some(NumberOrString::String("coverage".into()))
+        );
+    }
+
+    #[test]
+    fn code_citations_alone_do_not_cover_an_implemented_spec() {
+        let mut repo =
+            repo_with_spec_and_citations("AUTH-001", SpecStatus::Implemented, &["src/auth.rs"]);
+        repo.citations[0].kind = CitationKind::Code;
+        let found = diagnostics_for_spec_buffer(&repo, "- [x] **AUTH-001**: x\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].code,
+            Some(NumberOrString::String("coverage".into()))
+        );
+    }
+
+    #[test]
+    fn buffer_findings_match_the_core_checks() {
+        use lid_core::checks::{Check, CoverageCheck, SpecStatusCountsCheck};
+        let repo = repo_with_spec_and_citations("AUTH-001", SpecStatus::Implemented, &[]);
+        let core = CoverageCheck.run(&repo);
+        let buf = diagnostics_for_spec_buffer(&repo, "- [x] **AUTH-001**: x\n");
+        assert_eq!(buf[0].message, core[0].message);
+
+        let repo =
+            repo_with_spec_and_citations("AUTH-001", SpecStatus::Open, &["tests/auth_test.rs"]);
+        assert_eq!(SpecStatusCountsCheck.run(&repo).len(), 1);
+        assert_eq!(
+            diagnostics_for_spec_buffer(&repo, "- [ ] **AUTH-001**: x\n").len(),
+            1
         );
     }
 

@@ -154,9 +154,8 @@ impl std::str::FromStr for CheckId {
 
 /// How serious a finding is.
 ///
-/// `Error` and `Warning` are surfaced by default; `Info` is hidden
-/// unless the user opts in (e.g. `lidc check --info`). The CLI's
-/// `--fail-on` flag chooses where exit-code 1 begins.
+/// Every level is reported; the CLI's `--fail-on` flag chooses where
+/// exit-code 1 begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {

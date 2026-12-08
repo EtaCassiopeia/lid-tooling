@@ -4,9 +4,12 @@
 //! - `reverse-orphan` (`@spec AUTH-999` names no spec): "Add AUTH-999 to
 //!   `<spec file>`" appends an open spec line to each file whose prefix owns
 //!   the ID (see [`LidRepo::spec_files_owning`]).
-//! - `spec-status` (an open or deferred spec that has citations): "Mark
-//!   AUTH-002 implemented".
-//! - `coverage` (an implemented spec with no citation): "Mark AUTH-004 open".
+//! - `spec-status-counts` (an open or deferred spec that has citations):
+//!   "Mark AUTH-002 implemented".
+//! - `coverage` (an implemented spec with no test citation): "Mark AUTH-004
+//!   open", only when no code or test cites it at all; a spec cited from
+//!   code is implemented, and marking it open would only trade this warning
+//!   for a `spec-status-counts` one.
 //!
 //! Actions are driven by the diagnostics the client sends back, each
 //! re-checked against the current buffer line so a stale diagnostic yields
@@ -59,7 +62,7 @@ pub fn code_actions(
         let byte = utf16_to_byte(line, diag.range.start.character);
         match code.as_str() {
             "reverse-orphan" => out.extend(add_spec_actions(repo, store, line, byte, diag)),
-            "spec-status" => out.extend(mark_action(
+            "spec-status-counts" => out.extend(mark_action(
                 text,
                 uri,
                 line_idx,
@@ -67,14 +70,10 @@ pub fn code_actions(
                 diag,
                 SpecStatus::Implemented,
             )),
-            "coverage" => out.extend(mark_action(
-                text,
-                uri,
-                line_idx,
-                byte,
-                diag,
-                SpecStatus::Open,
-            )),
+            "coverage" => out.extend(
+                mark_action(text, uri, line_idx, byte, diag, SpecStatus::Open)
+                    .filter(|_| !cited_from_source(repo, text, line_idx)),
+            ),
             _ => {}
         }
     }
@@ -85,6 +84,20 @@ pub fn code_actions(
         CodeActionOrCommand::Command(_) => true,
     });
     out
+}
+
+/// Whether code or tests cite the spec defined on line `line_idx` of `text`.
+fn cited_from_source(repo: &LidRepo, text: &str, line_idx: u32) -> bool {
+    let Ok(idx) = usize::try_from(line_idx) else {
+        return false;
+    };
+    spec_line_matches(text)
+        .find(|(i, _)| *i == idx)
+        .is_some_and(|(_, m)| {
+            repo.citations
+                .iter()
+                .any(|c| c.id == m.id && c.kind.is_source_reference())
+        })
 }
 
 /// "Add ID to <file>" for each file that owns the unknown ID cited at
@@ -451,7 +464,7 @@ mod tests {
                 &DocStore::new(),
                 &spec_uri,
                 text,
-                &[diag("spec-status", 2, 8, 16)],
+                &[diag("spec-status-counts", 2, 8, 16)],
             );
             assert_eq!(
                 actions(&out),
@@ -484,6 +497,26 @@ mod tests {
         assert_eq!(got[0].0, "Mark AUTH-001 open");
         assert_eq!(got[0].3.range, span(2, 3, 4));
         assert_eq!(got[0].3.new_text, " ");
+    }
+
+    #[test]
+    fn coverage_on_a_spec_cited_from_code_offers_no_open_fix() {
+        let (_d, mut repo) = repo_with(&[(AUTH, None, AUTH_SPECS)]);
+        repo.citations.push(lid_core::model::SpecCitation {
+            id: SpecId::parse("AUTH-001").unwrap(),
+            file: repo.root.join("src/auth.rs"),
+            line: 1,
+            kind: lid_core::model::CitationKind::Code,
+        });
+        let spec_uri = uri(&repo.root.join(AUTH));
+        let out = code_actions(
+            &repo,
+            &DocStore::new(),
+            &spec_uri,
+            AUTH_SPECS,
+            &[diag("coverage", 2, 8, 16)],
+        );
+        assert_eq!(actions(&out), vec![]);
     }
 
     #[test]

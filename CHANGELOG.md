@@ -8,6 +8,21 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- Every `lidc check` finding as an editor diagnostic: after each load of the
+  repo (startup, a save, a file changed on disk) `lid-lsp` runs the full
+  check suite and publishes each finding on its file, open or not, with the
+  check's name as `code`, its severity, and its remediation appended
+  (`Fix: …`). Findings without a line sit on line 1 of their file; findings
+  without a file on `docs/arrows/index.yaml`. The repo now loads at startup
+  from the workspace root, so the problem list fills before a file is
+  opened. When the repo fails to load (malformed YAML, an unsupported
+  `schema_version`), one `load` error on the file at fault replaces the
+  findings, as `lidc check` reports only the error; it used to be logged
+  and hidden. Saves and file events are debounced (300 ms) into one reload,
+  and an older reload can no longer overwrite a newer one. Open files keep
+  their as-you-type diagnostics for unknown citations, coverage and status
+  drift, which replace the saved file's findings of those three checks.
+  `lid-core`: new `LidError::location` and `LidRepo::find_root`.
 - Navigation in `docs/arrows/index.yaml` and arrow docs: `lid-lsp` serves
   `textDocument/documentLink` for `detail:` paths (resolved against
   `docs/arrows/`) and for the paths under an arrow doc's `## References`
@@ -90,6 +105,12 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- Editor diagnostics now match `lidc check` exactly. `coverage` on a spec
+  line is a warning (was an error) and counts only test citations (was code
+  or test), with the check's own message; the status-drift code is
+  `spec-status-counts` (was `spec-status`). The "Mark … open" quick fix is
+  offered only for an implemented spec nothing cites, since one cited from
+  code is implemented and only lacks a test.
 - `lidc init` and MCP `lid_init` scaffold `AGENTS.md` from the upstream LID
   1.4.7 instruction-file template (was a lidc-specific 1.3.0 text). It now
   carries the markers `/update-lid` looks for, so running it on a new

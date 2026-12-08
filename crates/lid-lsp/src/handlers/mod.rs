@@ -24,4 +24,5 @@ pub mod references;
 pub mod rename;
 pub mod segment;
 pub mod semantic_tokens;
+pub mod workspace_diagnostics;
 pub mod workspace_symbol;
