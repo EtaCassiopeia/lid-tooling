@@ -8,6 +8,19 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- `@spec` highlighting from the language server: `lid-lsp` serves
+  `textDocument/semanticTokens/{full,range}` built from `lid-core`'s own
+  citation and spec-line parsers, so highlighting matches what the checks
+  count (whitespace-separated lists included) and editors that rely only on
+  the server get it too. Tokens use standard types (`keyword`, `type`,
+  `enumMember`, `declaration` for spec-line IDs) plus a `lidSpec` modifier.
+  VS Code maps them onto the existing TextMate scopes and keeps its grammar
+  as the fallback. IntelliJ colours them with the existing `LID_SPEC_*` keys
+  and drops its regex annotator; shell, Objective-C and any `*.yaml`/`*.yml`
+  file in a LID project are now mapped to the server so they stay
+  highlighted. `lid-core`: new `parse::source::{CitationList,
+  find_citation_lists_in_line}`, which `find_citations_in_line` now
+  flattens.
 - Quick fixes for `lid-lsp` diagnostics (`textDocument/codeAction`): on
   an unknown `@spec` ID, "Add AUTH-999 to docs/intent/auth/auth-specs.md"
   appends an open spec line to each spec file whose prefix owns the ID

@@ -164,6 +164,14 @@ fn server_responds_to_initialize_and_shutdown() {
         init_response.contains("\"codeLensProvider\""),
         "expected codeLensProvider capability, got: {init_response}"
     );
+    let init: serde_json::Value = serde_json::from_str(init_response).unwrap();
+    let legend = &init["result"]["capabilities"]["semanticTokensProvider"]["legend"];
+    assert!(
+        legend["tokenModifiers"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|v| v == "lidSpec")),
+        "expected a semantic tokens legend with lidSpec, got: {init_response}"
+    );
     assert!(
         shutdown_response.contains("\"result\""),
         "shutdown should return a result, got: {shutdown_response}"
@@ -240,4 +248,34 @@ fn requests_with_null_params_are_answered() {
         exited_cleanly, "true",
         "exit with null params should end the process cleanly"
     );
+}
+
+#[test]
+fn semantic_tokens_for_open_documents_only() {
+    let (tx, rx) = mpsc::channel::<(String, String)>();
+    std::thread::spawn(move || {
+        with_server(|stdin, stdout| {
+            let did_open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///fake/auth.rs","languageId":"rust","version":1,"text":"// @spec AUTH-001, AUTH-002\nfn login() {}\n"}}}"#;
+            stdin.write_all(&frame(did_open)).unwrap();
+            let open = r#"{"jsonrpc":"2.0","id":7,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///fake/auth.rs"}}}"#;
+            stdin.write_all(&frame(open)).unwrap();
+            let opened = read_response_for_id(stdout, "\"id\":7");
+            let never = r#"{"jsonrpc":"2.0","id":8,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///fake/other.rs"}}}"#;
+            stdin.write_all(&frame(never)).unwrap();
+            let unopened = read_response_for_id(stdout, "\"id\":8");
+            let _ = tx.send((opened, unopened));
+        });
+    });
+    let (opened, unopened) = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("timeout: semantic tokens not answered within 30 s");
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    // keyword + two IDs, five integers each.
+    assert_eq!(
+        opened["result"]["data"].as_array().map(Vec::len),
+        Some(15),
+        "got: {opened}"
+    );
+    let unopened: serde_json::Value = serde_json::from_str(&unopened).unwrap();
+    assert!(unopened["result"].is_null(), "got: {unopened}");
 }

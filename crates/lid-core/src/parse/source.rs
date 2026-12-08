@@ -100,38 +100,62 @@ pub struct LineCitation {
     pub byte_range: std::ops::Range<usize>,
 }
 
-/// Extract every valid `@spec` reference on `line`, with the byte range
-/// of each spec ID within `line`.
+/// One `@spec` keyword on a line and the IDs cited after it. Returned by
+/// [`find_citation_lists_in_line`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CitationList {
+    /// Byte range of the `@spec` keyword within the line.
+    pub keyword: std::ops::Range<usize>,
+    /// The valid IDs in the list, in order.
+    pub ids: Vec<LineCitation>,
+}
+
+/// Every `@spec` citation list on `line`: the keyword's byte range and each
+/// valid ID after it.
 ///
 /// Only IDs in the citation list directly after an `@spec` keyword count:
 /// IDs separated by commas and/or whitespace, ending at the first token
 /// that is not an ID. Each `@spec` on the line starts its own list.
 /// ID-shaped tokens before the keyword or after the list are ignored.
-/// Empty result for lines without `@spec`.
+/// A list whose tokens are all invalid IDs (no digit) is still returned,
+/// with no IDs. Empty result for lines without `@spec`.
+#[must_use]
+pub fn find_citation_lists_in_line(line: &str) -> Vec<CitationList> {
+    CITATION_LIST_RE
+        .captures_iter(line)
+        .filter_map(|caps| {
+            let whole = caps.get(0)?;
+            let list = caps.name("list")?;
+            let ids = SPEC_ID_IN_TEXT_RE
+                .find_iter(list.as_str())
+                .filter(|m| m.as_str().bytes().any(|b| b.is_ascii_digit()))
+                .filter_map(|m| {
+                    Some(LineCitation {
+                        id: SpecId::parse(m.as_str()).ok()?,
+                        byte_range: list.start() + m.start()..list.start() + m.end(),
+                    })
+                })
+                .collect();
+            Some(CitationList {
+                keyword: whole.start()..whole.start() + "@spec".len(),
+                ids,
+            })
+        })
+        .collect()
+}
+
+/// Extract every valid `@spec` reference on `line`, with the byte range
+/// of each spec ID within `line`: the IDs of
+/// [`find_citation_lists_in_line`], flattened.
 ///
 /// This is the line-level building block shared by the source scanner
 /// and the LSP server's hover / definition handlers.
 #[must_use]
 pub fn find_citations_in_line(line: &str) -> Vec<LineCitation> {
-    let mut out = Vec::new();
-    for caps in CITATION_LIST_RE.captures_iter(line) {
-        let Some(list) = caps.name("list") else {
-            continue;
-        };
-        for m in SPEC_ID_IN_TEXT_RE.find_iter(list.as_str()) {
-            let candidate = m.as_str();
-            if !candidate.bytes().any(|b| b.is_ascii_digit()) {
-                continue;
-            }
-            if let Ok(id) = SpecId::parse(candidate) {
-                out.push(LineCitation {
-                    id,
-                    byte_range: list.start() + m.start()..list.start() + m.end(),
-                });
-            }
-        }
-    }
-    out
+    find_citation_lists_in_line(line)
+        .into_iter()
+        .flat_map(|l| l.ids)
+        .collect()
 }
 
 /// Heuristic classification of a path into a [`CitationKind`].
@@ -197,6 +221,57 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+
+    fn lists(line: &str) -> Vec<(&str, Vec<&str>)> {
+        find_citation_lists_in_line(line)
+            .into_iter()
+            .map(|l| {
+                (
+                    &line[l.keyword],
+                    l.ids.iter().map(|c| &line[c.byte_range.clone()]).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn citation_lists_carry_the_keyword_and_every_id() {
+        assert_eq!(
+            lists("// @spec AUTH-001, AUTH-002"),
+            vec![("@spec", vec!["AUTH-001", "AUTH-002"])]
+        );
+        assert_eq!(
+            lists("// @spec AUTH-001 AUTH-002"),
+            vec![("@spec", vec!["AUTH-001", "AUTH-002"])]
+        );
+        assert_eq!(
+            lists("// @spec AUTH-001 — uses SHA-256"),
+            vec![("@spec", vec!["AUTH-001"])]
+        );
+        let kw = &find_citation_lists_in_line("// é @spec A-1")[0].keyword;
+        assert_eq!(*kw, 6..11);
+    }
+
+    #[test]
+    fn each_spec_keyword_starts_its_own_list() {
+        assert_eq!(
+            lists("// @spec A-1 and @spec B-2, B-3"),
+            vec![("@spec", vec!["A-1"]), ("@spec", vec!["B-2", "B-3"])]
+        );
+        assert_eq!(lists("// @specification A-001"), vec![]);
+        assert_eq!(lists("no citation here"), vec![]);
+    }
+
+    #[test]
+    fn citations_in_line_flatten_the_lists() {
+        let line = "// @spec A-1 x @spec B-2, B-3";
+        let flat: Vec<_> = find_citation_lists_in_line(line)
+            .into_iter()
+            .flat_map(|l| l.ids)
+            .collect();
+        assert_eq!(find_citations_in_line(line), flat);
+        assert_eq!(flat.len(), 3);
+    }
 
     fn scan(content: &str, path: &str) -> Vec<SpecCitation> {
         let mut out = Vec::new();
