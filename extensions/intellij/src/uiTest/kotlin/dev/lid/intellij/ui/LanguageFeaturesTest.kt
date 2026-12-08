@@ -43,39 +43,25 @@ class LanguageFeaturesTest {
     private fun drift(line: Int) = lidProblems(specs).any { it.line == line && it.description.contains("is marked `[ ]`") }
 
 
-    /** PROBE (temporary): why a final diagnostics state is not shown on CI. */
-    private fun probeWait(what: String, rel: String, probe: () -> Boolean) {
+    /**
+     * Wait for a diagnostics state that follows a revert. LSP4IJ 0.9.0 applies
+     * the server's publish and restarts highlighting, but on the Linux CI
+     * runner that restart is now and then not reflected in the editor: the
+     * server's last publish is right (checked against the protocol), and the
+     * highlights catch up on the next highlighting pass. So give LSP4IJ a
+     * while, then restart highlighting once ourselves before failing.
+     */
+    private fun waitShown(what: String, rel: String, probe: () -> Boolean) {
         try {
-            waitUntil(what, java.time.Duration.ofSeconds(15), probe)
-            return
+            waitUntil(what, java.time.Duration.ofSeconds(10), probe)
         } catch (e: AssertionError) {
-            val state = Ide.js(
-                """
-                var d = doc('$rel');
-                var f = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(d);
-                'dumb=' + com.intellij.openapi.project.DumbService.isDumb(project) +
-                ' uncommitted=' + com.intellij.psi.PsiDocumentManager.getInstance(project).isUncommited(d) +
-                ' modified=' + com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().isDocumentUnsaved(d) +
-                ' selected=' + com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).getSelectedFiles().map(function (x) { return x.getName() }).join(',') +
-                ' active=' + com.intellij.openapi.application.ApplicationManager.getApplication().isActive() +
-                ' modal=' + com.intellij.openapi.application.ModalityState.current()
-                """.trimIndent(),
-            )
-            val report = StringBuilder("PROBE $what: $state; highlights=${highlights(rel)}")
             Ide.run(
                 """
-                var d = doc('$rel');
-                var f = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(d);
+                var f = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(doc('$rel'));
                 com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project).restart(f);
                 """.trimIndent(),
             )
-            try {
-                waitUntil("$what after a daemon restart", java.time.Duration.ofSeconds(15), probe)
-                report.append(" || SHOWN after a daemon restart")
-            } catch (e2: AssertionError) {
-                report.append(" || STILL NOT shown after a daemon restart; highlights=${highlights(rel)}")
-            }
-            throw AssertionError(report.toString(), e)
+            waitUntil("$what (after restarting highlighting)", java.time.Duration.ofSeconds(20), probe)
         }
     }
 
@@ -197,7 +183,7 @@ class LanguageFeaturesTest {
             // and an unsaved buffer turns that into a modal conflict dialog.
             Ide.saveAll()
         }
-        probeWait("drift on AUTH-002 back after revert", specs) { drift(6) }
+        waitShown("drift on AUTH-002 back after revert", specs) { drift(6) }
     }
 
     @Test
@@ -221,7 +207,7 @@ class LanguageFeaturesTest {
             // on-disk write into a modal conflict dialog.
             Ide.saveAll()
         }
-        probeWait("schema error cleared", index) { lidProblems(index).none { it.description.contains("bilming") } }
+        waitShown("schema error cleared", index) { lidProblems(index).none { it.description.contains("bilming") } }
     }
 
     // ── Hover / definition / references / completion ─────────────────────

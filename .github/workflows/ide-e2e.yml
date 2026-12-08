@@ -81,15 +81,6 @@ jobs:
           name: lid-binaries
           path: bin
       - run: chmod +x "$GITHUB_WORKSPACE"/bin/*
-      - name: PROBE record the lid-lsp protocol
-        run: |
-          mv "$GITHUB_WORKSPACE/bin/lid-lsp" "$GITHUB_WORKSPACE/bin/lid-lsp.real"
-          cat > "$GITHUB_WORKSPACE/bin/lid-lsp" <<SH
-          #!/bin/bash
-          L="$RUNNER_TEMP/lsp-\$\$"
-          tee -a "\$L.in" | RUST_LOG=lid_lsp=debug "$GITHUB_WORKSPACE/bin/lid-lsp.real" "\$@" 2>>"\$L.err" | tee -a "\$L.out"
-          SH
-          chmod +x "$GITHUB_WORKSPACE/bin/lid-lsp"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -104,12 +95,11 @@ jobs:
         env:
           UI_IDE_LOG: ${{ runner.temp }}/ide.log
       - name: Upload IDE log
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v5
         with:
           name: intellij-ide-log
           path: |
             ${{ runner.temp }}/ide.log
-            ${{ runner.temp }}/lsp-*
             extensions/intellij/build/idea-sandbox/**/log/**
           retention-days: 7
