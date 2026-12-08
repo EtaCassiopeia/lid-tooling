@@ -87,6 +87,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # The Gradle build runs npm for the shared Navigator page (extensions/navigator-ui).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: extensions/navigator-ui/package-lock.json
       - uses: gradle/actions/setup-gradle@v4
       # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor,
       # which stops JCEF's Chromium sandbox, so the Navigator never loads.

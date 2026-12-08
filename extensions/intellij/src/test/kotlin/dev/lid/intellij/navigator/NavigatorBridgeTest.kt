@@ -1,0 +1,135 @@
+package dev.lid.intellij.navigator
+
+import com.google.gson.JsonNull
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** The envelope of extensions/navigator-ui/README.md § Bridge, host side. */
+class NavigatorBridgeTest {
+    private fun obj(json: String) = JsonParser.parseString(json).asJsonObject
+
+    // ── Page to host ─────────────────────────────────────────────────────────
+
+    @Test
+    fun `ready, openFile and lsp messages parse`() {
+        assertEquals(PageMessage.Ready, NavigatorBridge.parse("""{"type":"ready"}"""))
+        assertEquals(PageMessage.OpenFile("/p/a.md", 3), NavigatorBridge.parse("""{"type":"openFile","path":"/p/a.md","line":3}"""))
+        assertEquals(PageMessage.OpenFile("/p/a.md", null), NavigatorBridge.parse("""{"type":"openFile","path":"/p/a.md"}"""))
+        assertEquals(
+            PageMessage.Lsp(7, "lid/graph", obj("""{"root":"file:///p"}""")),
+            NavigatorBridge.parse("""{"type":"lsp","id":7,"method":"lid/graph","params":{"root":"file:///p"}}"""),
+        )
+    }
+
+    @Test
+    fun `an lsp message without params carries JSON null`() {
+        assertEquals(PageMessage.Lsp(1, "lid/graph", JsonNull.INSTANCE), NavigatorBridge.parse("""{"type":"lsp","id":1,"method":"lid/graph"}"""))
+    }
+
+    @Test
+    fun `malformed or unknown messages are null`() {
+        for (json in listOf("", "not json", "[]", "\"ready\"", """{"type":"graph"}""", """{"type":"openFile"}""", """{"type":"lsp","method":"lid/graph"}""", """{"type":"lsp","id":"1","method":"lid/graph"}""", """{"type":"lsp","id":1}""")) {
+            assertNull(NavigatorBridge.parse(json), json)
+        }
+    }
+
+    @Test
+    fun `lid graph is forwarded with its params object`() {
+        val call = NavigatorBridge.lspCall("lid/graph", obj("{}"))
+        assertEquals(LspCall.Graph(JsonObject()), call)
+    }
+
+    @Test
+    fun `lid graph params must be an object`() {
+        assertInstanceOf(LspCall.Rejected::class.java, NavigatorBridge.lspCall("lid/graph", JsonNull.INSTANCE))
+        assertInstanceOf(LspCall.Rejected::class.java, NavigatorBridge.lspCall("lid/graph", JsonParser.parseString("[]")))
+    }
+
+    @Test
+    fun `executeCommand keeps its single argument a JSON object`() {
+        val call = NavigatorBridge.lspCall(
+            "workspace/executeCommand",
+            obj("""{"command":"lid.navigator.updateSegment","arguments":[{"segmentId":"auth","status":"AUDITED"}]}"""),
+        )
+        val params = (call as LspCall.ExecuteCommand).params
+        assertEquals("lid.navigator.updateSegment", params.command)
+        assertEquals(listOf(obj("""{"segmentId":"auth","status":"AUDITED"}""")), params.arguments)
+    }
+
+    @Test
+    fun `executeCommand needs a command and an argument array`() {
+        for (params in listOf("{}", """{"command":1}""", """{"command":"x","arguments":{}}""")) {
+            assertInstanceOf(LspCall.Rejected::class.java, NavigatorBridge.lspCall("workspace/executeCommand", obj(params)), params)
+        }
+        assertInstanceOf(LspCall.Rejected::class.java, NavigatorBridge.lspCall("workspace/executeCommand", JsonNull.INSTANCE))
+    }
+
+    @Test
+    fun `only the two Navigator methods are forwarded`() {
+        for (method in listOf("shutdown", "exit", "textDocument/rename", "lid/graphX")) {
+            val call = NavigatorBridge.lspCall(method, obj("{}"))
+            assertEquals(LspCall.Rejected("LID Navigator: $method is not allowed"), call)
+        }
+        assertEquals(setOf("lid/graph", "workspace/executeCommand"), NavigatorBridge.LSP_METHODS)
+    }
+
+    // ── Capability ───────────────────────────────────────────────────────────
+
+    @Test
+    fun `the Navigator needs experimental lidNavigator version 1`() {
+        assertTrue(NavigatorBridge.supportsNavigator(obj("""{"lidNavigator":{"version":1}}""")))
+        assertTrue(NavigatorBridge.supportsNavigator(mapOf("lidNavigator" to mapOf("version" to 1))))
+        assertFalse(NavigatorBridge.supportsNavigator(null))
+        assertFalse(NavigatorBridge.supportsNavigator(obj("{}")))
+        assertFalse(NavigatorBridge.supportsNavigator(obj("""{"lidNavigator":{"version":2}}""")))
+        assertFalse(NavigatorBridge.supportsNavigator(obj("""{"lidNavigator":{"version":"1"}}""")))
+        assertFalse(NavigatorBridge.supportsNavigator(obj("""{"lidNavigator":true}""")))
+    }
+
+    // ── Host to page ─────────────────────────────────────────────────────────
+
+    @Test
+    fun `replies are JSON envelopes`() {
+        assertEquals(obj("""{"type":"lspResult","id":4,"result":{"message":"ok"}}"""), obj(NavigatorBridge.lspResult(4, obj("""{"message":"ok"}"""))))
+        assertEquals(obj("""{"type":"lspResult","id":4,"result":null}"""), obj(NavigatorBridge.lspResult(4, null)))
+        assertEquals(obj("""{"type":"lspError","id":5,"message":"bad"}"""), obj(NavigatorBridge.lspError(5, "bad")))
+        assertEquals(obj("""{"type":"graphChanged"}"""), obj(NavigatorBridge.graphChanged()))
+        assertEquals(obj("""{"type":"serverUnavailable","message":"gone"}"""), obj(NavigatorBridge.serverUnavailable("gone")))
+    }
+
+    @Test
+    fun `message text cannot break out of the dispatch script`() {
+        val nasty = "\"'}));alert(1);//</script> \\"
+        val json = NavigatorBridge.lspError(1, nasty)
+        val script = NavigatorBridge.dispatchScript(json)
+        assertEquals("window.dispatchEvent(new MessageEvent('message',{data:$json}));", script)
+        assertFalse(json.contains("</script>"), json)
+        assertFalse(json.contains(" "), json)
+        assertEquals(nasty, obj(json).get("message").asString)
+    }
+
+    // ── Shell ────────────────────────────────────────────────────────────────
+
+    @Test
+    fun `the shell defines the bridge before the bundle and escapes the root`() {
+        val html = NavigatorBridge.shellHtml("file:///a%20b/\"x\"", "cefQuery(msgJson);", "console.log('page');")
+        assertTrue(html.contains("""data-root="file:///a%20b/&quot;x&quot;""""), html)
+        val bridge = html.indexOf("window.__lidPostMessage = function (message) { var msgJson = JSON.stringify(message); cefQuery(msgJson); };")
+        assertTrue(bridge >= 0, html)
+        assertTrue(html.indexOf("console.log('page');") > bridge, html)
+    }
+
+    @Test
+    fun `a bundle with a closing script tag is refused`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            NavigatorBridge.shellHtml("file:///p", "", "var s = '</script>';")
+        }
+    }
+}

@@ -1,0 +1,186 @@
+package dev.lid.intellij.navigator
+
+import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonElement
+import com.google.gson.JsonNull
+import com.google.gson.JsonObject
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
+import org.eclipse.lsp4j.ExecuteCommandParams
+
+// The IntelliJ side of the Navigator bridge that needs no IDE: the envelope
+// the page and the panel exchange (extensions/navigator-ui/README.md), the
+// methods the page may send, the capability check and the HTML shell.
+
+/** A message from the page, as far as the host needs to understand it. */
+sealed interface PageMessage {
+    /** Forward [method] to the server and answer with the same [id]. */
+    data class Lsp(val id: Long, val method: String, val params: JsonElement) : PageMessage
+
+    /** Open the absolute [path], at the 1-based [line] if given. */
+    data class OpenFile(val path: String, val line: Int?) : PageMessage
+
+    /** The page is listening: tell it whether it can reach a Navigator-capable server. */
+    data object Ready : PageMessage
+}
+
+/** A page `lsp` message, checked and turned into the server call it stands for. */
+sealed interface LspCall {
+    data class Graph(val params: JsonObject) : LspCall
+
+    data class ExecuteCommand(val params: ExecuteCommandParams) : LspCall
+
+    /** Not forwarded; the page gets [message] as `lspError`. */
+    data class Rejected(val message: String) : LspCall
+}
+
+object NavigatorBridge {
+    /** The only requests the page may send to the language server. */
+    val LSP_METHODS: Set<String> = setOf("lid/graph", "workspace/executeCommand")
+
+    /** The `lidNavigator` protocol version the bundled page speaks. */
+    const val PROTOCOL_VERSION = 1
+
+    const val SERVER_UNSUPPORTED =
+        "This lid-lsp does not support the Navigator; update it or clear lid.serverPath"
+    const val SERVER_STARTING = "The LID language server is starting…"
+    const val SERVER_NOT_RUNNING =
+        "The LID language server is not running. Check the Language Servers tool window, or restart the LID server there."
+
+    /** Nulls kept: a `null` result is still a result. */
+    private val gson: Gson = GsonBuilder().serializeNulls().create()
+
+    /**
+     * Parse a page message. Null for anything that is not a well-formed
+     * envelope: there is nobody to answer, so the caller only logs it.
+     */
+    fun parse(json: String): PageMessage? {
+        val obj = try {
+            JsonParser.parseString(json) as? JsonObject
+        } catch (_: JsonParseException) {
+            null
+        } ?: return null
+        return when (obj.string("type")) {
+            "ready" -> PageMessage.Ready
+            "openFile" -> obj.string("path")?.let { PageMessage.OpenFile(it, obj.int("line")) }
+            "lsp" -> {
+                val id = obj.long("id") ?: return null
+                val method = obj.string("method") ?: return null
+                PageMessage.Lsp(id, method, obj.get("params") ?: JsonNull.INSTANCE)
+            }
+            else -> null
+        }
+    }
+
+    /** Check an `lsp` message against the allowlist and the params each method takes. */
+    fun lspCall(method: String, params: JsonElement): LspCall = when (method) {
+        "lid/graph" ->
+            if (params is JsonObject) LspCall.Graph(params)
+            else LspCall.Rejected("LID Navigator: lid/graph params must be an object")
+        "workspace/executeCommand" -> executeCommand(params)
+        else -> LspCall.Rejected("LID Navigator: $method is not allowed")
+    }
+
+    private fun executeCommand(params: JsonElement): LspCall {
+        val obj = params as? JsonObject
+        val command = obj?.string("command")
+            ?: return LspCall.Rejected("LID Navigator: workspace/executeCommand needs a command")
+        val arguments = when (val args = obj.get("arguments")) {
+            null, is JsonNull -> emptyList()
+            // Each argument stays a JsonElement, so LSP4J sends an object as an object.
+            else -> args.takeIf { it.isJsonArray }?.asJsonArray?.toList<Any>()
+                ?: return LspCall.Rejected("LID Navigator: workspace/executeCommand arguments must be an array")
+        }
+        return LspCall.ExecuteCommand(ExecuteCommandParams(command, arguments))
+    }
+
+    /** True when the server's `capabilities.experimental` advertises the protocol the page speaks. */
+    fun supportsNavigator(experimental: Any?): Boolean {
+        val tree = when (experimental) {
+            null -> return false
+            is JsonElement -> experimental
+            else -> gson.toJsonTree(experimental)
+        }
+        val version = (tree as? JsonObject)
+            ?.getAsJsonObjectOrNull("lidNavigator")
+            ?.get("version")
+            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+            ?: return false
+        return version.asDouble == PROTOCOL_VERSION.toDouble()
+    }
+
+    // ── Host to page ─────────────────────────────────────────────────────────
+
+    fun lspResult(id: Long, result: Any?): String = message("lspResult") {
+        addProperty("id", id)
+        add("result", toTree(result))
+    }
+
+    fun lspError(id: Long, message: String): String = message("lspError") {
+        addProperty("id", id)
+        addProperty("message", message)
+    }
+
+    fun graphChanged(): String = message("graphChanged") {}
+
+    fun serverUnavailable(message: String): String = message("serverUnavailable") {
+        addProperty("message", message)
+    }
+
+    /**
+     * The script that delivers [messageJson] to the page as a `message` event.
+     * [messageJson] is Gson output, which is a valid JavaScript expression
+     * (Gson escapes U+2028/U+2029 and HTML characters).
+     */
+    fun dispatchScript(messageJson: String): String =
+        "window.dispatchEvent(new MessageEvent('message',{data:$messageJson}));"
+
+    private fun toTree(value: Any?): JsonElement = when (value) {
+        null -> JsonNull.INSTANCE
+        is JsonElement -> value
+        else -> gson.toJsonTree(value)
+    }
+
+    private fun message(type: String, fill: JsonObject.() -> Unit): String =
+        gson.toJson(JsonObject().apply { addProperty("type", type); fill() })
+
+    // ── Shell ────────────────────────────────────────────────────────────────
+
+    /**
+     * The page's shell. [postMessage] is the body of `window.__lidPostMessage`,
+     * which has the JSON-encoded message in `msgJson` (a `JBCefJSQuery` inject);
+     * [bundle] is `navigator/navigator.js`, inlined; [root] is the project root
+     * as a file URI, which the page passes as `lid/graph`'s `root`.
+     */
+    fun shellHtml(root: String, postMessage: String, bundle: String): String {
+        // An inline script ends at the first `</script`; the bundle must not contain one.
+        require(!bundle.contains("</script", ignoreCase = true)) { "navigator.js contains </script" }
+        return """<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"></head>
+<body data-root="${attr(root)}">
+<script>
+window.__lidPostMessage = function (message) { var msgJson = JSON.stringify(message); $postMessage };
+</script>
+<script>
+$bundle
+</script>
+</body>
+</html>"""
+    }
+
+    private fun attr(s: String) =
+        s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+
+    private fun JsonObject.string(key: String): String? =
+        get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+
+    private fun JsonObject.long(key: String): Long? =
+        get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+
+    private fun JsonObject.int(key: String): Int? =
+        get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt
+
+    private fun JsonObject.getAsJsonObjectOrNull(key: String): JsonObject? = get(key) as? JsonObject
+}

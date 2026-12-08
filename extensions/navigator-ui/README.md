@@ -60,9 +60,13 @@ after every command.
   with the running `LanguageClient`'s `sendRequest`, and its `lid/graphChanged`
   notification handler posts `graphChanged`. `build:webview` builds this
   package and copies `dist/navigator.js` to `media/navigator.js`.
-- **IntelliJ** (planned). The shell defines `window.__lidPostMessage` (a
-  `JBCefJSQuery` call) before the bundle loads. The panel forwards `lsp` messages
-  to the lsp4ij server and dispatches replies as `MessageEvent`s.
+- **IntelliJ** (`extensions/intellij/.../navigator/LidNavigatorPanel.kt`). The
+  shell defines `window.__lidPostMessage` (a `JBCefJSQuery` call) and inlines
+  the bundle. The panel forwards `lsp` messages to the LSP4IJ server
+  (`lid/graph` through `LidLanguageServerApi`, commands through
+  `workspaceService.executeCommand`) and dispatches replies as
+  `MessageEvent`s. Gradle's `buildNavigatorUi` task builds this package, and
+  `processResources` ships `dist/navigator.js` as `navigator/navigator.js`.
 - **Orca** (planned). The plugin's page defines `window.__lidPostMessage`, which
   hands the envelope to its worker. The worker runs `lid-lsp` over stdio and
   turns `lid/graphChanged` into `graphChanged`.
@@ -74,4 +78,6 @@ bundle loads, and post the replies to `window`.
 
 The page has no unit tests of its own. The VS Code UI suite
 (`extensions/vscode/e2e/ui/navigator.ui.ts`) drives it in a real VS Code, and
-reads the Cytoscape core from `window.__lidCy` (also exposed as `window.cy`).
+reads the Cytoscape core from `window.__lidCy`; the IntelliJ UI suite
+(`extensions/intellij/src/uiTest/.../NavigatorTest.kt`) drives it in a real
+IntelliJ IDEA over Chrome DevTools and reads `window.cy`.

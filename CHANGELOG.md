@@ -145,20 +145,25 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   project no longer appends a second directives block, and its
   `## LID Tooling` section declares `lidc check` as the coherence check.
   Existing `AGENTS.md` files are not touched.
-- VS Code: the Intent Navigator is served by `lid-lsp`. The page reads the
-  graph with `lid/graph` and sends every edit as a `lid.navigator.*`
-  command, so it follows `lidc`'s rules: spec lines inside code fences or
-  HTML comments are no longer counted, a segment's `blockedBy` entries are
-  drawn as edges, and the server's validation errors show in the panel's
-  banner (the page no longer checks ID formats itself). Status, next and
-  drift edits keep `index.yaml`'s comments and formatting, and removing a
+- One Intent Navigator for VS Code and IntelliJ, served by `lid-lsp`. Both
+  IDEs host the same page, `extensions/navigator-ui`; IntelliJ drops its own
+  page, project reader and `index.yaml` writer and takes the VS Code look
+  and toolbar. The page reads the graph with `lid/graph` and sends every
+  edit as a `lid.navigator.*` command, so it follows `lidc`'s rules: spec
+  lines inside code fences or HTML comments are no longer counted, a
+  segment's `blockedBy` entries are drawn as edges, and the server's
+  validation errors show in the panel's banner (the page no longer checks
+  ID formats itself). Status, next and drift edits keep `index.yaml`'s
+  comments and formatting (VS Code rewrote the whole file), and removing a
   connection also updates the other segment's `blocks`/`blockedBy`.
   "Open Arrow Doc" opens the segment's arrow doc and is offered only when
-  it exists; it no longer scaffolds missing files. Live reload follows the
-  server's `lid/graphChanged`, and the status lists come from the server.
-  The Navigator needs a running `lid-lsp`; with an older one at
-  `lid.serverPath` it says so instead of drawing the graph. The page is
-  now a shared bundle, `extensions/navigator-ui`.
+  it exists; VS Code no longer scaffolds missing files, and IntelliJ no
+  longer offers a doc it cannot open. Live reload follows the server's
+  `lid/graphChanged` (IntelliJ's VFS listener is gone), and the status
+  lists come from the server. The Navigator needs a running `lid-lsp`;
+  with an older one at `lid.serverPath` it says so instead of drawing the
+  graph. Building the IntelliJ plugin now needs Node: Gradle's
+  `buildNavigatorUi` task builds the shared page with npm.
 
 ### Fixed
 

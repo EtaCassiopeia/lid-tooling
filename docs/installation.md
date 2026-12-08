@@ -79,7 +79,7 @@ Download `lid-intellij-<version>.zip` from the [latest release](https://github.c
 
 ### From source
 
-Requires JDK 21+.
+Requires JDK 21+ and Node with npm (the build runs npm for the Navigator page in `extensions/navigator-ui`).
 
 ```sh
 # Build lid-lsp first
