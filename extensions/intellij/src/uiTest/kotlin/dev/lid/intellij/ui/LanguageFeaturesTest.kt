@@ -126,6 +126,36 @@ class LanguageFeaturesTest {
     }
 
     @Test
+    @Order(14)
+    fun specLinesShowCitationCounts() {
+        open(specs)
+        // LSP4IJ renders code lenses as Code Vision entries in block inlays;
+        // read their text, do not click them.
+        val lenses = waitFor("citation-count lens on AUTH-001", java.time.Duration.ofSeconds(30)) {
+            js(
+                """
+                var e = editor();
+                var d = e.getDocument();
+                var key = com.intellij.codeInsight.codeVision.ui.model.CodeVisionListData.KEY;
+                var out = [];
+                var inlays = e.getInlayModel().getBlockElementsInRange(0, d.getTextLength());
+                for (var i = 0; i < inlays.size(); i++) {
+                    var inlay = inlays.get(i);
+                    var data = inlay.getUserData(key);
+                    if (data == null) { continue; }
+                    var lens = data.getVisibleLens();
+                    for (var j = 0; j < lens.size(); j++) {
+                        out.push(d.getLineNumber(inlay.getOffset()) + '\t' + String(lens.get(j).getLongPresentation()));
+                    }
+                }
+                out.join('\n');
+                """.trimIndent(),
+            ).takeIf { it.contains("citation") }
+        }
+        assertTrue(lenses.lines().contains("5\t5 citations · 1 test"), "lenses: $lenses")
+    }
+
+    @Test
     @Order(13)
     fun completionOffersEveryKnownSpecId() {
         val rel = "src/Auth.java"

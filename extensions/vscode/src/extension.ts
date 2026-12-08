@@ -24,6 +24,11 @@ const COMMAND_INIT_PROJECT = 'lid.initProject';
 const COMMAND_RESTART_SERVER = 'lid.restartServer';
 const COMMAND_SHOW_OUTPUT = 'lid.showOutputChannel';
 const COMMAND_SHOW_NAVIGATOR = 'lid.showIntentNavigator';
+// Internal (not contributed): runs a citation-count lens. The server sends
+// `editor.action.showReferences` with LSP JSON arguments, which VS Code's
+// command rejects; this converts them first.
+const COMMAND_SHOW_REFERENCES = 'lid.showReferences';
+const SERVER_SHOW_REFERENCES = 'editor.action.showReferences';
 
 let client: LanguageClient | undefined;
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -61,6 +66,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 setStatusError(err);
             }
         }),
+        vscode.commands.registerCommand(COMMAND_SHOW_REFERENCES, showReferences),
         vscode.commands.registerCommand(COMMAND_SHOW_NAVIGATOR, () => {
             const activeUri = vscode.window.activeTextEditor?.document.uri;
             const folder = activeUri
@@ -219,6 +225,17 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
             { scheme: 'file', pattern: '**/docs/high-level-design.md' },
         ],
         outputChannelName: 'LID',
+        middleware: {
+            provideCodeLenses: async (document, token, next) => {
+                const lenses = await next(document, token);
+                for (const lens of lenses ?? []) {
+                    if (lens.command?.command === SERVER_SHOW_REFERENCES) {
+                        lens.command.command = COMMAND_SHOW_REFERENCES;
+                    }
+                }
+                return lenses;
+            },
+        },
     };
 
     client = new LanguageClient('lid', 'LID', serverOptions, clientOptions);
@@ -322,4 +339,18 @@ function findLidProjectRoot(startDir: string, stopDir: string): string | undefin
         }
         dir = path.dirname(dir);
     }
+}
+
+/** Open the references a citation-count lens carries (LSP JSON arguments). */
+async function showReferences(uri: string, position: unknown, locations: unknown[]): Promise<void> {
+    if (!client) {
+        return;
+    }
+    const c = client.protocol2CodeConverter;
+    await vscode.commands.executeCommand(
+        SERVER_SHOW_REFERENCES,
+        c.asUri(uri),
+        c.asPosition(position as Parameters<typeof c.asPosition>[0]),
+        (locations ?? []).map((l) => c.asLocation(l as Parameters<typeof c.asLocation>[0])),
+    );
 }

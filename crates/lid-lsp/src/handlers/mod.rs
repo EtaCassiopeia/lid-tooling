@@ -11,6 +11,7 @@
 //! Positions are UTF-16 columns at the LSP boundary and byte offsets
 //! inside `lid-core`; handlers convert only through [`position`].
 
+pub mod code_lens;
 pub mod completion;
 pub mod definition;
 pub mod diagnostics;

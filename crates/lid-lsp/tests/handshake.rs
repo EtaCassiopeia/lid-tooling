@@ -161,6 +161,10 @@ fn server_responds_to_initialize_and_shutdown() {
         "expected `*` among the completion trigger characters, got: {init_response}"
     );
     assert!(
+        init_response.contains("\"codeLensProvider\""),
+        "expected codeLensProvider capability, got: {init_response}"
+    );
+    assert!(
         shutdown_response.contains("\"result\""),
         "shutdown should return a result, got: {shutdown_response}"
     );

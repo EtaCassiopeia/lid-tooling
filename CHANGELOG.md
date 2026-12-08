@@ -8,6 +8,14 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- Citation counts on spec lines: `lid-lsp` serves `textDocument/codeLens`
+  for `*-specs.md` files. Each spec line shows e.g. `3 citations · 1 test`,
+  or `no citations`, counting code and test citations as `lidc check`
+  coverage does (mentions in docs prose do not count). Clicking it lists
+  those citations. Lenses refresh after a save or an external change when
+  the client supports `workspace/codeLens/refresh`. VS Code maps the lens
+  command to the editor's references view; IntelliJ shows them as Code
+  Vision through LSP4IJ.
 - `lid-lsp` completes the next free spec ID on a new spec line: after
   `- [ ] **` (or `[x]`, `[D]`) in a `docs/intent/**/*-specs.md` file it
   offers e.g. `AUTH-005**: The system shall `, as a snippet when the editor
