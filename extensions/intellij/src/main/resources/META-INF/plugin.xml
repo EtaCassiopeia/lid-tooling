@@ -26,7 +26,7 @@
                             languageId="markdown"
                             documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
 
-    <fileNamePatternMapping patterns="index.yaml"
+    <fileNamePatternMapping patterns="*.yaml;*.yml"
                             serverId="dev.lid.lsp"
                             languageId="yaml"
                             documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
@@ -103,35 +103,38 @@
                             languageId="c"
                             documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
 
+    <fileNamePatternMapping patterns="*.sh;*.bash;*.zsh"
+                            serverId="dev.lid.lsp"
+                            languageId="shellscript"
+                            documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
+
+    <fileNamePatternMapping patterns="*.m;*.mm"
+                            serverId="dev.lid.lsp"
+                            languageId="objective-c"
+                            documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
+
+    <!-- Files the IDE has no language plugin for (e.g. Swift, TOML, SQL in
+         IntelliJ IDEA Community) open as TextMate or plain text: map them too,
+         so their @spec citations, which the checks count, stay highlighted. -->
+    <languageMapping language="textmate"
+                     serverId="dev.lid.lsp"
+                     languageId="plaintext"
+                     documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
+
+    <languageMapping language="TEXT"
+                     serverId="dev.lid.lsp"
+                     languageId="plaintext"
+                     documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
+
+    <!-- @spec highlighting comes from the server's semantic tokens, in every
+         mapped file whatever its IDE language (TextMate and plain-text files
+         in Community included), coloured with the LID keys. -->
+    <semanticTokensColorsProvider serverId="dev.lid.lsp"
+                                  class="dev.lid.intellij.highlight.LidSemanticTokensColorsProvider"/>
+
   </extensions>
 
-  <!-- ── Syntax highlighting ─────────────────────────────────────────── -->
-
   <extensions defaultExtensionNs="com.intellij">
-
-    <!-- One registration per language; a language the IDE lacks is skipped.
-         "textmate" and "TEXT" cover files the IDE has no language plugin for
-         (e.g. Rust, Go, Python, Ruby in IntelliJ IDEA Community), which open
-         as TextMate or plain-text files. The annotator returns at once outside
-         LID projects. -->
-    <annotator language="JAVA"          implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="kotlin"        implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="Groovy"        implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="Markdown"      implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="yaml"          implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="Shell Script"  implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="textmate"      implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="TEXT"          implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="Rust"          implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="Python"        implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="Go"            implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="TypeScript"    implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="JavaScript"    implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="ECMAScript 6"  implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="Scala"         implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="C#"            implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="ObjectiveC"    implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
-    <annotator language="Ruby"          implementationClass="dev.lid.intellij.highlight.LidAnnotator"/>
 
     <applicationConfigurable parentId="tools"
                              id="dev.lid.settings"

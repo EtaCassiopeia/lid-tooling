@@ -108,6 +108,27 @@
           "text.html.markdown"
         ]
       }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "lidSpec",
+        "description": "A LID spec annotation, spec ID or status marker, as reported by lid-lsp."
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "scopes": {
+          "keyword.lidSpec": [
+            "keyword.control.lid.spec-annotation"
+          ],
+          "type.lidSpec": [
+            "entity.name.type.lid.spec-id"
+          ],
+          "enumMember.lidSpec": [
+            "constant.language.lid.spec-status"
+          ]
+        }
+      }
     ]
   },
   "scripts": {
