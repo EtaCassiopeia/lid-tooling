@@ -107,7 +107,7 @@ In Orca most edits are made by agents, and they get the full checker through MCP
 
 ## Develop
 
-The plugin shares the Navigator with the VS Code extension: the graph builder (`extensions/vscode/src/lib/graph.ts`), the page (`src/lib/navigator-html.ts`) and the page script (`src/webview/`). `extensions/orca/src/` holds only the worker. It has no dependencies of its own and builds with the VS Code extension's toolchain.
+The plugin's Navigator is built from sources kept under the VS Code extension: the graph builder (`extensions/vscode/src/lib/graph.ts`), the page (`src/lib/navigator-html.ts`) and the page script (`src/webview/`). The VS Code extension itself no longer uses them: its Navigator is the shared page in `extensions/navigator-ui`, served by `lid-lsp`. `extensions/orca/src/` holds only the worker. It has no dependencies of its own and builds with the VS Code extension's toolchain.
 
 ```sh
 (cd extensions/vscode && npm ci)         # once: esbuild, js-yaml, cytoscape

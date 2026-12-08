@@ -95,13 +95,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<LidExt
             // This handles sub-projects that live inside a workspace root.
             const startDir = activeUri ? path.dirname(activeUri.fsPath) : wsRoot;
             const projectRoot = findLidProjectRoot(startDir, wsRoot) ?? wsRoot;
-            NavigatorPanel.createOrShow(context.extensionUri, projectRoot);
+            NavigatorPanel.createOrShow(context.extensionUri, projectRoot, () => client);
         }),
     );
 
     vscode.window.registerWebviewPanelSerializer(
         'lid.intentNavigator',
-        new NavigatorPanelSerializer(context.extensionUri),
+        new NavigatorPanelSerializer(context.extensionUri, () => client),
     );
 
     await startServer(context);
@@ -203,7 +203,7 @@ async function cmdInitProject(context: vscode.ExtensionContext): Promise<void> {
         'Open Intent Navigator',
     );
     if (action === 'Open Intent Navigator') {
-        NavigatorPanel.createOrShow(context.extensionUri, wsRoot);
+        NavigatorPanel.createOrShow(context.extensionUri, wsRoot, () => client);
     }
 }
 
@@ -265,7 +265,14 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
         checkSummary = summary;
         showSummary();
     });
+    // Also before `start`, so it is in place for the first reload's
+    // notification and stays registered across restarts.
+    client.onNotification('lid/graphChanged', () => {
+        NavigatorPanel.currentPanel?.graphChanged();
+    });
     client.onDidChangeState((event) => {
+        // An open Navigator learns whether it can reach the server now.
+        NavigatorPanel.currentPanel?.serverStateChanged();
         switch (event.newState) {
             case State.Running:
                 setStatusReady();
@@ -288,6 +295,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
                 'Set `lid.serverPath` or install `lid-lsp` on PATH.',
         );
         client = undefined;
+        NavigatorPanel.currentPanel?.serverStateChanged();
     }
 }
 

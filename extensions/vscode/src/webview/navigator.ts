@@ -1,6 +1,6 @@
-// Browser-side script for the LID Intent Navigator WebView.
-// Bundled by esbuild into media/navigator.js — runs in the webview sandbox,
-// not the extension host. No Node.js APIs available.
+// Browser-side script of the Orca plugin's Intent Navigator, bundled by
+// extensions/orca/build.mjs. The VS Code Navigator is the shared page in
+// extensions/navigator-ui; this copy goes when Orca moves onto lid-lsp (#95).
 
 import cytoscape, { ElementDefinition, NodeSingular } from 'cytoscape';
 // @ts-ignore — cytoscape-dagre ships no bundled types
@@ -13,7 +13,7 @@ import { connectHost } from './host';
 // Named for the VS Code API it wraps there; in Orca it talks to the plugin worker.
 const vscode = connectHost();
 
-// ── Types (must stay in sync with src/navigator.ts) ─────────────────────────
+// ── Types (must stay in sync with src/lib/graph.ts) ─────────────────────────
 
 interface SpecCounts {
     implemented: number;

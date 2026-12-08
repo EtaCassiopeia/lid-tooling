@@ -60,7 +60,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: extensions/vscode/package-lock.json
+          cache-dependency-path: |
+            extensions/vscode/package-lock.json
+            extensions/navigator-ui/package-lock.json
       - run: npm ci
       - name: Run the ${{ matrix.suite }} suite in VS Code
         run: xvfb-run -a npm run test:${{ matrix.suite }}
