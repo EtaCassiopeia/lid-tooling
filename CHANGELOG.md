@@ -8,6 +8,18 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- The findings count in the status bar, in VS Code and IntelliJ: the
+  result of the last full `lidc check`, such as `LID: 2 errors, 2 warnings`,
+  or a check mark when clean, updated on save rather than as you type. A
+  project that fails to load shows `LID: load error`. In VS Code a click
+  opens the Problems panel (it opened the output channel, which stays the
+  click target while the server is starting, stopped or failed), and the
+  item no longer shows a check mark merely because the server is running.
+  In IntelliJ the new **LID Check Summary** widget lists the files with
+  findings on click, and the language server now starts when a LID project
+  opens. `lid-lsp` sends the totals and per-file counts as a
+  `lid/checkSummary` notification after each load of the repo, only to
+  clients that pass `initializationOptions.checkSummary: true`.
 - Every `lidc check` finding as an editor diagnostic: after each load of the
   repo (startup, a save, a file changed on disk) `lid-lsp` runs the full
   check suite and publishes each finding on its file, open or not, with the

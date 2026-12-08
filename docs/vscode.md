@@ -39,6 +39,12 @@ Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/item
 
 ---
 
+## Status bar
+
+The `LID` item on the right of the status bar shows the result of the server's last full check, the same findings `lidc check` reports: `LID: 2 errors, 2 warnings` after an error icon, or a check mark and `LID` when there are none. It changes when you save, not while you type, so it says whether the files on disk pass. A project that fails to load shows `LID: load error`, with the error in the tooltip. Click it to open the Problems panel, which lists every finding by file. While the server is starting, stopped or failed, the item says so and a click opens the LID output channel.
+
+---
+
 ## Intent Navigator
 
 Open with **LID: Show Intent Navigator** (`Cmd+Shift+P`).

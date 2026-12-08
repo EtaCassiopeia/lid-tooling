@@ -18,6 +18,7 @@ import {
     TransportKind,
 } from 'vscode-languageclient/node';
 
+import { CheckSummary, formatSummary, statusBarText } from './lib/check-summary';
 import { NavigatorPanel, NavigatorPanelSerializer } from './navigator';
 
 const COMMAND_INIT_PROJECT = 'lid.initProject';
@@ -29,11 +30,21 @@ const COMMAND_SHOW_NAVIGATOR = 'lid.showIntentNavigator';
 // command rejects; this converts them first.
 const COMMAND_SHOW_REFERENCES = 'lid.showReferences';
 const SERVER_SHOW_REFERENCES = 'editor.action.showReferences';
+const COMMAND_SHOW_PROBLEMS = 'workbench.actions.view.problems';
 
 let client: LanguageClient | undefined;
 let statusBarItem: vscode.StatusBarItem | undefined;
+/** The server's last `lid/checkSummary`, while it runs. */
+let checkSummary: CheckSummary | undefined;
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+/** What `activate` returns; tests read the status bar through it. */
+export interface LidExtensionApi {
+    statusText(): string;
+    /** The command a click on the status item runs. */
+    statusCommand(): string | undefined;
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<LidExtensionApi> {
     statusBarItem = vscode.window.createStatusBarItem(
         vscode.StatusBarAlignment.Right,
         100,
@@ -94,6 +105,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
 
     await startServer(context);
+    return {
+        statusText: () => statusBarItem?.text ?? '',
+        statusCommand: () => {
+            const c = statusBarItem?.command;
+            return typeof c === 'string' ? c : c?.command;
+        },
+    };
 }
 
 export function deactivate(): Thenable<void> | undefined {
@@ -225,6 +243,8 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
             { scheme: 'file', pattern: '**/docs/high-level-design.md' },
         ],
         outputChannelName: 'LID',
+        // Ask for `lid/checkSummary`, the result of the last full check.
+        initializationOptions: { checkSummary: true },
         middleware: {
             provideCodeLenses: async (document, token, next) => {
                 const lenses = await next(document, token);
@@ -239,6 +259,12 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     };
 
     client = new LanguageClient('lid', 'LID', serverOptions, clientOptions);
+    // Before `start`: the first summary follows `initialized` at once, and
+    // the server does not resend an unchanged one.
+    client.onNotification('lid/checkSummary', (summary: CheckSummary) => {
+        checkSummary = summary;
+        showSummary();
+    });
     client.onDidChangeState((event) => {
         switch (event.newState) {
             case State.Running:
@@ -286,21 +312,48 @@ function resolveServerPath(context: vscode.ExtensionContext): string {
 }
 
 function setStatusStarting(): void {
+    checkSummary = undefined;
     if (statusBarItem !== undefined) {
         statusBarItem.text = '$(sync~spin) LID: starting…';
+        statusBarItem.tooltip = 'Click to show the LID output channel';
+        statusBarItem.command = COMMAND_SHOW_OUTPUT;
         statusBarItem.backgroundColor = undefined;
     }
 }
 
 function setStatusReady(): void {
-    if (statusBarItem !== undefined) {
-        statusBarItem.text = '$(check) LID';
-        statusBarItem.backgroundColor = undefined;
+    if (statusBarItem === undefined) {
+        return;
     }
+    statusBarItem.backgroundColor = undefined;
+    if (checkSummary !== undefined) {
+        showSummary();
+        return;
+    }
+    // The check mark is for a clean check only: until the first summary,
+    // say nothing about findings.
+    statusBarItem.text = 'LID';
+    statusBarItem.tooltip = 'Waiting for the first check';
+    statusBarItem.command = COMMAND_SHOW_OUTPUT;
+}
+
+/** Show the last check summary; a click opens the Problems panel. */
+function showSummary(): void {
+    if (statusBarItem === undefined || checkSummary === undefined) {
+        return;
+    }
+    const t = formatSummary(checkSummary);
+    statusBarItem.text = statusBarText(t);
+    statusBarItem.tooltip = t.tooltip;
+    statusBarItem.command = COMMAND_SHOW_PROBLEMS;
+    statusBarItem.backgroundColor = undefined;
 }
 
 function setStatusStopped(): void {
+    checkSummary = undefined;
     if (statusBarItem !== undefined) {
+        statusBarItem.command = COMMAND_SHOW_OUTPUT;
+        statusBarItem.tooltip = 'LID server stopped. Click to show the output channel.';
         statusBarItem.text = '$(circle-slash) LID: stopped';
         statusBarItem.backgroundColor = new vscode.ThemeColor(
             'statusBarItem.warningBackground',
@@ -309,7 +362,9 @@ function setStatusStopped(): void {
 }
 
 function setStatusError(err: unknown): void {
+    checkSummary = undefined;
     if (statusBarItem !== undefined) {
+        statusBarItem.command = COMMAND_SHOW_OUTPUT;
         statusBarItem.text = '$(error) LID: error';
         statusBarItem.backgroundColor = new vscode.ThemeColor(
             'statusBarItem.errorBackground',

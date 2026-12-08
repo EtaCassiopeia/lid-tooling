@@ -42,6 +42,58 @@ class LanguageFeaturesTest {
     /** A status-drift warning (open spec cited from code) on [line] of the spec file. */
     private fun drift(line: Int) = lidProblems(specs).any { it.line == line && it.description.contains("is marked `[ ]`") }
 
+    // ── Status bar ────────────────────────────────────────────────────────
+
+    /** The LID status bar widget's text, or `<none>` while it is not installed. */
+    private fun statusText(): String = js(
+        """
+        var w = com.intellij.openapi.wm.WindowManager.getInstance().getStatusBar(project).getWidget('dev.lid.checkSummary');
+        w == null ? '<none>' : String(w.getPresentation().getText());
+        """.trimIndent(),
+    )
+
+    private fun waitStatus(text: String) {
+        var now = ""
+        try {
+            waitUntil("status bar `$text`") { statusText().also { now = it } == text }
+        } catch (e: AssertionError) {
+            throw AssertionError("status bar is `$now`, wanted `$text`", e)
+        }
+    }
+
+    // `lidc check` on the fixture: 2 errors (unknown citations in
+    // src/Auth.java and src/auth.ts), 2 warnings (AUTH-004 coverage,
+    // AUTH-002 status drift). The server starts with the project, so the
+    // count shows before any file is opened.
+    @Test
+    @Order(0)
+    fun statusBarShowsTheFindingsCount() {
+        waitStatus("LID: 2 errors, 2 warnings")
+    }
+
+    @Test
+    @Order(0)
+    fun statusBarFollowsASave() {
+        waitStatus("LID: 2 errors, 2 warnings")
+        open("src/auth.ts")
+        try {
+            replaceInDocument("src/auth.ts", "@spec AUTH-999", "@spec AUTH-001")
+            Ide.saveAll()
+            waitStatus("LID: 1 error, 2 warnings")
+        } finally {
+            // Line 1 cites AUTH-001 too: anchor on the function that follows.
+            if (!Ide.read("src/auth.ts").contains("@spec AUTH-999")) {
+                replaceInDocument(
+                    "src/auth.ts",
+                    "@spec AUTH-001\nexport function unknownCitation",
+                    "@spec AUTH-999\nexport function unknownCitation",
+                )
+            }
+            Ide.saveAll()
+        }
+        waitStatus("LID: 2 errors, 2 warnings")
+    }
+
     // ── Diagnostics ───────────────────────────────────────────────────────
 
     @ParameterizedTest(name = "unknown citation is an error in {0}")

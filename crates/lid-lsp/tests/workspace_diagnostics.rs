@@ -59,11 +59,18 @@ struct Session {
     rx: Receiver<Value>,
     /// The last diagnostics published for each URI.
     latest: RefCell<HashMap<String, Vec<Value>>>,
+    /// Every `lid/checkSummary` received, in order.
+    summaries: RefCell<Vec<Value>>,
 }
 
 impl Session {
     /// Start the server and initialize it with `root` as the workspace.
     fn start(root: &Path) -> Self {
+        Self::start_with(root, &Value::Null)
+    }
+
+    /// Like [`Self::start`], with `options` as `initializationOptions`.
+    fn start_with(root: &Path, options: &Value) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lid-lsp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -85,9 +92,11 @@ impl Session {
             stdin,
             rx,
             latest: RefCell::new(HashMap::new()),
+            summaries: RefCell::new(Vec::new()),
         };
         s.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"capabilities": {}, "rootUri": uri(root)}}));
+            "params": {"capabilities": {}, "rootUri": uri(root),
+                "initializationOptions": options}}));
         // The server drops notifications that arrive before `initialize`
         // has been answered.
         loop {
@@ -135,6 +144,10 @@ impl Session {
 
     /// Remember a `publishDiagnostics`, and return its diagnostics.
     fn record(&self, msg: &Value) -> Option<Vec<Value>> {
+        if msg["method"] == "lid/checkSummary" {
+            self.summaries.borrow_mut().push(msg["params"].clone());
+            return None;
+        }
         if msg["method"] != "textDocument/publishDiagnostics" {
             return None;
         }
@@ -167,6 +180,43 @@ impl Session {
             }
         }
         n
+    }
+
+    /// Wait for a `lid/checkSummary` satisfying `want` that arrives after
+    /// the `skip` summaries already seen, and return it.
+    fn wait_summary(&self, skip: usize, what: &str, want: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let found = self
+                .summaries
+                .borrow()
+                .iter()
+                .skip(skip)
+                .find(|v| want(v))
+                .cloned();
+            if let Some(v) = found {
+                return v;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(msg) = self.rx.recv_timeout(left) else {
+                panic!(
+                    "timeout waiting for a summary: {what}; got {:?}",
+                    self.summaries.borrow()
+                );
+            };
+            self.record(&msg);
+        }
+    }
+
+    /// Drain messages for `window`, recording them.
+    fn drain(&self, window: Duration) {
+        let deadline = Instant::now() + window;
+        while let Ok(msg) = self
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            self.record(&msg);
+        }
     }
 
     fn save(&mut self, path: &Path) {
@@ -434,5 +484,117 @@ fn an_edit_during_a_reload_is_not_overwritten_by_the_reload() {
         has("reverse-orphan")(&latest),
         want_orphan,
         "the last publish does not match the last edit ({text:?}): {latest:?}"
+    );
+}
+
+fn opt_in() -> Value {
+    json!({"checkSummary": true})
+}
+
+/// The per-file entry of `summary` for `path`.
+fn file_entry<'a>(summary: &'a Value, path: &Path) -> Option<&'a Value> {
+    summary["files"]
+        .as_array()?
+        .iter()
+        .find(|f| f["uri"] == uri(path).as_str())
+}
+
+#[test]
+fn the_check_summary_follows_saves_and_load_errors() {
+    let (_dir, root) = repo_with_problems();
+    let index = root.join("docs/arrows/index.yaml");
+    let arrow = root.join("docs/arrows/a.md");
+    let mut s = Session::start_with(&root, &opt_in());
+
+    let first = s.wait_summary(0, "the startup check", |v| v["status"] == "checked");
+    // The totals are the sum of the per-file counts, and both broken files are listed.
+    for key in ["errors", "warnings", "infos"] {
+        let sum: u64 = first["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f[key].as_u64().unwrap())
+            .sum();
+        assert_eq!(first[key].as_u64().unwrap(), sum, "{key}: {first}");
+    }
+    let index_errors = file_entry(&first, &index).expect("index.yaml listed")["errors"]
+        .as_u64()
+        .unwrap();
+    assert!(index_errors > 0, "{first}");
+    assert!(file_entry(&first, &arrow).is_some(), "{first}");
+    assert!(first.get("message").is_none(), "{first}");
+    // It comes after the diagnostics it counts.
+    assert!(s.latest.borrow().contains_key(&uri(&index)));
+
+    // The cycle is fixed on disk: the index's errors drop.
+    let seen = s.summaries.borrow().len();
+    fs::write(&index, ACYCLIC_INDEX).unwrap();
+    s.save(&index);
+    let fixed = s.wait_summary(seen, "the cycle fixed", |v| {
+        file_entry(v, &index).map_or(0, |f| f["errors"].as_u64().unwrap()) < index_errors
+    });
+    assert_eq!(fixed["status"], "checked");
+
+    // The index no longer loads.
+    let seen = s.summaries.borrow().len();
+    fs::write(
+        &index,
+        ACYCLIC_INDEX.replacen("status: MAPPED", "status: MAPPEDX", 1),
+    )
+    .unwrap();
+    s.save(&index);
+    let broken = s.wait_summary(seen, "a load error", |v| v["status"] == "loadError");
+    assert_eq!(broken["errors"], 1, "{broken}");
+    assert_eq!(broken["warnings"], 0, "{broken}");
+    assert!(!broken["message"].as_str().unwrap().is_empty(), "{broken}");
+    assert!(file_entry(&broken, &index).is_some(), "{broken}");
+}
+
+#[test]
+fn no_summary_is_sent_without_the_opt_in() {
+    let (_dir, root) = repo_with_problems();
+    let index = root.join("docs/arrows/index.yaml");
+    let mut s = Session::start(&root);
+    s.wait_publish(&index, "a dag finding", has("dag"));
+    fs::write(&index, ACYCLIC_INDEX).unwrap();
+    s.save(&index);
+    s.wait_publish(&index, "the dag finding cleared", |d| !has("dag")(d));
+    s.drain(Duration::from_millis(500));
+    assert!(
+        s.summaries.borrow().is_empty(),
+        "{:?}",
+        s.summaries.borrow()
+    );
+}
+
+#[test]
+fn a_workspace_without_an_index_is_no_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let s = Session::start_with(&root, &opt_in());
+    let v = s.wait_summary(0, "no project", |v| v["status"] == "noProject");
+    assert_eq!(
+        v,
+        json!({"status": "noProject", "errors": 0, "warnings": 0, "infos": 0, "files": []})
+    );
+}
+
+#[test]
+fn a_clean_repo_gets_a_summary_too() {
+    // The first discovery of a repo without findings stores the same empty
+    // map it started from; the summary must be sent anyway.
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(root.join("docs/arrows")).unwrap();
+    fs::write(
+        root.join("docs/arrows/index.yaml"),
+        "schema_version: 2\narrows: {}\n",
+    )
+    .unwrap();
+    let s = Session::start_with(&root, &opt_in());
+    let v = s.wait_summary(0, "a clean check", |v| v["status"] == "checked");
+    assert_eq!(
+        v,
+        json!({"status": "checked", "errors": 0, "warnings": 0, "infos": 0, "files": []})
     );
 }

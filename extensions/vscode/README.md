@@ -32,6 +32,10 @@ The language server (`lid-lsp`) is bundled inside the extension — nothing else
 | **Outline** | Spec files list their specs, and `index.yaml` its segments with their status, in the Outline view and breadcrumbs |
 | **Highlighting** | `@spec`, every cited ID and spec-line markers and IDs, from the server's own parser (semantic tokens) on top of the bundled grammar. Needs semantic highlighting on (`editor.semanticHighlighting.enabled`, which many themes turn on). Customise with `editor.semanticTokenColorCustomizations` (`"*.lidSpec"`) or the existing `textMateRules` scopes |
 
+### Status bar
+
+The `LID` status bar item shows the findings count of the last `lidc check` run by the server (`LID: 2 errors, 2 warnings`, or a check mark when clean), updated on save. Click it to open the Problems panel.
+
 ### Intent Navigator
 
 Open the visual segment graph with **LID: Show Intent Navigator** (`Cmd+Shift+P`).
