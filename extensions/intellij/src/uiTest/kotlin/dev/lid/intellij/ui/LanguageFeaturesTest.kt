@@ -262,6 +262,56 @@ class LanguageFeaturesTest {
         }
     }
 
+    // ── index.yaml and arrow docs ────────────────────────────────────────
+
+    @Test
+    @Order(15)
+    fun detailPathInTheIndexOpensTheArrowDoc() {
+        // lsp4ij routes document links through Go to Declaration. Links
+        // arrive with the first annotation pass, so retry until one lands.
+        waitUntil("Go to Declaration on detail: auth.md opens the arrow doc") {
+            open("docs/arrows/index.yaml", "auth.md", shift = 2)
+            action("GotoDeclaration")
+            Thread.sleep(500)
+            caret().startsWith("docs/arrows/auth.md:")
+        }
+    }
+
+    @Test
+    @Order(16)
+    fun specFileStructureViewListsItsSpecs() {
+        open(specs)
+        // The lsp4ij view loads symbols by blocking until the server
+        // answers: build it off the EDT, in a read action.
+        var seen = ""
+        try {
+            waitUntil("structure view of $specs lists its specs") {
+                seen = js(
+                    """
+                    String(com.intellij.openapi.application.ApplicationManager.getApplication().runReadAction(
+                        new com.intellij.openapi.util.Computable({ compute: function () {
+                            var psi = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(doc('$specs'));
+                            var ed = com.intellij.openapi.editor.EditorFactory.getInstance().getEditors(doc('$specs'), project)[0];
+                            var b = com.intellij.lang.LanguageStructureViewBuilder.getInstance().getStructureViewBuilder(psi);
+                            if (b == null) { return '<no builder>'; }
+                            var m = b.createStructureViewModel(ed);
+                            try {
+                                var kids = m.getRoot().getChildren();
+                                var out = [];
+                                for (var i = 0; i < kids.length; i++) { out.push(String(kids[i].getPresentation().getPresentableText())); }
+                                return out.join('\n');
+                            } finally { m.dispose(); }
+                        }})));
+                    """.trimIndent(),
+                    edt = false,
+                )
+                seen.lines() == listOf("AUTH-001", "AUTH-002", "AUTH-003", "AUTH-004")
+            }
+        } catch (e: AssertionError) {
+            throw AssertionError("structure view of $specs: [$seen]", e)
+        }
+    }
+
     // ── Highlighting ─────────────────────────────────────────────────────
 
     @ParameterizedTest(name = "@spec is highlighted in {0}")

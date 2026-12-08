@@ -5,6 +5,7 @@
 //! consult the filesystem beyond the single file they are given — file
 //! discovery is the responsibility of `crate::repo`.
 
+pub mod index_spans;
 pub mod markdown;
 pub mod source;
 pub mod yaml;

@@ -8,6 +8,22 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- Navigation in `docs/arrows/index.yaml` and arrow docs: `lid-lsp` serves
+  `textDocument/documentLink` for `detail:` paths (resolved against
+  `docs/arrows/`) and for the paths under an arrow doc's `## References`
+  (resolved against the repo root; existing files only). Segment IDs in the
+  index (keys and mentions in `blocks`, `blockedBy`, `children`, `parent`,
+  `merged_into` and `taxonomy`) support go to definition, find references
+  and a hover with the segment's status, its `<id>-specs.md` counts
+  (`2 implemented · 1 open · 1 deferred`) and its `next:`/`drift:` notes.
+  `textDocument/documentSymbol` outlines spec files (one entry per spec)
+  and the index (one per segment, with its status). IntelliJ shows the
+  spec outline in the structure view of `*-specs.md` files. Positions come
+  from the open buffer, so unsaved edits work. `lid-core`: new
+  `parse::index_spans`, `parse::markdown::{arrow_ref_path,
+  arrow_reference_spans}` (the reference checks now extract paths through
+  `arrow_ref_path`), `LidRepo::segment_spec_file` and
+  `SpecFile::status_counts`.
 - `@spec` highlighting from the language server: `lid-lsp` serves
   `textDocument/semanticTokens/{full,range}` built from `lid-core`'s own
   citation and spec-line parsers, so highlighting matches what the checks

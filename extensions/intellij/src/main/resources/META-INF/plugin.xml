@@ -136,6 +136,11 @@
 
   <extensions defaultExtensionNs="com.intellij">
 
+    <!-- Spec files outline their specs; other Markdown keeps its headings -->
+    <lang.psiStructureViewFactory language="Markdown"
+                                  order="first"
+                                  implementationClass="dev.lid.intellij.structure.LidSpecStructureViewFactory"/>
+
     <applicationConfigurable parentId="tools"
                              id="dev.lid.settings"
                              displayName="LID"
