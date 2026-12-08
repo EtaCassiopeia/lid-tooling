@@ -1,0 +1,1609 @@
+//! Edits to a LID project on disk: segments in `docs/arrows/index.yaml` and
+//! spec lines in spec files.
+//!
+//! Every operation patches the file text rather than round-tripping it
+//! through the model, so comments and formatting survive. Operations are
+//! synchronous and take a loaded [`LidRepo`] for validation and path lookup;
+//! they read the current file from disk (never the repo snapshot, which may be
+//! stale), write it back atomically, and return the human-readable message a
+//! host shows as a banner. Callers reload the repo afterwards.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::Deserialize;
+
+use crate::model::{ParseStatusError, SegmentId, SpecId, SpecStatus, Status};
+use crate::parse::markdown;
+use crate::{LidRepo, scaffold};
+
+/// Why an edit was refused or failed.
+///
+/// All variants but [`EditError::Io`] are validation failures: the project is
+/// left untouched.
+#[derive(Debug, thiserror::Error)]
+pub enum EditError {
+    #[error("invalid segment id: {0}")]
+    InvalidSegmentId(String),
+    #[error("invalid spec id: {0}")]
+    InvalidSpecId(String),
+    #[error("invalid status: {0}")]
+    InvalidStatus(String),
+    #[error("invalid detail path: {0}")]
+    InvalidDetail(String),
+    #[error("invalid spec text: {0}")]
+    InvalidSpecText(String),
+    #[error("malformed index.yaml: {0}")]
+    InvalidIndex(String),
+    #[error("segment already exists: {0}")]
+    DuplicateSegment(String),
+    #[error("spec already exists: {0}")]
+    DuplicateSpec(String),
+    #[error("segment not found: {0}")]
+    SegmentNotFound(String),
+    #[error("spec not found: {0}")]
+    SpecNotFound(String),
+    #[error("no such connection between {segment} and {target}")]
+    ConnectionNotFound { segment: String, target: String },
+    #[error("spec ID {id} does not start with declared prefix {prefix}")]
+    PrefixMismatch { id: String, prefix: String },
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl From<ParseStatusError> for EditError {
+    fn from(e: ParseStatusError) -> Self {
+        Self::InvalidStatus(e.0)
+    }
+}
+
+/// Input of [`add_segment`].
+#[derive(Debug, Clone)]
+pub struct AddSegment {
+    pub segment_id: SegmentId,
+    pub status: Status,
+    /// Path of the detail document relative to `docs/arrows/`.
+    pub detail: String,
+    pub blocks: Vec<SegmentId>,
+    pub children: Vec<SegmentId>,
+    /// Spec-ID prefix; derived from the path when absent.
+    pub spec_prefix: Option<String>,
+    pub parent: Option<SegmentId>,
+}
+
+/// Input of [`update_segment`]. `None` leaves a field alone; an empty string
+/// or list clears it.
+#[derive(Debug, Clone)]
+pub struct UpdateSegment {
+    pub segment_id: SegmentId,
+    pub status: Option<Status>,
+    pub next: Option<String>,
+    pub drift: Option<String>,
+    pub blocks: Option<Vec<SegmentId>>,
+    pub children: Option<Vec<SegmentId>>,
+    pub parent: Option<String>,
+}
+
+/// One side of a connection between two segments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConnectionKind {
+    Blocks,
+    BlockedBy,
+    Children,
+    Parent,
+}
+
+// ── operations ───────────────────────────────────────────────────────────────
+
+/// Add a segment to `index.yaml`, keep parent/children consistent on both
+/// sides, and scaffold the arrow doc and intent files that do not exist yet.
+///
+/// Files are scaffolded before `index.yaml` is written, so a scaffold failure
+/// leaves the index unchanged.
+///
+/// # Errors
+/// [`EditError::DuplicateSegment`] when the segment exists,
+/// [`EditError::InvalidDetail`] when `detail` leaves the repo,
+/// [`EditError::SegmentNotFound`] when the parent or a child is not in
+/// `index.yaml`, or [`EditError::Io`].
+pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditError> {
+    let seg = input.segment_id.as_str();
+    if repo.index.arrows.contains_key(&input.segment_id) {
+        return Err(EditError::DuplicateSegment(seg.to_owned()));
+    }
+    check_detail(&repo.root, &input.detail)?;
+    let parent = input.parent.as_ref().map(SegmentId::as_str);
+    let spec_prefix = input
+        .spec_prefix
+        .clone()
+        .unwrap_or_else(|| scaffold::path_derived_prefix(parent, seg));
+
+    let index_path = index_path(&repo.root);
+    let mut text = Text::parse(&std::fs::read_to_string(&index_path)?);
+    let block = build_segment_block(
+        seg,
+        input.status.as_str(),
+        &input.detail,
+        &input.blocks,
+        &input.children,
+        parent,
+    );
+    text.insert_segment(&block)?;
+
+    if let Some(p) = parent {
+        let mut siblings = text.list(p, "children")?;
+        if !siblings.iter().any(|c| c == seg) {
+            siblings.push(seg.to_owned());
+        }
+        text.set_list(p, "children", &siblings)?;
+    }
+    for child in &input.children {
+        let c = child.as_str();
+        if let Some(old) = text.scalar(c, "parent")? {
+            if old != seg && text.has_segment(&old) {
+                let rest: Vec<String> = text
+                    .list(&old, "children")?
+                    .into_iter()
+                    .filter(|i| i != c)
+                    .collect();
+                text.set_list(&old, "children", &rest)?;
+            }
+        }
+        text.set_scalar(c, "parent", Some(seg))?;
+    }
+
+    scaffold::scaffold_arrow_doc(&repo.root, &input.detail, seg, parent)?;
+    scaffold::scaffold_intent_dir(&repo.root, parent, seg, &spec_prefix)?;
+    atomic_write(&index_path, &text.render())?;
+
+    Ok(format!("added segment {seg} (prefix: {spec_prefix})"))
+}
+
+/// Patch the given fields of an existing segment.
+///
+/// # Errors
+/// [`EditError::SegmentNotFound`] or [`EditError::Io`].
+pub fn update_segment(repo: &LidRepo, input: &UpdateSegment) -> Result<String, EditError> {
+    let seg = input.segment_id.as_str();
+    if !repo.index.arrows.contains_key(&input.segment_id) {
+        return Err(EditError::SegmentNotFound(seg.to_owned()));
+    }
+    let index_path = index_path(&repo.root);
+    let mut text = Text::parse(&std::fs::read_to_string(&index_path)?);
+
+    if let Some(status) = input.status {
+        text.set_scalar(seg, "status", Some(status.as_str()))?;
+    }
+    if let Some(n) = &input.next {
+        text.set_scalar(seg, "next", non_empty(n))?;
+    }
+    if let Some(d) = &input.drift {
+        text.set_scalar(seg, "drift", non_empty(d))?;
+    }
+    if let Some(b) = &input.blocks {
+        text.set_list(seg, "blocks", &ids_to_strings(b))?;
+    }
+    if let Some(c) = &input.children {
+        text.set_list(seg, "children", &ids_to_strings(c))?;
+    }
+    if let Some(p) = &input.parent {
+        text.set_scalar(seg, "parent", non_empty(p))?;
+    }
+
+    atomic_write(&index_path, &text.render())?;
+    Ok(format!("updated segment {seg}"))
+}
+
+/// Remove a connection from both sides: `blocks`/`blockedBy` as a pair, and
+/// `children`/`parent` as a pair. Only a side that actually holds the link is
+/// patched, and the remaining items come from the file, not the repo snapshot.
+///
+/// # Errors
+/// [`EditError::SegmentNotFound`] when `segment` is not in `index.yaml`,
+/// [`EditError::ConnectionNotFound`] when neither side holds the link, or
+/// [`EditError::Io`].
+pub fn remove_connection(
+    repo: &LidRepo,
+    kind: ConnectionKind,
+    segment: &SegmentId,
+    target: &SegmentId,
+) -> Result<String, EditError> {
+    let (s, t) = (segment.as_str(), target.as_str());
+    let index_path = index_path(&repo.root);
+    let mut text = Text::parse(&std::fs::read_to_string(&index_path)?);
+    text.segment_bounds(s)?;
+
+    let mut removed = false;
+    match kind {
+        ConnectionKind::Blocks | ConnectionKind::BlockedBy => {
+            let (own, other) = if kind == ConnectionKind::Blocks {
+                ("blocks", "blockedBy")
+            } else {
+                ("blockedBy", "blocks")
+            };
+            removed |= text.remove_from_list(s, own, t)?;
+            removed |= text.remove_from_list(t, other, s)?;
+        }
+        ConnectionKind::Children => {
+            removed |= text.remove_from_list(s, "children", t)?;
+            if text.has_segment(t) && text.scalar(t, "parent")?.as_deref() == Some(s) {
+                text.set_scalar(t, "parent", None)?;
+                removed = true;
+            }
+        }
+        ConnectionKind::Parent => {
+            if text.scalar(s, "parent")?.as_deref() == Some(t) {
+                text.set_scalar(s, "parent", None)?;
+                removed = true;
+            }
+            removed |= text.remove_from_list(t, "children", s)?;
+        }
+    }
+    if !removed {
+        return Err(EditError::ConnectionNotFound {
+            segment: s.to_owned(),
+            target: t.to_owned(),
+        });
+    }
+
+    atomic_write(&index_path, &text.render())?;
+    Ok(format!("removed connection {s} -> {t}"))
+}
+
+/// Append a spec line (status open) to the segment's spec file, creating the
+/// file with `prefix:` frontmatter when it does not exist.
+///
+/// # Errors
+/// [`EditError::DuplicateSpec`], [`EditError::InvalidSpecText`] for empty or
+/// multi-line text, [`EditError::PrefixMismatch`] when the file declares a
+/// prefix the ID does not start with, or [`EditError::Io`].
+pub fn add_spec(
+    repo: &LidRepo,
+    segment: &SegmentId,
+    spec_id: &SpecId,
+    text: &str,
+) -> Result<String, EditError> {
+    if text.trim().is_empty() {
+        return Err(EditError::InvalidSpecText("text is empty".to_owned()));
+    }
+    if text.contains(['\n', '\r']) {
+        return Err(EditError::InvalidSpecText(
+            "text must be a single line".to_owned(),
+        ));
+    }
+    if repo
+        .specs
+        .iter()
+        .flat_map(|sf| sf.specs.iter())
+        .any(|sl| sl.id == *spec_id)
+    {
+        return Err(EditError::DuplicateSpec(spec_id.as_str().to_owned()));
+    }
+
+    let (path, declared_prefix) = match repo.segment_spec_file(segment.as_str()) {
+        Some(sf) => (repo.root.join(&sf.path), sf.prefix.clone()),
+        None => (new_spec_path(repo, segment), None),
+    };
+    if let Some(prefix) = &declared_prefix {
+        if !spec_id.as_str().starts_with(&format!("{prefix}-")) {
+            return Err(EditError::PrefixMismatch {
+                id: spec_id.as_str().to_owned(),
+                prefix: prefix.clone(),
+            });
+        }
+    }
+
+    let prefix = declared_prefix.or_else(|| derive_prefix_from_id(spec_id.as_str()));
+    append_spec_line(&path, spec_id, text, prefix.as_deref())?;
+    Ok(format!(
+        "added spec {} to {}",
+        spec_id.as_str(),
+        path.display()
+    ))
+}
+
+/// Set a spec's status marker, locating the spec by ID in whichever file
+/// defines it.
+///
+/// # Errors
+/// [`EditError::SpecNotFound`] or [`EditError::Io`].
+pub fn set_spec_status(
+    repo: &LidRepo,
+    spec_id: &SpecId,
+    status: SpecStatus,
+) -> Result<String, EditError> {
+    let not_found = || EditError::SpecNotFound(spec_id.as_str().to_owned());
+    let file = repo
+        .specs
+        .iter()
+        .find(|sf| sf.specs.iter().any(|sl| sl.id == *spec_id))
+        .ok_or_else(not_found)?;
+    let path = repo.root.join(&file.path);
+    let content = std::fs::read_to_string(&path)?;
+    let updated =
+        markdown::update_spec_status_in_text(&content, spec_id, status).ok_or_else(not_found)?;
+    atomic_write(&path, &updated)?;
+    Ok(format!("updated {} to {status}", spec_id.as_str()))
+}
+
+// ── file helpers ─────────────────────────────────────────────────────────────
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A temp path next to `path`, unique per process and call so concurrent
+/// writers (other processes included) never share a temp file.
+fn temp_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
+}
+
+/// Write `content` to `path` via a unique sibling temp file and a rename, so a
+/// reader never sees a half-written file.
+///
+/// # Errors
+/// Any I/O error from the write or rename.
+pub fn atomic_write(path: &Path, content: &str) -> Result<(), std::io::Error> {
+    let tmp = temp_path(path);
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        // Best effort: the rename error is the one worth reporting.
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn index_path(root: &Path) -> PathBuf {
+    root.join("docs").join("arrows").join("index.yaml")
+}
+
+fn non_empty(s: &str) -> Option<&str> {
+    (!s.is_empty()).then_some(s)
+}
+
+fn ids_to_strings(ids: &[SegmentId]) -> Vec<String> {
+    ids.iter().map(|i| i.as_str().to_owned()).collect()
+}
+
+/// Reject a `detail` that is empty, absolute, or resolves (lexically, from
+/// `docs/arrows/`) outside the repo root. `../intent/...` stays allowed.
+fn check_detail(root: &Path, detail: &str) -> Result<(), EditError> {
+    let bad = |why: &str| EditError::InvalidDetail(format!("{detail:?}: {why}"));
+    if detail.is_empty() {
+        return Err(bad("empty"));
+    }
+    let mut resolved = root.join("docs").join("arrows");
+    for c in Path::new(detail).components() {
+        match c {
+            Component::Normal(n) => resolved.push(n),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::RootDir | Component::Prefix(_) => return Err(bad("must be relative")),
+        }
+    }
+    if resolved == root || !resolved.starts_with(root) {
+        return Err(bad("resolves outside the repository"));
+    }
+    Ok(())
+}
+
+/// Where a segment's spec file goes when none exists: under the parent's
+/// intent folder for a nested segment, else at the flat top level.
+fn new_spec_path(repo: &LidRepo, segment: &SegmentId) -> PathBuf {
+    let seg = segment.as_str();
+    let intent = repo.root.join("docs").join("intent");
+    let dir = match repo
+        .index
+        .arrows
+        .get(segment)
+        .and_then(|s| s.parent.as_ref())
+    {
+        Some(p) => intent.join(p.as_str()).join(seg),
+        None => intent.join(seg),
+    };
+    dir.join(format!("{seg}-specs.md"))
+}
+
+fn append_spec_line(
+    path: &Path,
+    spec_id: &SpecId,
+    text: &str,
+    prefix: Option<&str>,
+) -> Result<(), std::io::Error> {
+    let line = markdown::render_spec_line(spec_id, SpecStatus::Open, text) + "\n";
+    if path.exists() {
+        let mut existing = std::fs::read_to_string(path)?;
+        if !existing.ends_with('\n') {
+            existing.push('\n');
+        }
+        existing.push_str(&line);
+        atomic_write(path, &existing)
+    } else {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let seg = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("segment")
+            .trim_end_matches("-specs");
+        let frontmatter = prefix.map_or(String::new(), |p| format!("---\nprefix: {p}\n---\n\n"));
+        atomic_write(path, &format!("{frontmatter}# {seg} specs\n\n{line}"))
+    }
+}
+
+/// `AUTH-UI-042` -> `AUTH-UI`: everything before a trailing numeric component.
+fn derive_prefix_from_id(spec_id: &str) -> Option<String> {
+    let last = spec_id.rfind('-')?;
+    let tail = &spec_id[last + 1..];
+    (!tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()))
+        .then(|| spec_id[..last].to_owned())
+}
+
+// ── index.yaml text model ────────────────────────────────────────────────────
+
+/// `index.yaml` as lines, remembering its line ending so a CRLF file stays
+/// CRLF. Segment headers are matched only inside the `arrows:` block, and a
+/// field spans from its header line to the last line that belongs to its value
+/// (block lists, block scalars, values on the following line).
+struct Text {
+    lines: Vec<String>,
+    crlf: bool,
+}
+
+/// Index of a segment's header line and the end (exclusive) of its fields.
+type SegBounds = (usize, usize);
+
+impl Text {
+    fn parse(content: &str) -> Self {
+        let crlf = content.contains("\r\n");
+        let lines = content
+            .split('\n')
+            .map(|l| {
+                if crlf {
+                    l.strip_suffix('\r').unwrap_or(l).to_owned()
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect();
+        Self { lines, crlf }
+    }
+
+    fn render(&self) -> String {
+        self.lines.join(if self.crlf { "\r\n" } else { "\n" })
+    }
+
+    /// (header index, end exclusive) of the `arrows:` block. The block ends at
+    /// the next non-blank line that is not indented.
+    fn arrows_bounds(&self) -> Result<(usize, usize), EditError> {
+        let header = self
+            .lines
+            .iter()
+            .position(|l| is_key_line(l, "arrows"))
+            .ok_or_else(|| EditError::InvalidIndex("no top-level `arrows:` key".to_owned()))?;
+        let end = self.lines[header + 1..]
+            .iter()
+            .position(|l| !l.trim().is_empty() && !l.starts_with(char::is_whitespace))
+            .map_or(self.lines.len(), |i| header + 1 + i);
+        Ok((header, end))
+    }
+
+    fn segment_bounds(&self, id: &str) -> Result<SegBounds, EditError> {
+        let (arrows, arrows_end) = self.arrows_bounds()?;
+        let header = (arrows + 1..arrows_end)
+            .find(|&i| is_segment_header(&self.lines[i], id))
+            .ok_or_else(|| EditError::SegmentNotFound(id.to_owned()))?;
+        let mut end = header + 1;
+        for i in header + 1..arrows_end {
+            let l = &self.lines[i];
+            if l.trim().is_empty() {
+                continue;
+            }
+            if !l.starts_with("    ") {
+                break;
+            }
+            end = i + 1;
+        }
+        Ok((header, end))
+    }
+
+    fn has_segment(&self, id: &str) -> bool {
+        self.segment_bounds(id).is_ok()
+    }
+
+    /// Line range of `field` inside a segment: its header line through the
+    /// last line of its value.
+    fn field_bounds(&self, (header, end): SegBounds, field: &str) -> Option<(usize, usize)> {
+        let start = (header + 1..end).find(|&i| is_field_line(&self.lines[i], field))?;
+        let mut last = start;
+        for i in start + 1..end {
+            let l = &self.lines[i];
+            if l.trim().is_empty() {
+                continue;
+            }
+            let block_item = l
+                .strip_prefix("    -")
+                .is_some_and(|r| r.is_empty() || r.starts_with(' '));
+            if l.starts_with("     ") || block_item {
+                last = i;
+            } else {
+                break;
+            }
+        }
+        Some((start, last + 1))
+    }
+
+    /// The raw value text of a field (header remainder plus continuation
+    /// lines), or `None` when the field is absent.
+    fn field_text(&self, id: &str, field: &str) -> Result<Option<String>, EditError> {
+        let bounds = self.segment_bounds(id)?;
+        Ok(self.field_bounds(bounds, field).map(|(s, e)| {
+            let head = self.lines[s]
+                .trim_start()
+                .strip_prefix(field)
+                .and_then(|r| r.strip_prefix(':'))
+                .unwrap_or("");
+            let mut parts = vec![head.trim().to_owned()];
+            parts.extend(self.lines[s + 1..e].iter().map(|l| l.trim().to_owned()));
+            parts.join("\n")
+        }))
+    }
+
+    fn list(&self, id: &str, field: &str) -> Result<Vec<String>, EditError> {
+        Ok(self
+            .field_text(id, field)?
+            .map(|t| parse_list(&t))
+            .unwrap_or_default())
+    }
+
+    fn scalar(&self, id: &str, field: &str) -> Result<Option<String>, EditError> {
+        Ok(self
+            .field_text(id, field)?
+            .map(|t| unquote(strip_comment(t.trim())))
+            .filter(|v| !v.is_empty()))
+    }
+
+    /// Replace the field's whole range with `new_line`, add it at the end of
+    /// the segment when absent, or delete it when `new_line` is `None`.
+    fn replace_field(
+        &mut self,
+        id: &str,
+        field: &str,
+        new_line: Option<String>,
+    ) -> Result<(), EditError> {
+        let bounds = self.segment_bounds(id)?;
+        match (self.field_bounds(bounds, field), new_line) {
+            (Some((s, e)), Some(l)) => {
+                self.lines.splice(s..e, [l]);
+            }
+            (Some((s, e)), None) => {
+                self.lines.drain(s..e);
+            }
+            (None, Some(l)) => self.lines.insert(bounds.1, l),
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
+    fn set_scalar(&mut self, id: &str, field: &str, value: Option<&str>) -> Result<(), EditError> {
+        self.replace_field(
+            id,
+            field,
+            value.map(|v| format!("    {field}: {}", yaml_scalar(v))),
+        )
+    }
+
+    fn set_list(&mut self, id: &str, field: &str, items: &[String]) -> Result<(), EditError> {
+        let line = (!items.is_empty()).then(|| format!("    {field}: [{}]", items.join(", ")));
+        self.replace_field(id, field, line)
+    }
+
+    /// Drop `item` from a list when present; `false` when the segment is
+    /// absent or does not hold it.
+    fn remove_from_list(&mut self, id: &str, field: &str, item: &str) -> Result<bool, EditError> {
+        if !self.has_segment(id) {
+            return Ok(false);
+        }
+        let items = self.list(id, field)?;
+        if !items.iter().any(|i| i == item) {
+            return Ok(false);
+        }
+        let rest: Vec<String> = items.into_iter().filter(|i| i != item).collect();
+        self.set_list(id, field, &rest)?;
+        Ok(true)
+    }
+
+    /// Append `block` as the last entry of `arrows:`, turning an empty
+    /// `arrows: {}` into a block mapping first.
+    fn insert_segment(&mut self, block: &str) -> Result<(), EditError> {
+        let (header, _) = self.arrows_bounds()?;
+        if self.lines[header].trim_end().starts_with("arrows: {}") {
+            "arrows:".clone_into(&mut self.lines[header]);
+        }
+        let (header, end) = self.arrows_bounds()?;
+        let at = (header + 1..end)
+            .rev()
+            .find(|&i| !self.lines[i].trim().is_empty())
+            .map_or(header + 1, |i| i + 1);
+        self.lines.insert(at, block.to_owned());
+        Ok(())
+    }
+}
+
+/// `key:` at column 0, optionally followed by a comment.
+fn is_key_line(line: &str, key: &str) -> bool {
+    line.strip_prefix(key)
+        .and_then(|r| r.strip_prefix(':'))
+        .is_some_and(|r| r.trim().is_empty() || r.trim_start().starts_with('#') || r.trim() == "{}")
+}
+
+/// `  id:` with optional trailing whitespace and comment.
+fn is_segment_header(line: &str, id: &str) -> bool {
+    line.strip_prefix("  ")
+        .and_then(|r| r.strip_prefix(id))
+        .and_then(|r| r.strip_prefix(':'))
+        .is_some_and(|r| {
+            r.trim().is_empty() || (r.starts_with([' ', '\t']) && r.trim_start().starts_with('#'))
+        })
+}
+
+/// `    field:` followed by nothing or whitespace (so `next` never matches
+/// `nextx`).
+fn is_field_line(line: &str, field: &str) -> bool {
+    line.strip_prefix("    ")
+        .and_then(|r| r.strip_prefix(field))
+        .and_then(|r| r.strip_prefix(':'))
+        .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']))
+}
+
+fn strip_comment(s: &str) -> &str {
+    s.find(" #").map_or(s, |i| s[..i].trim_end())
+}
+
+fn unquote(s: &str) -> String {
+    let s = s.trim();
+    for q in ['"', '\''] {
+        if let Some(inner) = s.strip_prefix(q).and_then(|r| r.strip_suffix(q)) {
+            return inner.to_owned();
+        }
+    }
+    s.to_owned()
+}
+
+/// Items of an inline (`[a, b]`) or block (`- a`) list.
+fn parse_list(text: &str) -> Vec<String> {
+    let t = text.trim();
+    if let Some(rest) = t.strip_prefix('[') {
+        let inner = rest.split(']').next().unwrap_or("");
+        return inner
+            .split([',', '\n'])
+            .map(unquote)
+            .filter(|i| !i.is_empty())
+            .collect();
+    }
+    t.lines()
+        .filter_map(|l| l.trim().strip_prefix('-'))
+        .map(|i| unquote(strip_comment(i.trim())))
+        .filter(|i| !i.is_empty())
+        .collect()
+}
+
+// ── pure text helpers ────────────────────────────────────────────────────────
+
+/// Build a two-space-indented YAML block for a new segment (no trailing newline).
+#[must_use]
+pub fn build_segment_block(
+    seg_id: &str,
+    status: &str,
+    detail: &str,
+    blocks: &[SegmentId],
+    children: &[SegmentId],
+    parent: Option<&str>,
+) -> String {
+    let mut lines = vec![format!("  {seg_id}:")];
+    lines.push(format!("    status: {status}"));
+    lines.push(format!("    detail: {}", yaml_scalar(detail)));
+    if !blocks.is_empty() {
+        let list = join_ids(blocks);
+        lines.push(format!("    blocks: [{list}]"));
+    }
+    if !children.is_empty() {
+        let list = join_ids(children);
+        lines.push(format!("    children: [{list}]"));
+    }
+    if let Some(p) = parent {
+        lines.push(format!("    parent: {p}"));
+    }
+    lines.join("\n")
+}
+
+fn join_ids(ids: &[SegmentId]) -> String {
+    ids.iter()
+        .map(SegmentId::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Append `block` to the `arrows:` section of `content`, after its last
+/// entry. `arrows: {}` becomes a block mapping first.
+///
+/// # Errors
+/// [`EditError::InvalidIndex`] when there is no top-level `arrows:` key.
+pub fn insert_into_arrows(content: &str, block: &str) -> Result<String, EditError> {
+    let mut text = Text::parse(content);
+    text.insert_segment(block)?;
+    Ok(text.render())
+}
+
+/// Patch a scalar field on an existing segment in raw `index.yaml` text.
+/// `value = Some(v)` adds or replaces the field (including a multi-line
+/// value); `value = None` removes it. Everything else is untouched.
+///
+/// # Errors
+/// [`EditError::SegmentNotFound`] when `seg_id` has no header under
+/// `arrows:`, or [`EditError::InvalidIndex`] without an `arrows:` key.
+pub fn patch_segment_scalar(
+    content: &str,
+    seg_id: &str,
+    field: &str,
+    value: Option<&str>,
+) -> Result<String, EditError> {
+    let mut text = Text::parse(content);
+    text.set_scalar(seg_id, field, value)?;
+    Ok(text.render())
+}
+
+/// Patch a list field on an existing segment in raw `index.yaml` text. An empty
+/// `items` slice removes the field (block-form items included); otherwise the
+/// whole field is replaced by `    {field}: [a, b]`.
+///
+/// # Errors
+/// As [`patch_segment_scalar`].
+pub fn patch_segment_inline_array(
+    content: &str,
+    seg_id: &str,
+    field: &str,
+    items: &[&str],
+) -> Result<String, EditError> {
+    let mut text = Text::parse(content);
+    let items: Vec<String> = items.iter().map(|i| (*i).to_owned()).collect();
+    text.set_list(seg_id, field, &items)?;
+    Ok(text.render())
+}
+
+/// The items of a list field of a segment, read from raw `index.yaml` text in
+/// inline or block form. Empty when the field is absent.
+///
+/// # Errors
+/// As [`patch_segment_scalar`].
+pub fn list_field(content: &str, seg_id: &str, field: &str) -> Result<Vec<String>, EditError> {
+    Text::parse(content).list(seg_id, field)
+}
+
+/// Serialize a scalar value for inline YAML. Double-quotes anything a plain
+/// scalar could misread: indicators, surrounding space, control characters, or
+/// words YAML would turn into a bool, null or number.
+#[must_use]
+pub fn yaml_scalar(s: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let needs_quotes = s.is_empty()
+        || s.contains([
+            ':', '#', '[', ']', '{', '}', '|', '>', '&', '*', '!', ',', '\'', '"',
+        ])
+        || s.contains(char::is_control)
+        || s.starts_with(['-', '?', '%', '@', '`', ' '])
+        || s.ends_with(' ')
+        || matches!(
+            lower.as_str(),
+            "true" | "false" | "yes" | "no" | "on" | "off" | "null" | "~" | "y" | "n"
+        )
+        || s.parse::<f64>().is_ok();
+    if !needs_quotes {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                use std::fmt::Write as _;
+                // Writing to a String cannot fail.
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::test_support::fixture_repo;
+
+    fn seg(s: &str) -> SegmentId {
+        SegmentId::parse(s).unwrap()
+    }
+
+    fn spec(s: &str) -> SpecId {
+        SpecId::parse(s).unwrap()
+    }
+
+    fn read_index(repo: &LidRepo) -> String {
+        std::fs::read_to_string(repo.root.join("docs/arrows/index.yaml")).unwrap()
+    }
+
+    fn reload(repo: &LidRepo) -> LidRepo {
+        LidRepo::discover(&repo.root).unwrap()
+    }
+
+    fn update(id: &str) -> UpdateSegment {
+        UpdateSegment {
+            segment_id: seg(id),
+            status: None,
+            next: None,
+            drift: None,
+            blocks: None,
+            children: None,
+            parent: None,
+        }
+    }
+
+    fn add(id: &str) -> AddSegment {
+        AddSegment {
+            segment_id: seg(id),
+            status: Status::Unmapped,
+            detail: format!("{id}.md"),
+            blocks: vec![],
+            children: vec![],
+            spec_prefix: None,
+            parent: None,
+        }
+    }
+
+    // ── update_segment ──────────────────────────────────────────────────────
+
+    #[test]
+    fn update_segment_status_changes_only_that_line_and_keeps_comment() {
+        let (_dir, repo) = fixture_repo();
+        let before = read_index(&repo);
+        assert!(before.contains("# keep me"));
+
+        let mut input = update("auth");
+        input.status = Some(Status::Audited);
+        update_segment(&repo, &input).unwrap();
+
+        let after = read_index(&repo);
+        assert_eq!(
+            after,
+            before.replace("status: MAPPED", "status: AUDITED"),
+            "only the status line may change"
+        );
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("auth")].status,
+            Status::Audited
+        );
+    }
+
+    #[test]
+    fn update_segment_quotes_next_with_colon_and_empty_next_removes_line() {
+        let (_dir, repo) = fixture_repo();
+
+        let mut input = update("auth");
+        input.next = Some("fix: the thing".to_owned());
+        update_segment(&repo, &input).unwrap();
+        assert!(read_index(&repo).contains("    next: \"fix: the thing\""));
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("auth")].next.as_deref(),
+            Some("fix: the thing")
+        );
+
+        let repo = reload(&repo);
+        let mut input = update("auth");
+        input.next = Some(String::new());
+        update_segment(&repo, &input).unwrap();
+        assert!(!read_index(&repo).contains("next:"));
+        assert_eq!(reload(&repo).index.arrows[&seg("auth")].next, None);
+    }
+
+    #[test]
+    fn update_segment_unknown_segment_is_not_found() {
+        let (_dir, repo) = fixture_repo();
+        let err = update_segment(&repo, &update("ghost")).unwrap_err();
+        assert!(matches!(err, EditError::SegmentNotFound(s) if s == "ghost"));
+    }
+
+    // ── remove_connection ───────────────────────────────────────────────────
+
+    #[test]
+    fn remove_blocks_connection_clears_both_sides() {
+        let (_dir, repo) = fixture_repo();
+        remove_connection(&repo, ConnectionKind::Blocks, &seg("auth"), &seg("billing")).unwrap();
+
+        let after = reload(&repo);
+        assert_eq!(after.index.arrows[&seg("auth")].blocks, []);
+        assert_eq!(after.index.arrows[&seg("billing")].blocked_by, []);
+        assert!(read_index(&repo).contains("# keep me"));
+    }
+
+    #[test]
+    fn remove_blocked_by_connection_clears_both_sides() {
+        let (_dir, repo) = fixture_repo();
+        remove_connection(
+            &repo,
+            ConnectionKind::BlockedBy,
+            &seg("billing"),
+            &seg("auth"),
+        )
+        .unwrap();
+
+        let after = reload(&repo);
+        assert_eq!(after.index.arrows[&seg("auth")].blocks, []);
+        assert_eq!(after.index.arrows[&seg("billing")].blocked_by, []);
+    }
+
+    #[test]
+    fn remove_children_and_parent_connections_update_both_sides() {
+        let (_dir, repo) = fixture_repo();
+        let mut input = add("platform");
+        input.children = vec![seg("auth"), seg("billing")];
+        add_segment(&repo, &input).unwrap();
+
+        let repo = reload(&repo);
+        assert_eq!(
+            repo.index.arrows[&seg("auth")].parent,
+            Some(seg("platform"))
+        );
+
+        remove_connection(
+            &repo,
+            ConnectionKind::Children,
+            &seg("platform"),
+            &seg("auth"),
+        )
+        .unwrap();
+        let repo = reload(&repo);
+        assert_eq!(repo.index.arrows[&seg("auth")].parent, None);
+        assert_eq!(
+            repo.index.arrows[&seg("platform")].children,
+            vec![seg("billing")]
+        );
+
+        remove_connection(
+            &repo,
+            ConnectionKind::Parent,
+            &seg("billing"),
+            &seg("platform"),
+        )
+        .unwrap();
+        let repo = reload(&repo);
+        assert_eq!(repo.index.arrows[&seg("billing")].parent, None);
+        assert_eq!(repo.index.arrows[&seg("platform")].children, []);
+    }
+
+    #[test]
+    fn remove_connection_unknown_segment_is_not_found() {
+        let (_dir, repo) = fixture_repo();
+        let err = remove_connection(&repo, ConnectionKind::Blocks, &seg("ghost"), &seg("auth"))
+            .unwrap_err();
+        assert!(matches!(err, EditError::SegmentNotFound(_)));
+    }
+
+    // ── add_segment ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn add_segment_inserts_before_next_top_level_key() {
+        let (_dir, repo) = fixture_repo();
+        let index = repo.root.join("docs/arrows/index.yaml");
+        let mut raw = std::fs::read_to_string(&index).unwrap();
+        raw.push_str("unmapped:\n  docs: {}\n");
+        std::fs::write(&index, raw).unwrap();
+
+        let mut input = add("payments");
+        input.blocks = vec![seg("billing")];
+        let msg = add_segment(&repo, &input).unwrap();
+        assert_eq!(msg, "added segment payments (prefix: PAYMENTS)");
+
+        let after = read_index(&repo);
+        assert!(after.contains("\n  payments:\n"), "{after}");
+        let at = after.find("  payments:").unwrap();
+        assert!(at < after.find("unmapped:").unwrap());
+        assert!(after.contains("    blocks: [billing]"));
+        assert!(reload(&repo).index.arrows.contains_key(&seg("payments")));
+    }
+
+    #[test]
+    fn add_segment_with_children_backfills_parent_and_keeps_comment() {
+        let (_dir, repo) = fixture_repo();
+        let before = read_index(&repo);
+
+        let mut input = add("platform");
+        input.children = vec![seg("auth")];
+        add_segment(&repo, &input).unwrap();
+
+        let after = read_index(&repo);
+        assert!(after.contains("# keep me"));
+        assert!(after.contains("    blocks: [billing]\n    blockedBy: []"));
+        let loaded = reload(&repo);
+        assert_eq!(
+            loaded.index.arrows[&seg("auth")].parent,
+            Some(seg("platform"))
+        );
+        // Everything that was there is still there, in order.
+        for line in before.lines() {
+            assert!(after.contains(line), "lost line {line:?}");
+        }
+    }
+
+    #[test]
+    fn add_segment_does_not_overwrite_existing_intent_files() {
+        let (_dir, repo) = fixture_repo();
+        let intent = repo.root.join("docs/intent/payments");
+        std::fs::create_dir_all(&intent).unwrap();
+        std::fs::write(intent.join("payments-specs.md"), "mine\n").unwrap();
+
+        add_segment(&repo, &add("payments")).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(intent.join("payments-specs.md")).unwrap(),
+            "mine\n"
+        );
+        assert!(intent.join("payments-design.md").exists());
+        assert!(repo.root.join("docs/arrows/payments.md").exists());
+    }
+
+    #[test]
+    fn add_segment_duplicate_is_rejected() {
+        let (_dir, repo) = fixture_repo();
+        let before = read_index(&repo);
+        let err = add_segment(&repo, &add("auth")).unwrap_err();
+        assert!(matches!(err, EditError::DuplicateSegment(s) if s == "auth"));
+        assert_eq!(read_index(&repo), before);
+    }
+
+    #[test]
+    fn add_segment_nested_uses_parent_in_prefix_and_path() {
+        let (_dir, repo) = fixture_repo();
+        let mut input = add("login");
+        input.parent = Some(seg("auth"));
+        let msg = add_segment(&repo, &input).unwrap();
+        assert_eq!(msg, "added segment login (prefix: AUTH-LOGIN)");
+        assert!(
+            repo.root
+                .join("docs/intent/auth/login/login-specs.md")
+                .exists()
+        );
+    }
+
+    // ── add_spec ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn add_spec_appends_open_line_to_segment_spec_file() {
+        let (_dir, repo) = fixture_repo();
+        add_spec(
+            &repo,
+            &seg("auth"),
+            &spec("AUTH-005"),
+            "The system shall log out.",
+        )
+        .unwrap();
+
+        let loaded = reload(&repo);
+        let file = loaded.segment_spec_file("auth").unwrap();
+        let line = file
+            .specs
+            .iter()
+            .find(|s| s.id == spec("AUTH-005"))
+            .unwrap();
+        assert_eq!(line.status, SpecStatus::Open);
+        assert_eq!(line.text, "The system shall log out.");
+    }
+
+    #[test]
+    fn add_spec_duplicate_id_is_rejected() {
+        let (_dir, repo) = fixture_repo();
+        let err = add_spec(&repo, &seg("auth"), &spec("AUTH-001"), "x").unwrap_err();
+        assert!(matches!(err, EditError::DuplicateSpec(s) if s == "AUTH-001"));
+    }
+
+    #[test]
+    fn add_spec_wrong_declared_prefix_is_rejected_and_writes_nothing() {
+        let (_dir, repo) = fixture_repo();
+        let path = repo.root.join("docs/intent/auth/auth-specs.md");
+        let before = std::fs::read_to_string(&path).unwrap();
+        let err = add_spec(&repo, &seg("auth"), &spec("BILLING-009"), "x").unwrap_err();
+        assert!(
+            matches!(&err, EditError::PrefixMismatch { id, prefix } if id == "BILLING-009" && prefix == "AUTH"),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn add_spec_creates_missing_file_with_prefix_frontmatter() {
+        let (_dir, repo) = fixture_repo();
+        add_segment(&repo, &add("payments")).unwrap();
+        let specs = repo.root.join("docs/intent/payments/payments-specs.md");
+        std::fs::remove_file(&specs).unwrap();
+        let repo = reload(&repo);
+
+        add_spec(&repo, &seg("payments"), &spec("PAY-001"), "Charge.").unwrap();
+
+        let content = std::fs::read_to_string(&specs).unwrap();
+        assert!(content.starts_with("---\nprefix: PAY\n---\n"), "{content}");
+        assert!(content.contains("- [ ] **PAY-001**: Charge."));
+    }
+
+    // ── set_spec_status ─────────────────────────────────────────────────────
+
+    #[test]
+    fn set_spec_status_rewrites_marker_by_id() {
+        let (_dir, repo) = fixture_repo();
+        let path = repo.root.join("docs/intent/auth/auth-specs.md");
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        let msg = set_spec_status(&repo, &spec("AUTH-002"), SpecStatus::Implemented).unwrap();
+        assert_eq!(msg, "updated AUTH-002 to implemented");
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after,
+            before.replace("- [ ] **AUTH-002**", "- [x] **AUTH-002**")
+        );
+    }
+
+    #[test]
+    fn set_spec_status_unknown_id_is_not_found() {
+        let (_dir, repo) = fixture_repo();
+        let err = set_spec_status(&repo, &spec("AUTH-999"), SpecStatus::Open).unwrap_err();
+        assert!(matches!(err, EditError::SpecNotFound(s) if s == "AUTH-999"));
+    }
+
+    // ── review fixes ────────────────────────────────────────────────────────
+
+    fn write_index(repo: &LidRepo, content: &str) -> LidRepo {
+        std::fs::write(repo.root.join("docs/arrows/index.yaml"), content).unwrap();
+        reload(repo)
+    }
+
+    const BLOCK_FORM: &str = "schema_version: 2
+arrows:
+  auth:
+    status: MAPPED
+    detail: auth.md
+    blocks:
+      - billing
+      - pay
+  billing:
+    status: PARTIAL
+    detail: billing.md
+    blockedBy:
+      - auth
+  pay:
+    status: OK
+    detail: pay.md
+";
+
+    #[test]
+    fn block_form_lists_are_replaced_whole() {
+        let (_dir, repo) = fixture_repo();
+        let repo = write_index(&repo, BLOCK_FORM);
+
+        remove_connection(&repo, ConnectionKind::Blocks, &seg("auth"), &seg("billing")).unwrap();
+
+        let after = reload(&repo);
+        assert_eq!(after.index.arrows[&seg("auth")].blocks, vec![seg("pay")]);
+        assert_eq!(after.index.arrows[&seg("billing")].blocked_by, []);
+        assert!(!read_index(&repo).contains("      - billing"));
+    }
+
+    #[test]
+    fn block_form_list_emptied_leaves_no_dangling_items() {
+        let (_dir, repo) = fixture_repo();
+        let repo = write_index(&repo, BLOCK_FORM);
+        let mut input = update("auth");
+        input.blocks = Some(vec![]);
+        update_segment(&repo, &input).unwrap();
+        let after = reload(&repo);
+        assert_eq!(after.index.arrows[&seg("auth")].blocks, []);
+        assert_eq!(
+            after.index.arrows[&seg("pay")].detail.to_str(),
+            Some("pay.md")
+        );
+    }
+
+    #[test]
+    fn block_scalar_next_is_cleared_and_replaced_as_a_whole() {
+        let (_dir, repo) = fixture_repo();
+        let src = "schema_version: 2
+arrows:
+  auth:
+    status: MAPPED
+    detail: auth.md
+    next: >-
+      line one
+      line two
+    drift: kept
+";
+        let repo = write_index(&repo, src);
+
+        let mut clear = update("auth");
+        clear.next = Some(String::new());
+        update_segment(&repo, &clear).unwrap();
+        let a = reload(&repo).index.arrows[&seg("auth")].clone();
+        assert_eq!((a.next, a.drift.as_deref()), (None, Some("kept")));
+
+        let repo = write_index(&repo, src);
+        let mut set = update("auth");
+        set.next = Some("new".to_owned());
+        update_segment(&repo, &set).unwrap();
+        let a = reload(&repo).index.arrows[&seg("auth")].clone();
+        assert_eq!(
+            (a.next.as_deref(), a.drift.as_deref()),
+            (Some("new"), Some("kept"))
+        );
+        assert!(!read_index(&repo).contains("line one"));
+    }
+
+    #[test]
+    fn scalar_with_value_on_next_line_is_replaced_not_duplicated() {
+        let (_dir, repo) = fixture_repo();
+        let src = "schema_version: 2
+arrows:
+  auth:
+    status: MAPPED
+    detail: auth.md
+    next:
+      folded value
+";
+        let repo = write_index(&repo, src);
+        let mut set = update("auth");
+        set.next = Some("fresh".to_owned());
+        update_segment(&repo, &set).unwrap();
+        assert_eq!(read_index(&repo).matches("next:").count(), 1);
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("auth")].next.as_deref(),
+            Some("fresh")
+        );
+    }
+
+    #[test]
+    fn header_with_comment_and_taxonomy_namesake_is_matched_in_arrows_only() {
+        let (_dir, repo) = fixture_repo();
+        let src = "schema_version: 2
+taxonomy:
+  auth:
+    - billing
+arrows:
+  auth:   # the auth segment
+    status: MAPPED
+    detail: auth.md
+  billing:
+    status: OK
+    detail: billing.md
+";
+        let repo = write_index(&repo, src);
+        let mut input = update("auth");
+        input.status = Some(Status::Audited);
+        update_segment(&repo, &input).unwrap();
+
+        let after = reload(&repo);
+        assert_eq!(after.index.arrows[&seg("auth")].status, Status::Audited);
+        assert_eq!(after.index.taxonomy["auth"], vec![seg("billing")]);
+    }
+
+    #[test]
+    fn crlf_files_stay_crlf() {
+        let (_dir, repo) = fixture_repo();
+        let crlf = read_index(&repo).replace('\n', "\r\n");
+        let repo = write_index(&repo, &crlf);
+
+        let mut input = update("auth");
+        input.status = Some(Status::Audited);
+        input.next = Some("go".to_owned());
+        update_segment(&repo, &input).unwrap();
+
+        let after = read_index(&repo);
+        assert_eq!(
+            after.matches('\n').count(),
+            after.matches("\r\n").count(),
+            "{after:?}"
+        );
+        assert!(after.contains("status: AUDITED\r\n"));
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("auth")].status,
+            Status::Audited
+        );
+    }
+
+    #[test]
+    fn missing_header_is_an_error_and_writes_nothing() {
+        let (_dir, repo) = fixture_repo();
+        let src = "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n";
+        let trimmed = write_index(&repo, src);
+        // `repo` still believes billing exists; the file no longer has it.
+        let mut input = update("billing");
+        input.status = Some(Status::Ok);
+        let err = update_segment(&repo, &input).unwrap_err();
+        assert!(
+            matches!(&err, EditError::SegmentNotFound(s) if s == "billing"),
+            "{err:?}"
+        );
+        assert_eq!(read_index(&trimmed), src);
+    }
+
+    #[test]
+    fn detail_needing_quotes_round_trips() {
+        let (_dir, repo) = fixture_repo();
+        let mut input = add("odd");
+        input.detail = "'odd.md".to_owned();
+        add_segment(&repo, &input).unwrap();
+        assert_eq!(
+            reload(&repo).index.arrows[&seg("odd")].detail.to_str(),
+            Some("'odd.md")
+        );
+    }
+
+    #[test]
+    fn yaml_scalar_quotes_leading_indicators_and_control_chars() {
+        for v in [
+            "'x", "\"x", "-x", "?x", "%x", "@x", "`x", " x", "x ", "a\tb", "true", "null", "12",
+        ] {
+            assert!(
+                yaml_scalar(v).starts_with('"'),
+                "{v:?} -> {}",
+                yaml_scalar(v)
+            );
+        }
+        assert_eq!(yaml_scalar("a\tb"), "\"a\\tb\"");
+        assert_eq!(yaml_scalar("auth/overview.md"), "auth/overview.md");
+    }
+
+    #[test]
+    fn add_segment_with_parent_appends_to_parent_children() {
+        let (_dir, repo) = fixture_repo();
+        let mut input = add("login");
+        input.parent = Some(seg("auth"));
+        add_segment(&repo, &input).unwrap();
+        let after = reload(&repo);
+        assert_eq!(
+            after.index.arrows[&seg("auth")].children,
+            vec![seg("login")]
+        );
+        assert_eq!(after.index.arrows[&seg("login")].parent, Some(seg("auth")));
+    }
+
+    #[test]
+    fn add_segment_adopting_a_child_detaches_it_from_its_old_parent() {
+        let (_dir, repo) = fixture_repo();
+        let mut first = add("old");
+        first.children = vec![seg("auth")];
+        add_segment(&repo, &first).unwrap();
+
+        let repo = reload(&repo);
+        let mut second = add("new");
+        second.children = vec![seg("auth")];
+        add_segment(&repo, &second).unwrap();
+
+        let after = reload(&repo);
+        assert_eq!(after.index.arrows[&seg("old")].children, []);
+        assert_eq!(after.index.arrows[&seg("auth")].parent, Some(seg("new")));
+        assert_eq!(after.index.arrows[&seg("new")].children, vec![seg("auth")]);
+    }
+
+    #[test]
+    fn add_segment_into_empty_flow_mapping_arrows() {
+        let (_dir, repo) = fixture_repo();
+        let repo = write_index(&repo, "schema_version: 2\narrows: {}\n");
+        add_segment(&repo, &add("first")).unwrap();
+        assert!(reload(&repo).index.arrows.contains_key(&seg("first")));
+    }
+
+    #[test]
+    fn detail_escaping_the_repo_is_rejected() {
+        let (dir, repo) = fixture_repo();
+        let before = read_index(&repo);
+        for bad in ["../../../x.md", "/tmp/abs-x.md", "../../..", ""] {
+            let mut input = add("evil");
+            input.detail = bad.to_owned();
+            let err = add_segment(&repo, &input).unwrap_err();
+            assert!(
+                matches!(err, EditError::InvalidDetail(_)),
+                "{bad:?}: {err:?}"
+            );
+        }
+        assert_eq!(read_index(&repo), before);
+        assert!(!dir.path().join("../x.md").exists());
+    }
+
+    #[test]
+    fn detail_climbing_into_the_intent_tree_is_allowed() {
+        let (_dir, repo) = fixture_repo();
+        let mut input = add("deep");
+        input.detail = "../intent/deep/deep-design.md".to_owned();
+        add_segment(&repo, &input).unwrap();
+        assert!(repo.root.join("docs/intent/deep/deep-design.md").exists());
+    }
+
+    #[test]
+    fn remove_connection_reads_the_file_not_the_stale_snapshot() {
+        let (_dir, repo) = fixture_repo();
+        // Another tool adds pay to auth.blocks after the repo was loaded.
+        let raw = read_index(&repo).replace("blocks: [billing]", "blocks: [billing, pay]");
+        std::fs::write(repo.root.join("docs/arrows/index.yaml"), raw).unwrap();
+
+        remove_connection(&repo, ConnectionKind::Blocks, &seg("auth"), &seg("billing")).unwrap();
+
+        assert!(read_index(&repo).contains("blocks: [pay]"));
+    }
+
+    #[test]
+    fn removing_a_connection_that_does_not_exist_is_an_error() {
+        let (_dir, repo) = fixture_repo();
+        let before = read_index(&repo);
+        let err = remove_connection(&repo, ConnectionKind::Blocks, &seg("billing"), &seg("auth"))
+            .unwrap_err();
+        assert!(
+            matches!(err, EditError::ConnectionNotFound { .. }),
+            "{err:?}"
+        );
+        assert_eq!(read_index(&repo), before);
+    }
+
+    #[test]
+    fn atomic_write_leaves_no_temp_files_and_uses_distinct_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("f.yaml");
+        atomic_write(&target, "one").unwrap();
+        atomic_write(&target, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["f.yaml"]);
+        assert_ne!(temp_path(&target), temp_path(&target));
+    }
+
+    #[test]
+    fn add_segment_scaffold_failure_leaves_index_untouched() {
+        let (_dir, repo) = fixture_repo();
+        let before = read_index(&repo);
+        // A file where the intent directory must go makes scaffolding fail.
+        std::fs::write(repo.root.join("docs/intent/payments"), "in the way").unwrap();
+        let err = add_segment(&repo, &add("payments")).unwrap_err();
+        assert!(matches!(err, EditError::Io(_)), "{err:?}");
+        assert_eq!(read_index(&repo), before);
+    }
+
+    #[test]
+    fn add_spec_rejects_empty_or_multiline_text() {
+        let (_dir, repo) = fixture_repo();
+        let path = repo.root.join("docs/intent/auth/auth-specs.md");
+        let before = std::fs::read_to_string(&path).unwrap();
+        for bad in ["", "   ", "two\nlines", "cr\rhere"] {
+            let err = add_spec(&repo, &seg("auth"), &spec("AUTH-009"), bad).unwrap_err();
+            assert!(
+                matches!(err, EditError::InvalidSpecText(_)),
+                "{bad:?}: {err:?}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn insert_into_arrows_without_arrows_key_is_an_error() {
+        let err = insert_into_arrows("schema_version: 2\n", "  a:").unwrap_err();
+        assert!(matches!(err, EditError::InvalidIndex(_)), "{err:?}");
+    }
+
+    #[test]
+    fn list_field_reads_inline_and_block_forms() {
+        assert_eq!(
+            list_field(BLOCK_FORM, "auth", "blocks").unwrap(),
+            ["billing", "pay"]
+        );
+        assert_eq!(
+            list_field("arrows:\n  a:\n    blocks: [x, \"y\"]\n", "a", "blocks").unwrap(),
+            ["x", "y"]
+        );
+        assert_eq!(
+            list_field(BLOCK_FORM, "pay", "blocks").unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(matches!(
+            list_field(BLOCK_FORM, "nope", "blocks"),
+            Err(EditError::SegmentNotFound(_))
+        ));
+    }
+
+    // ── pure helpers ────────────────────────────────────────────────────────
+
+    #[test]
+    fn yaml_scalar_quotes_only_when_needed() {
+        assert_eq!(yaml_scalar("plain"), "plain");
+        assert_eq!(yaml_scalar("a: b"), "\"a: b\"");
+        assert_eq!(yaml_scalar("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(yaml_scalar("-x"), "\"-x\"");
+        assert_eq!(yaml_scalar(""), "\"\"");
+    }
+
+    #[test]
+    fn build_segment_block_renders_optional_fields() {
+        let block = build_segment_block(
+            "a",
+            "MAPPED",
+            "a:b.md",
+            &[seg("x"), seg("y")],
+            &[seg("c")],
+            Some("p"),
+        );
+        assert_eq!(
+            block,
+            "  a:\n    status: MAPPED\n    detail: \"a:b.md\"\n    blocks: [x, y]\n    children: [c]\n    parent: p"
+        );
+    }
+
+    #[test]
+    fn insert_into_arrows_appends_when_arrows_is_last() {
+        let out = insert_into_arrows("schema_version: 2\narrows:\n  a:\n    status: OK\n", "  b:")
+            .unwrap();
+        assert_eq!(
+            out,
+            "schema_version: 2\narrows:\n  a:\n    status: OK\n  b:\n"
+        );
+    }
+
+    #[test]
+    fn patch_segment_scalar_adds_replaces_and_removes() {
+        let src = "arrows:\n  a:\n    status: OK\n  b:\n    status: OK\n";
+        let added = patch_segment_scalar(src, "a", "next", Some("go")).unwrap();
+        assert_eq!(
+            added,
+            "arrows:\n  a:\n    status: OK\n    next: go\n  b:\n    status: OK\n"
+        );
+        let replaced = patch_segment_scalar(&added, "a", "next", Some("stop")).unwrap();
+        assert!(replaced.contains("    next: stop\n"));
+        assert_eq!(
+            patch_segment_scalar(&replaced, "a", "next", None).unwrap(),
+            src
+        );
+        assert!(matches!(
+            patch_segment_scalar(src, "zzz", "next", Some("x")),
+            Err(EditError::SegmentNotFound(s)) if s == "zzz"
+        ));
+    }
+
+    #[test]
+    fn patch_segment_inline_array_sets_and_clears() {
+        let src = "arrows:\n  a:\n    status: OK\n";
+        let set = patch_segment_inline_array(src, "a", "blocks", &["x", "y"]).unwrap();
+        assert!(set.contains("    blocks: [x, y]\n"));
+        assert_eq!(
+            patch_segment_inline_array(&set, "a", "blocks", &[]).unwrap(),
+            src
+        );
+    }
+
+    #[test]
+    fn derive_prefix_from_id_needs_trailing_number() {
+        assert_eq!(
+            derive_prefix_from_id("AUTH-UI-042").as_deref(),
+            Some("AUTH-UI")
+        );
+        assert_eq!(derive_prefix_from_id("AUTH-UI"), None);
+        assert_eq!(derive_prefix_from_id("AUTH"), None);
+    }
+}
