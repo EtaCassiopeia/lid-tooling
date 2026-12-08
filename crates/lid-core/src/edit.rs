@@ -627,8 +627,13 @@ impl Text {
             field_indent: sindent + 2,
         };
         let mut seen_field = false;
-        for i in header + 1..arrows_end {
-            let l = &self.lines[i];
+        for (i, l) in self
+            .lines
+            .iter()
+            .enumerate()
+            .take(arrows_end)
+            .skip(header + 1)
+        {
             if is_blank(l) {
                 continue;
             }
@@ -672,8 +677,7 @@ impl Text {
                 && key_of(l.trim_start()).is_some_and(|(k, _)| k == field)
         })?;
         let mut last = start;
-        for i in start + 1..b.end {
-            let l = &self.lines[i];
+        for (i, l) in self.lines.iter().enumerate().take(b.end).skip(start + 1) {
             if is_blank(l) {
                 continue;
             }
