@@ -100,23 +100,28 @@ class LanguageFeaturesTest {
     @Test
     @Order(12)
     fun findReferencesListsEveryCitation() {
+        val expected = listOf("src/auth.ts", "src/session.rs", "tests/auth.test.ts", "src/Auth.java", "src/Login.kt")
         open(specs, "AUTH-001", shift = 2)
         action("FindUsages")
-        val files = waitFor("usages of AUTH-001") {
-            js(
-                """
-                var uv = com.intellij.usages.UsageViewManager.getInstance(project).getSelectedUsageView();
-                var out = [];
-                if (uv != null) {
-                    var it = uv.getUsages().iterator();
-                    while (it.hasNext()) { var u = it.next(); if (u.getFile) { out.push(rel(u.getFile())); } }
-                }
-                out.sort().join('\n');
-                """.trimIndent(),
-            ).takeIf { it.isNotBlank() }
-        }.lines().toSet()
-        for (f in listOf("src/auth.ts", "src/session.rs", "tests/auth.test.ts", "src/Auth.java", "src/Login.kt")) {
-            assertTrue(f in files, "$f missing from usages: $files")
+        // Usages arrive in the view one by one: wait for all of them.
+        var seen = emptySet<String>()
+        try {
+            waitUntil("usages of AUTH-001 in every citing file") {
+                seen = js(
+                    """
+                    var uv = com.intellij.usages.UsageViewManager.getInstance(project).getSelectedUsageView();
+                    var out = [];
+                    if (uv != null) {
+                        var it = uv.getUsages().iterator();
+                        while (it.hasNext()) { var u = it.next(); if (u.getFile) { out.push(rel(u.getFile())); } }
+                    }
+                    out.sort().join('\n');
+                    """.trimIndent(),
+                ).lines().toSet()
+                seen.containsAll(expected)
+            }
+        } catch (e: AssertionError) {
+            throw AssertionError("usages missing ${expected - seen}; got $seen", e)
         }
     }
 
@@ -201,7 +206,7 @@ class LanguageFeaturesTest {
 
     // ── helpers ──────────────────────────────────────────────────────────
 
-    private fun write(body: String) = run(
+    private fun write(body: String) = Ide.writeSafe(
         """
         com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project, new java.lang.Runnable({ run: function() {
             $body
