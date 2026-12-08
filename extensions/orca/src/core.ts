@@ -192,6 +192,11 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
     orca.hooks.on('agent.tool.after', () => {
       scheduleCheck()
     }),
+    // Chat agents fire no tool hooks; they only report status. Re-check when an agent
+    // stops (done, blocked, waiting) rather than on every update while it works.
+    orca.events.on('agent.status.changed', (event) => {
+      if (event.state !== 'working') scheduleCheck()
+    }),
 
     orca.commands.register('lid.check', async () => {
       const resolved = await resolve()

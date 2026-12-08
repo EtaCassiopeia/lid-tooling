@@ -4,7 +4,7 @@ import { activateWith, insideWorkspace, type Deps } from './core'
 
 const ROOT = '/work/shop'
 const WS = 'proj::/work/shop'
-const CAPS = ['workspace:read', 'workspace:write', 'terminal:send']
+const CAPS = ['workspace:read', 'workspace:write', 'terminal:send', 'agent:read']
 const GRAPH = { nodes: [{ id: 'auth', label: 'auth', status: 'MAPPED' }], edges: [], clusters: {} }
 const CLEAN = JSON.stringify({ summary: { by_severity: {} } })
 
@@ -204,6 +204,52 @@ test('a save and an agent tool call re-run the check without touching the save',
   const event = { workspaceId: WS, path: 'src/a.rs', text: 'fn main() {}' }
   assert.deepEqual(await worker.hooks.fire('editor.save.before', event), { kind: 'continue', event })
   await worker.hooks.fire('agent.tool.after', { agent: 'claude', workspaceId: WS, tool: 'Edit', input: {} })
+  await tick()
+  assert.equal(checked.length, before + 1)
+})
+
+const status = (state: 'working' | 'done' | 'blocked' | 'waiting') => ({ workspaceId: WS, paneKey: 'chat:s1', state, receivedAt: 1 })
+
+test('a chat agent finishing its turn re-runs the check', async () => {
+  const { mount, checked } = setup()
+  const worker = await mount()
+  await tick()
+  const before = checked.length
+  await worker.emit('agent.status.changed', status('done'))
+  await tick()
+  assert.equal(checked.length, before + 1)
+})
+
+for (const state of ['blocked', 'waiting'] as const) {
+  test(`an agent stopping with status ${state} re-runs the check`, async () => {
+    const { mount, checked } = setup()
+    const worker = await mount()
+    await tick()
+    const before = checked.length
+    await worker.emit('agent.status.changed', status(state))
+    await tick()
+    assert.equal(checked.length, before + 1)
+  })
+}
+
+test('agent status while working does not re-run the check', async () => {
+  const { mount, checked } = setup()
+  const worker = await mount()
+  await tick()
+  const before = checked.length
+  await worker.emit('agent.status.changed', status('working'))
+  await tick()
+  assert.equal(checked.length, before)
+})
+
+test('a burst of finished statuses runs one check', async () => {
+  const { mount, checked } = setup()
+  const worker = await mount()
+  await tick()
+  const before = checked.length
+  await worker.emit('agent.status.changed', status('done'))
+  await worker.emit('agent.status.changed', status('done'))
+  await worker.emit('agent.status.changed', status('done'))
   await tick()
   assert.equal(checked.length, before + 1)
 })

@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "lid",
   "name": "LID",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Linked-Intent Development: offers the lid-mcp server to every agent Orca launches, shows the arrow graph in an Intent Navigator panel and the lidc check result in the status bar. Needs lid-mcp and lidc on PATH.",
   "author": {
     "name": "lid-tooling",
@@ -51,6 +51,9 @@
     "events": [
       {
         "on": "workspace.changed"
+      },
+      {
+        "on": "agent.status.changed"
       }
     ],
     "hooks": [
@@ -71,6 +74,9 @@
     },
     {
       "kind": "terminal:send"
+    },
+    {
+      "kind": "agent:read"
     }
   ]
 }
