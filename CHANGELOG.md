@@ -8,6 +8,20 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- The Intent Navigator's protocol in `lid-lsp`, for any client that draws
+  the project graph. `lid/graph` (request, params `{ "root"?: <file URI> }`,
+  always an object) returns `{ version, statuses, nodes, edges, clusters }`,
+  or a JSON-RPC error with the load error's message when there is no LID
+  project. Edits go through `workspace/executeCommand` with one object
+  argument: `lid.navigator.addSegment`, `lid.navigator.updateSegment`,
+  `lid.navigator.removeConnection`, `lid.navigator.addSpec` and
+  `lid.navigator.setSpecStatus`. They follow `lidc`'s rules, keep
+  `index.yaml` comments, and return `{ "message": … }`; a validation failure
+  is `InvalidParams` and a failed write `InternalError`. After every reload
+  of the repo (startup, a save, a file changed on disk) and every command,
+  the server sends a `lid/graphChanged` notification with `{}` params;
+  re-request `lid/graph`. `initialize` advertises the commands and
+  `capabilities.experimental.lidNavigator.version` (`1`).
 - The findings count in the status bar, in VS Code and IntelliJ: the
   result of the last full `lidc check`, such as `LID: 2 errors, 2 warnings`,
   or a check mark when clean, updated on save rather than as you type. A
