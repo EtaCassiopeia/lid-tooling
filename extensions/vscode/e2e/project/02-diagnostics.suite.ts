@@ -2,7 +2,7 @@
 // The expected findings mirror `lidc check` on the fixture:
 //   src/auth.ts:6           AUTH-999 is not a known spec   (reverse-orphan)
 //   auth-specs.md AUTH-004  [x] with no test citation       (coverage)
-//   auth-specs.md AUTH-002  [ ] but cited from code         (spec-status)
+//   auth-specs.md AUTH-002  [ ] but cited from code         (spec-status-counts)
 
 import * as assert from 'assert';
 
@@ -103,5 +103,27 @@ suite('diagnostics', () => {
             await vscode.workspace.fs.writeFile(specs, Buffer.from(before));
         }
         await waitFor('diagnostic back after restoring the spec file', () => lidDiagnostics('src/auth.ts').length === 1);
+    });
+
+    test('every lidc check finding shows up: a typo in index.yaml is an error', async () => {
+        const INDEX = 'docs/arrows/index.yaml';
+        const editor = await open(INDEX);
+        const doc = editor.document;
+        const line = [...Array(doc.lineCount).keys()].find((i) => doc.lineAt(i).text.trim() === 'blocks: [billing]');
+        assert.ok(line !== undefined, 'fixture has `blocks: [billing]`');
+        const original = doc.lineAt(line).text;
+        await editor.edit((e) => e.replace(doc.lineAt(line).range, original.replace('billing', 'bilming')));
+        await doc.save();
+        try {
+            const d = await waitFor('schema error on index.yaml', () =>
+                lidDiagnostics(INDEX).find((x) => x.code === 'schema'),
+            );
+            assert.strictEqual(d.severity, vscode.DiagnosticSeverity.Error);
+            assert.match(d.message, /bilming/);
+        } finally {
+            await editor.edit((e) => e.replace(doc.lineAt(line).range, original));
+            await doc.save();
+        }
+        await waitFor('schema error cleared', () => !lidDiagnostics(INDEX).some((x) => x.code === 'schema'));
     });
 });

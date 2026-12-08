@@ -47,16 +47,16 @@ suite('quick fixes', () => {
 
     test('an open spec with citations can be marked implemented', async () => {
         const doc = (await open(SPECS)).document;
-        const diag = await waitFor('spec-status diagnostic', () =>
-            lidDiagnostics(SPECS).find((d) => d.code === 'spec-status'),
+        const diag = await waitFor('spec-status-counts diagnostic', () =>
+            lidDiagnostics(SPECS).find((d) => d.code === 'spec-status-counts'),
         );
         const line = diag.range.start.line;
         const action = (await quickFixes(doc, diag)).find((a) => /^Mark \S+ implemented$/.test(a.title));
         await apply(action);
 
         assert.match(doc.lineAt(line).text, /^- \[x\] \*\*/);
-        await waitFor('spec-status diagnostic clears', () =>
-            lidDiagnostics(SPECS).every((d) => !(d.code === 'spec-status' && d.range.start.line === line)),
+        await waitFor('spec-status-counts diagnostic clears', () =>
+            lidDiagnostics(SPECS).every((d) => !(d.code === 'spec-status-counts' && d.range.start.line === line)),
         );
     });
 });

@@ -39,6 +39,9 @@ class LanguageFeaturesTest {
     private fun lidProblems(rel: String) =
         highlights(rel).filter { it.severity == "ERROR" || it.severity == "WARNING" || it.severity == "WEAK WARNING" }
 
+    /** A status-drift warning (open spec cited from code) on [line] of the spec file. */
+    private fun drift(line: Int) = lidProblems(specs).any { it.line == line && it.description.contains("is marked `[ ]`") }
+
     // ── Diagnostics ───────────────────────────────────────────────────────
 
     @ParameterizedTest(name = "unknown citation is an error in {0}")
@@ -83,7 +86,7 @@ class LanguageFeaturesTest {
     @Order(4)
     fun statusQuickFixMarksASpecImplemented() {
         open(specs, "AUTH-002")
-        waitUntil("drift on AUTH-002") { lidProblems(specs).any { it.line == 6 } }
+        waitUntil("drift on AUTH-002") { drift(6) }
         // LSP4IJ registers its code actions as quick fixes on the highlight;
         // they load lazily, so ask each for its text until ours shows up.
         // Loading blocks the calling thread until the server answers, so
@@ -146,7 +149,9 @@ class LanguageFeaturesTest {
         )
         try {
             waitUntil("AUTH-002 marked implemented") { Ide.read(specs).contains("- [x] **AUTH-002**") }
-            waitUntil("drift on AUTH-002 cleared") { lidProblems(specs).none { it.line == 6 } }
+            // Implemented and cited from code only: drift gives way to a coverage
+            // warning (no test cites it), as in `lidc check`.
+            waitUntil("drift on AUTH-002 cleared") { !drift(6) }
         } finally {
             if (Ide.read(specs).contains("- [x] **AUTH-002**")) {
                 replaceInDocument(specs, "- [x] **AUTH-002**", "- [ ] **AUTH-002**")
@@ -155,7 +160,31 @@ class LanguageFeaturesTest {
             // and an unsaved buffer turns that into a modal conflict dialog.
             Ide.saveAll()
         }
-        waitUntil("drift on AUTH-002 back after revert") { lidProblems(specs).any { it.line == 6 } }
+        waitUntil("drift on AUTH-002 back after revert") { drift(6) }
+    }
+
+    @Test
+    @Order(5)
+    fun aTypoInTheIndexIsAnError() {
+        // Every `lidc check` finding is published, not just citations: a
+        // segment the index does not define is a schema error.
+        val index = "docs/arrows/index.yaml"
+        open(index)
+        replaceInDocument(index, "blocks: [billing]", "blocks: [bilming]")
+        Ide.saveAll()
+        try {
+            waitUntil("schema error on $index") {
+                lidProblems(index).any { it.severity == "ERROR" && it.description.contains("bilming") }
+            }
+        } finally {
+            if (Ide.read(index).contains("bilming")) {
+                replaceInDocument(index, "blocks: [bilming]", "blocks: [billing]")
+            }
+            // Leave nothing unsaved: an unsaved buffer turns a later
+            // on-disk write into a modal conflict dialog.
+            Ide.saveAll()
+        }
+        waitUntil("schema error cleared") { lidProblems(index).none { it.description.contains("bilming") } }
     }
 
     // ── Hover / definition / references / completion ─────────────────────

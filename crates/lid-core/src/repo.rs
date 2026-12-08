@@ -55,6 +55,18 @@ pub struct LidRepo {
 }
 
 impl LidRepo {
+    /// The repo root at or above `start`: the nearest directory holding
+    /// `docs/arrows/index.yaml`. Lets a caller place an error from
+    /// [`LidRepo::discover`] when loading the repo itself failed.
+    ///
+    /// # Errors
+    ///
+    /// [`LidError::NotALidRepo`] when there is none, [`LidError::Io`]
+    /// when `start` cannot be resolved.
+    pub fn find_root(start: &Path) -> Result<PathBuf> {
+        find_root(start)
+    }
+
     /// Discover and load a LID repository.
     ///
     /// Walks upward from `start` looking for `docs/arrows/index.yaml`, then

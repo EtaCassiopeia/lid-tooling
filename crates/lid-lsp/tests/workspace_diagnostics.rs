@@ -1,0 +1,389 @@
+//! End-to-end: every `lidc check` finding is published as a diagnostic on
+//! its file, open or not, and stays in step with saves, load errors and the
+//! per-buffer producers.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+fn frame(body: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = write!(out, "Content-Length: {}\r\n\r\n", body.len());
+    out.extend_from_slice(body.as_bytes());
+    out
+}
+
+/// One framed message, or `None` at EOF.
+fn read_framed_message<R: Read>(reader: &mut R) -> Option<String> {
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        if reader.read(&mut byte).ok()? == 0 {
+            return None;
+        }
+        buf.push(byte[0]);
+        if buf.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let headers = String::from_utf8_lossy(&buf).to_string();
+    let length: usize = headers
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length:").map(str::trim))?
+        .parse()
+        .ok()?;
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).ok()?;
+    String::from_utf8(body).ok()
+}
+
+fn uri(path: &Path) -> String {
+    format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+}
+
+/// A running server, with every message it sends parsed onto `rx`.
+struct Session {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+    /// The last diagnostics published for each URI.
+    latest: RefCell<HashMap<String, Vec<Value>>>,
+}
+
+impl Session {
+    /// Start the server and initialize it with `root` as the workspace.
+    fn start(root: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lid-lsp"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn lid-lsp");
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(msg) = read_framed_message(&mut stdout) {
+                if tx.send(serde_json::from_str(&msg).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut s = Self {
+            child,
+            stdin,
+            rx,
+            latest: RefCell::new(HashMap::new()),
+        };
+        s.send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"capabilities": {}, "rootUri": uri(root)}}));
+        // The server drops notifications that arrive before `initialize`
+        // has been answered.
+        loop {
+            let msg = s.rx.recv_timeout(TIMEOUT).expect("initialize response");
+            if msg["id"] == 1 {
+                break;
+            }
+        }
+        s.notify("initialized", &json!({}));
+        s
+    }
+
+    fn send(&mut self, msg: &Value) {
+        self.stdin.write_all(&frame(&msg.to_string())).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: &Value) {
+        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    /// Wait for a `publishDiagnostics` on `path` whose diagnostics satisfy
+    /// `want`, and return them.
+    fn wait_publish(&self, path: &Path, what: &str, want: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let target = uri(path);
+        let deadline = Instant::now() + TIMEOUT;
+        let mut last = None;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(msg) = self.rx.recv_timeout(left) else {
+                panic!("timeout waiting for {what} on {target}; last publish: {last:?}");
+            };
+            let Some(diags) = self.record(&msg) else {
+                continue;
+            };
+            if msg["params"]["uri"] != target.as_str() {
+                continue;
+            }
+            if want(&diags) {
+                return diags;
+            }
+            last = Some(diags);
+        }
+    }
+
+    /// Remember a `publishDiagnostics`, and return its diagnostics.
+    fn record(&self, msg: &Value) -> Option<Vec<Value>> {
+        if msg["method"] != "textDocument/publishDiagnostics" {
+            return None;
+        }
+        let diags = msg["params"]["diagnostics"].as_array()?.clone();
+        let uri = msg["params"]["uri"].as_str()?.to_owned();
+        self.latest.borrow_mut().insert(uri, diags.clone());
+        Some(diags)
+    }
+
+    /// Like [`Self::wait_publish`], but satisfied by a publish already seen.
+    fn wait_state(&self, path: &Path, what: &str, want: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let seen = self.latest.borrow().get(&uri(path)).cloned();
+        if let Some(diags) = seen.filter(|d| want(d)) {
+            return diags;
+        }
+        self.wait_publish(path, what, want)
+    }
+
+    /// Every `publishDiagnostics` on `path` within `window`.
+    fn publishes_within(&self, path: &Path, window: Duration) -> usize {
+        let target = uri(path);
+        let deadline = Instant::now() + window;
+        let mut n = 0;
+        while let Ok(msg) = self
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            if self.record(&msg).is_some() && msg["params"]["uri"] == target.as_str() {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn save(&mut self, path: &Path) {
+        self.notify(
+            "textDocument/didSave",
+            &json!({"textDocument": {"uri": uri(path)}}),
+        );
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn codes(diags: &[Value]) -> Vec<&str> {
+    diags.iter().filter_map(|d| d["code"].as_str()).collect()
+}
+
+fn has(code: &str) -> impl Fn(&[Value]) -> bool + '_ {
+    move |d| codes(d).contains(&code)
+}
+
+const CYCLIC_INDEX: &str = "\
+schema_version: 2
+arrows:
+  a:
+    status: MAPPED
+    detail: a.md
+    blocks: [b]
+    blockedBy: [b]
+  b:
+    status: MAPPED
+    detail: b.md
+    blocks: [a]
+    blockedBy: [a]
+";
+
+const ACYCLIC_INDEX: &str = "\
+schema_version: 2
+arrows:
+  a:
+    status: MAPPED
+    detail: a.md
+    blocks: [b]
+    blockedBy: []
+  b:
+    status: MAPPED
+    detail: b.md
+    blocks: []
+    blockedBy: [a]
+";
+
+/// Write the files of [`repo_with_problems`] under `root`.
+fn write_problems(root: &Path) {
+    fs::create_dir_all(root.join("docs/arrows")).unwrap();
+    fs::write(root.join("docs/arrows/index.yaml"), CYCLIC_INDEX).unwrap();
+    fs::write(
+        root.join("docs/arrows/a.md"),
+        "# Arrow: a\n\n## References\n\n### LLD\n- docs/intent/a/missing-design.md\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/arrows/b.md"),
+        "# Arrow: b\n\n## References\n",
+    )
+    .unwrap();
+}
+
+/// A repo whose index has a `blocks` cycle and whose arrow doc `a.md`
+/// references a missing file.
+fn repo_with_problems() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    write_problems(&root);
+    (dir, root)
+}
+
+#[test]
+fn findings_are_published_on_their_files_without_opening_them() {
+    let (_dir, root) = repo_with_problems();
+    let index = root.join("docs/arrows/index.yaml");
+    let arrow = root.join("docs/arrows/a.md");
+    let mut s = Session::start(&root);
+
+    let diags = s.wait_publish(&index, "a dag finding", has("dag"));
+    let dag = diags.iter().find(|d| d["code"] == "dag").unwrap();
+    assert_eq!(dag["source"], "lid-lsp");
+    s.wait_state(
+        &arrow,
+        "a reference-coherence finding",
+        has("reference-coherence"),
+    );
+
+    // The cycle is fixed on disk: the index is republished without it.
+    fs::write(&index, ACYCLIC_INDEX).unwrap();
+    s.save(&index);
+    s.wait_publish(&index, "the dag finding cleared", |d| !has("dag")(d));
+
+    // The index no longer loads: one load error replaces every finding.
+    fs::write(
+        &index,
+        ACYCLIC_INDEX.replacen("status: MAPPED", "status: MAPPEDX", 1),
+    )
+    .unwrap();
+    s.save(&index);
+    let diags = s.wait_publish(&index, "a load error", has("load"));
+    assert_eq!(codes(&diags), vec!["load"], "{diags:?}");
+    assert_eq!(diags[0]["severity"], 1);
+    assert!(
+        diags[0]["range"]["start"]["line"].as_u64().unwrap() > 0,
+        "{diags:?}"
+    );
+    s.wait_state(&arrow, "the arrow doc cleared", <[Value]>::is_empty);
+}
+
+#[test]
+fn an_open_buffer_owns_its_reverse_orphan_findings() {
+    let (_dir, root) = repo_with_problems();
+    let src = root.join("src/x.rs");
+    fs::create_dir_all(src.parent().unwrap()).unwrap();
+    let text = "// @spec UNKNOWN-1\n";
+    fs::write(&src, text).unwrap();
+    let mut s = Session::start(&root);
+
+    // Closed: the full check's finding.
+    s.wait_publish(&src, "the on-disk reverse orphan", has("reverse-orphan"));
+
+    // Open: the buffer producer's, exactly once.
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {"uri": uri(&src), "languageId": "rust", "version": 1, "text": text}}),
+    );
+    let diags = s.wait_publish(&src, "the buffer reverse orphan", has("reverse-orphan"));
+    assert_eq!(codes(&diags), vec!["reverse-orphan"], "{diags:?}");
+
+    // Fixed in the buffer but not on disk: nothing, despite the full check.
+    s.notify(
+        "textDocument/didChange",
+        &json!({"textDocument": {"uri": uri(&src), "version": 2}, "contentChanges": [{"text": "// fixed\n"}]}),
+    );
+    s.wait_publish(&src, "no diagnostics while edited", <[Value]>::is_empty);
+
+    // Closed again: back to the saved file's finding.
+    s.notify(
+        "textDocument/didClose",
+        &json!({"textDocument": {"uri": uri(&src)}}),
+    );
+    let diags = s.wait_publish(
+        &src,
+        "the on-disk reverse orphan again",
+        has("reverse-orphan"),
+    );
+    assert_eq!(codes(&diags), vec!["reverse-orphan"], "{diags:?}");
+}
+
+#[test]
+fn a_burst_of_saves_reloads_once() {
+    let (_dir, root) = repo_with_problems();
+    let index = root.join("docs/arrows/index.yaml");
+    let mut s = Session::start(&root);
+    s.wait_publish(&index, "the first load", has("dag"));
+    // Let anything else from the first load go by.
+    s.publishes_within(&index, Duration::from_millis(500));
+
+    // All three at once, so a slow runner cannot spread them past the
+    // debounce window.
+    let save = json!({"jsonrpc": "2.0", "method": "textDocument/didSave",
+        "params": {"textDocument": {"uri": uri(&index)}}})
+    .to_string();
+    let burst: Vec<u8> = (0..3).flat_map(|_| frame(&save)).collect();
+    s.stdin.write_all(&burst).unwrap();
+    s.stdin.flush().unwrap();
+    assert_eq!(s.publishes_within(&index, Duration::from_millis(5000)), 1);
+}
+
+#[test]
+fn files_are_published_as_the_client_spells_the_root() {
+    // On macOS the temp dir is `/var/...`, which resolves to
+    // `/private/var/...`; elsewhere both spellings may be the same.
+    let dir = tempfile::tempdir().unwrap();
+    let spelled = dir.path().to_path_buf();
+    let resolved = fs::canonicalize(&spelled).unwrap();
+    write_problems(&spelled);
+    let index = spelled.join("docs/arrows/index.yaml");
+    let mut s = Session::start(&spelled);
+
+    s.wait_publish(
+        &index,
+        "a dag finding under the client's spelling",
+        has("dag"),
+    );
+
+    // Open the arrow doc as the client spells it: it stays one file.
+    let arrow = spelled.join("docs/arrows/a.md");
+    let text = fs::read_to_string(&arrow).unwrap();
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {"uri": uri(&arrow), "languageId": "markdown", "version": 1, "text": text}}),
+    );
+    s.wait_state(
+        &arrow,
+        "the arrow doc's finding",
+        has("reference-coherence"),
+    );
+    s.publishes_within(&arrow, Duration::from_millis(500));
+    if resolved != spelled {
+        let latest = s.latest.borrow();
+        let stray: Vec<&String> = latest
+            .keys()
+            .filter(|u| u.starts_with(&uri(&resolved)))
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "published under the resolved root: {stray:?}"
+        );
+    }
+}

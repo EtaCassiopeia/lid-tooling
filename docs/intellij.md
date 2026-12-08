@@ -36,7 +36,7 @@ Install from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/32
 | **Find References** | `Alt+F7` on a spec definition — lists every source citation |
 | **Rename** | `Shift+F6` on a spec ID — renames across the spec file and all `@spec` citations |
 | **Completion** | Type `@spec ` — autocompletes from all known spec IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix |
-| **Diagnostics** | Squiggles on unknown `@spec` references; coverage warnings on spec lines |
+| **Diagnostics** | Every `lidc check` finding, on its file whether open or not, so the problem list matches `lidc check`: index typos and cycles, broken arrow-doc references, orphans, ID and prefix problems, decision-doc problems. Open files are checked as you type for unknown `@spec` references, uncovered specs and status drift. A file that stops the repo loading (say, `index.yaml` no longer parses) shows one `load` error |
 | **Citation counts** | A Code Vision entry above each spec line, e.g. `3 citations · 1 test` or `no citations`, counting code and test citations; click it to list them |
 | **Quick fixes** | From the intention menu (Alt+Enter): add an unknown `@spec` ID to the spec file whose prefix owns it; mark a cited open spec implemented, or an uncited implemented one open |
 | **Index navigation** | In `docs/arrows/index.yaml`: Ctrl+click or Go to Declaration on a `detail:` path opens the arrow doc, and on a segment ID goes to its key; Find Usages lists its mentions, and Quick Documentation shows the segment's status and spec counts. In arrow docs, the paths under `## References` are links |

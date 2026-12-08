@@ -76,3 +76,79 @@ pub enum LidError {
 
 /// Convenience alias for results carrying a [`LidError`].
 pub type Result<T, E = LidError> = core::result::Result<T, E>;
+
+impl LidError {
+    /// The file (and 1-based line, when known) this error points at, so an
+    /// editor can show it there. `None` when the error names no file;
+    /// callers pick a fallback rather than drop the error.
+    #[must_use]
+    pub fn location(&self) -> Option<crate::checks::Location> {
+        use crate::checks::Location;
+        match self {
+            Self::Io { path, .. } => Some(Location {
+                path: path.clone(),
+                line: None,
+            }),
+            Self::Yaml { path, source } => Some(Location {
+                path: path.clone(),
+                line: source.location().map(|l| l.line()),
+            }),
+            Self::Markdown { path, line, .. } => Some(Location {
+                path: path.clone(),
+                line: Some(*line),
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaml_errors_point_at_their_one_based_line() {
+        let source =
+            serde_yaml_ng::from_str::<std::collections::BTreeMap<String, u32>>("a: 1\nb: [\n")
+                .unwrap_err();
+        let line = source.location().unwrap().line();
+        let err = LidError::Yaml {
+            path: PathBuf::from("docs/arrows/index.yaml"),
+            source: Box::new(source),
+        };
+        let loc = err.location().unwrap();
+        assert_eq!(loc.path, PathBuf::from("docs/arrows/index.yaml"));
+        assert_eq!(loc.line, Some(line));
+        assert!(line >= 2, "1-based line of the unclosed list, got {line}");
+    }
+
+    #[test]
+    fn markdown_and_io_errors_carry_their_path() {
+        let md = LidError::Markdown {
+            path: PathBuf::from("a-specs.md"),
+            line: 7,
+            source: "bad".into(),
+        };
+        assert_eq!(md.location().unwrap().line, Some(7));
+        let io = LidError::Io {
+            path: PathBuf::from("x.md"),
+            source: io::Error::other("gone"),
+        };
+        let loc = io.location().unwrap();
+        assert_eq!((loc.path, loc.line), (PathBuf::from("x.md"), None));
+    }
+
+    #[test]
+    fn errors_without_a_file_have_no_location() {
+        let e = LidError::NotALidRepo {
+            start: PathBuf::from("/x"),
+        };
+        assert!(e.location().is_none());
+        let e = LidError::UnsupportedSchemaVersion {
+            found: 9,
+            supported: &[2],
+        };
+        assert!(e.location().is_none());
+    }
+}

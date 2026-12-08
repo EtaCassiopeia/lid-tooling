@@ -135,7 +135,8 @@ object Ide {
                 d.getLineNumber(h.getStartOffset()),
                 h.getSeverity().getName(),
                 k ? k.getExternalName() : '',
-                d.getText(new com.intellij.openapi.util.TextRange(h.getStartOffset(), h.getEndOffset())),
+                // A whole-line range ends after the newline: keep records on one line.
+                String(d.getText(new com.intellij.openapi.util.TextRange(h.getStartOffset(), h.getEndOffset()))).replace(/[\t\n]/g, ' '),
                 String(h.getDescription() || '').replace(/[\t\n]/g, ' '),
             ].join('\t'));
         }
