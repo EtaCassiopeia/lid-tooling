@@ -74,6 +74,29 @@ async function nodeIds(): Promise<string[]> {
     return driver.executeScript<string[]>('return window.__lidCy ? window.__lidCy.nodes().map(n => n.id()).sort() : []');
 }
 
+interface RenderedNode {
+    status: string;
+    next?: string;
+    drift?: string;
+    specItems?: { id?: string; marker: string }[];
+}
+
+/**
+ * The graph's data for a segment, as last rendered by the webview.
+ *
+ * A test that edits files must wait for this to show its edit before it returns.
+ * The edit comes back as a debounced refresh that rebuilds the side panel: element
+ * handles go stale, the add-spec form closes and typed text is lost. Left pending,
+ * that refresh lands in the middle of the next test.
+ */
+async function nodeData(id: string): Promise<RenderedNode | null> {
+    return driver.executeScript<RenderedNode | null>(
+        `const n = window.__lidCy && window.__lidCy.getElementById(arguments[0]);
+         return n && n.length ? n.data('nodeData') : null;`,
+        id,
+    );
+}
+
 describe('Intent Navigator (UI)', function () {
     this.timeout(120_000);
 
@@ -125,6 +148,7 @@ describe('Intent Navigator (UI)', function () {
         const select = await driver.findElement(By.css('#edit-status'));
         await select.findElement(By.css('option[value="AUDITED"]')).click();
         await waitUntil('index.yaml updated', () => /auth:\n\s+status: AUDITED/.test(read('docs/arrows/index.yaml')));
+        await waitUntil('navigator shows auth as AUDITED', async () => (await nodeData('auth'))?.status === 'AUDITED');
     });
 
     it('cycling a spec marker rewrites the spec line', async () => {
@@ -137,6 +161,9 @@ describe('Intent Navigator (UI)', function () {
             () => !read('docs/intent/auth/auth-specs.md').includes('- [ ] **AUTH-002**'),
         );
         assert.match(read('docs/intent/auth/auth-specs.md'), /- \[(x|D)\] \*\*AUTH-002\*\*/);
+        await waitUntil('navigator shows the new AUTH-002 marker', async () =>
+            (await nodeData('auth'))?.specItems?.some((i) => i.id === 'AUTH-002' && i.marker !== 'open') === true,
+        );
     });
 
     it('"+ Add spec" appends a spec line to the spec file', async () => {
@@ -146,6 +173,9 @@ describe('Intent Navigator (UI)', function () {
         await driver.findElement(By.css('#btn-submit-spec')).click();
         await waitUntil('AUTH-005 written', () =>
             read('docs/intent/auth/auth-specs.md').includes('**AUTH-005**: The system shall log logins.'),
+        );
+        await waitUntil('navigator shows AUTH-005', async () =>
+            (await nodeData('auth'))?.specItems?.some((i) => i.id === 'AUTH-005') === true,
         );
     });
 
@@ -158,6 +188,10 @@ describe('Intent Navigator (UI)', function () {
         await waitUntil('next/drift saved', () => {
             const y = read('docs/arrows/index.yaml');
             return y.includes('Add MFA') && y.includes('Lockout not enforced');
+        });
+        await waitUntil('navigator shows next and drift', async () => {
+            const auth = await nodeData('auth');
+            return auth?.next === 'Add MFA' && auth?.drift === 'Lockout not enforced';
         });
     });
 
