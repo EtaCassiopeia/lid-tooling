@@ -63,7 +63,7 @@ jobs:
           cache-dependency-path: extensions/vscode/package-lock.json
       - run: npm ci
       - name: Run the ${{ matrix.suite }} suite in VS Code
-        run: xvfb-run -a npm run test:${{ matrix.suite }}
+        run: for i in $(seq 10); do echo "== run $i"; xvfb-run -a npm run test:${{ matrix.suite }} || exit 1; done
 
   intellij:
     name: IntelliJ IDEA
