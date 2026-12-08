@@ -22,6 +22,15 @@
 //! generation counter, so a burst of events causes one reload and an older
 //! reload never overwrites a newer one.
 //!
+//! ## Navigator
+//!
+//! The Intent Navigator's protocol (see [`crate::navigator`]) rides on the
+//! same repo: `lid/graph` reads the current snapshot, and each
+//! `lid.navigator.*` command edits files on disk under `edit_lock`, then
+//! reloads through the path above, so diagnostics, `lid/checkSummary` and
+//! `lid/graphChanged` follow an edit as they follow any other change.
+//! `lid/graphChanged` is sent after every successful reload or discovery.
+//!
 //! ## Diagnostics
 //!
 //! Every load runs `lid-core`'s full check suite and publishes each finding
@@ -40,27 +49,30 @@ use std::time::Duration;
 use lid_core::checks::{Finding, default_checks};
 use lid_core::{DocStore, LidError, LidRepo};
 use tokio::sync::{Mutex, OnceCell, RwLock};
+use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::{
     CodeActionKind, CodeActionOptions, CodeActionParams, CodeActionProviderCapability,
     CodeActionResponse, CodeLens, CodeLensOptions, CodeLensParams, CompletionOptions,
     CompletionParams, CompletionResponse, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentLink, DocumentLinkOptions,
-    DocumentLinkParams, DocumentSymbolParams, DocumentSymbolResponse, FileSystemWatcher,
-    GlobPattern, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams,
-    HoverProviderCapability, InitializeParams, InitializeResult, InitializedParams, Location,
-    MessageType, OneOf, PrepareRenameResponse, ReferenceParams, Registration, RenameOptions,
-    RenameParams, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
-    SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult,
-    SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, SymbolInformation,
-    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, Url,
-    WorkDoneProgressOptions, WorkspaceEdit, WorkspaceSymbolParams,
+    DocumentLinkParams, DocumentSymbolParams, DocumentSymbolResponse, ExecuteCommandOptions,
+    ExecuteCommandParams, FileSystemWatcher, GlobPattern, GotoDefinitionParams,
+    GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability, InitializeParams,
+    InitializeResult, InitializedParams, Location, MessageType, OneOf, PrepareRenameResponse,
+    ReferenceParams, Registration, RenameOptions, RenameParams, SemanticTokensFullOptions,
+    SemanticTokensOptions, SemanticTokensParams, SemanticTokensRangeParams,
+    SemanticTokensRangeResult, SemanticTokensResult, SemanticTokensServerCapabilities,
+    ServerCapabilities, ServerInfo, SymbolInformation, TextDocumentPositionParams,
+    TextDocumentSyncCapability, TextDocumentSyncKind, Url, WorkDoneProgressOptions, WorkspaceEdit,
+    WorkspaceSymbolParams,
 };
-use tower_lsp::{Client, LanguageServer, jsonrpc::Result};
+use tower_lsp::{Client, LanguageServer};
 
 use crate::handlers;
 use crate::handlers::check_summary::{self, CheckSummary, CheckSummaryParams};
 use crate::handlers::workspace_diagnostics::{self as wsd, WorkspaceDiagnostic, WorkspaceMap};
+use crate::navigator::{self, COMMANDS, Command, GraphChanged, GraphParams, PROTOCOL_VERSION};
 
 /// How long reload waits for further saves or file events before running.
 /// Below what people notice after a save, above a client's batch of
@@ -191,6 +203,9 @@ pub struct State {
     /// from text read before an edit, could land after the edit's own
     /// publish and leave stale diagnostics.
     publish_lock: Mutex<()>,
+    /// Serializes Navigator edits: each reads `index.yaml`, patches it and
+    /// writes it back, so two at once would lose one.
+    edit_lock: Mutex<()>,
     /// The client's workspace root, from `initialize`: where to discover
     /// the repo before any file is opened.
     workspace_root: OnceCell<PathBuf>,
@@ -232,6 +247,7 @@ impl State {
             workspace_diags: RwLock::new(WorkspaceMap::new()),
             reload_gen: AtomicU64::new(0),
             publish_lock: Mutex::new(()),
+            edit_lock: Mutex::new(()),
             workspace_root: OnceCell::new(),
             client_root: OnceCell::new(),
         }
@@ -280,6 +296,7 @@ impl State {
                 // same findings: publish only what changed.
                 let summary = self.summarize(&map);
                 self.publish_workspace(map, true, summary).await;
+                self.send_graph_changed().await;
                 Some(arc)
             }
             Ok(Load::NotALidRepo) => {
@@ -321,6 +338,13 @@ impl State {
         if !current() {
             return;
         }
+        self.reload_now(generation).await;
+    }
+
+    /// Load the repo again without waiting, and apply the result unless a
+    /// newer reload was requested meanwhile. Returns whether it applied.
+    async fn reload_now(&self, generation: u64) -> bool {
+        let current = || self.reload_gen.load(Ordering::SeqCst) == generation;
         let Some(root) = self
             .repo_root
             .get()
@@ -328,17 +352,17 @@ impl State {
             .cloned()
         else {
             tracing::debug!("reload skipped: repo root not yet known");
-            return;
+            return false;
         };
         let loaded = match tokio::task::spawn_blocking(move || load(&root)).await {
             Ok(loaded) => loaded,
             Err(e) => {
                 tracing::warn!(error = %e, "repo reload task panicked — keeping previous snapshot");
-                return;
+                return false;
             }
         };
         if !current() {
-            return;
+            return false;
         }
         match loaded {
             Load::Loaded(repo, map) => {
@@ -346,6 +370,7 @@ impl State {
                 self.store_repo(repo).await;
                 let summary = self.summarize(&map);
                 self.publish_workspace(map, false, summary).await;
+                self.send_graph_changed().await;
             }
             // `index.yaml` is gone: this is no longer a LID repo. Drop the
             // snapshot too, or open buffers keep its diagnostics.
@@ -353,6 +378,7 @@ impl State {
                 *self.repo.write().await = None;
                 self.publish_workspace(WorkspaceMap::new(), false, check_summary::no_project())
                     .await;
+                self.send_graph_changed().await;
             }
             Load::Failed { map, .. } => {
                 let summary = self.summarize(&map);
@@ -360,6 +386,58 @@ impl State {
             }
         }
         self.refresh_code_lenses();
+        true
+    }
+
+    /// Tell the client to re-request `lid/graph`.
+    async fn send_graph_changed(&self) {
+        self.client
+            .send_notification::<GraphChanged>(serde_json::json!({}))
+            .await;
+    }
+
+    // ── Navigator ──────────────────────────────────────────────────────────────
+
+    /// The repo for a Navigator request: the loaded one, else discovered
+    /// from `root`, else from the workspace root. The error is the load
+    /// error, or "not a LID project".
+    async fn navigator_repo(&self, root: Option<&Url>) -> Result<Arc<LidRepo>> {
+        if let Some(repo) = self.repo.read().await.clone() {
+            return Ok(repo);
+        }
+        let hint = root
+            .and_then(|u| u.to_file_path().ok())
+            .or_else(|| self.workspace_root.get().cloned())
+            .ok_or_else(|| Error::invalid_params("no project root: pass `root`".to_owned()))?;
+        if let Some(repo) = self.discover_and_store(hint.clone()).await {
+            return Ok(repo);
+        }
+        // Discovery published its findings; say why it found no repo.
+        match tokio::task::spawn_blocking(move || LidRepo::discover(&hint)).await {
+            Ok(Ok(repo)) => Ok(Arc::new(repo)),
+            Ok(Err(e)) => Err(navigator::load_error(&e)),
+            Err(e) => Err(internal(format!("repo discovery task failed: {e}"))),
+        }
+    }
+
+    /// Run one Navigator command: parse, edit on a blocking thread under
+    /// the edit lock, reload so diagnostics and `lid/graphChanged` follow,
+    /// and answer with the edit's message.
+    async fn run_navigator_command(
+        &self,
+        name: &str,
+        argument: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let command = Command::parse(name, argument)?;
+        let _editing = self.edit_lock.lock().await;
+        let repo = self.navigator_repo(None).await?;
+        let message = tokio::task::spawn_blocking(move || command.run(&repo))
+            .await
+            .map_err(|e| internal(format!("edit task failed: {e}")))?
+            .map_err(|e| navigator::edit_error(&e))?;
+        let generation = self.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.reload_now(generation).await;
+        Ok(serde_json::json!({ "message": message }))
     }
 
     // ── Diagnostics ────────────────────────────────────────────────────────────
@@ -503,6 +581,20 @@ impl State {
     }
 }
 
+impl LidServer {
+    /// `lid/graph`: the project as the Navigator draws it.
+    pub(crate) async fn graph(&self, params: GraphParams) -> Result<lid_core::navigator::Graph> {
+        let repo = self.navigator_repo(params.root.as_ref()).await?;
+        Ok(lid_core::navigator::build_graph(&repo))
+    }
+}
+
+fn internal(message: String) -> Error {
+    let mut e = Error::internal_error();
+    e.message = message.into();
+    e
+}
+
 #[tower_lsp::async_trait]
 impl LanguageServer for LidServer {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
@@ -578,6 +670,13 @@ impl LanguageServer for LidServer {
             code_lens_provider: Some(CodeLensOptions {
                 resolve_provider: Some(false),
             }),
+            execute_command_provider: Some(ExecuteCommandOptions {
+                commands: COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
+                work_done_progress_options: WorkDoneProgressOptions::default(),
+            }),
+            experimental: Some(serde_json::json!({
+                "lidNavigator": { "version": PROTOCOL_VERSION }
+            })),
             ..ServerCapabilities::default()
         };
 
@@ -708,6 +807,20 @@ impl LanguageServer for LidServer {
             .collect();
         tracing::debug!(?paths, "did_change_watched_files");
         self.schedule_reload();
+    }
+
+    async fn execute_command(
+        &self,
+        params: ExecuteCommandParams,
+    ) -> Result<Option<serde_json::Value>> {
+        let argument = params
+            .arguments
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::invalid_params("expected one object argument".to_owned()))?;
+        self.run_navigator_command(&params.command, argument)
+            .await
+            .map(Some)
     }
 
     // ── Feature handlers ────────────────────────────────────────────────────

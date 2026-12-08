@@ -6,6 +6,7 @@
 //! handler is one focused change.
 
 mod handlers;
+mod navigator;
 mod null_params;
 mod server;
 
@@ -29,7 +30,9 @@ async fn main() {
 
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "lid-lsp starting");
 
-    let (service, socket) = LspService::new(LidServer::new);
+    let (service, socket) = LspService::build(LidServer::new)
+        .custom_method("lid/graph", LidServer::graph)
+        .finish();
     Server::new(stdin(), stdout(), socket)
         .serve(DropNullParams(service))
         .await;
