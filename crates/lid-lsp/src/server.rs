@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use lid_core::checks::{Finding, default_checks};
 use lid_core::{DocStore, LidError, LidRepo};
-use tokio::sync::{OnceCell, RwLock};
+use tokio::sync::{Mutex, OnceCell, RwLock};
 use tower_lsp::lsp_types::{
     CodeActionKind, CodeActionOptions, CodeActionParams, CodeActionProviderCapability,
     CodeActionResponse, CodeLens, CodeLensOptions, CodeLensParams, CompletionOptions,
@@ -179,6 +179,12 @@ pub struct State {
     /// Bumped by every reload request; a reload only applies its result
     /// while it is still the latest.
     reload_gen: AtomicU64,
+    /// Held while computing and sending diagnostics, so publishes reach the
+    /// client in the order their inputs were read. A reload runs alongside
+    /// the handlers: without this, its publish of an open buffer, computed
+    /// from text read before an edit, could land after the edit's own
+    /// publish and leave stale diagnostics.
+    publish_lock: Mutex<()>,
     /// The client's workspace root, from `initialize`: where to discover
     /// the repo before any file is opened.
     workspace_root: OnceCell<PathBuf>,
@@ -217,6 +223,7 @@ impl State {
             code_lens_refresh: AtomicBool::new(false),
             workspace_diags: RwLock::new(WorkspaceMap::new()),
             reload_gen: AtomicU64::new(0),
+            publish_lock: Mutex::new(()),
             workspace_root: OnceCell::new(),
             client_root: OnceCell::new(),
         }
@@ -362,16 +369,22 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// Compute and publish diagnostics for the open buffer `uri` using
-    /// `text` as the source of truth. No-ops when no LID repo is loaded.
-    async fn publish_diagnostics_for(&self, uri: Url, version: Option<i32>, text: &str) {
+    /// Compute and publish diagnostics for the open buffer `uri` from its
+    /// latest text in the store. No-ops when no LID repo is loaded or the
+    /// buffer was closed meanwhile.
+    async fn publish_diagnostics_for(&self, uri: Url) {
+        // Before the lock: a first discovery publishes the workspace itself.
         let Some(repo) = self.get_repo(&uri).await else {
             return;
         };
-        let buffer = buffer_diagnostics(&repo, &uri, text);
+        let _publishing = self.publish_lock.lock().await;
+        let Some(doc) = self.store.get(uri.as_str()) else {
+            return;
+        };
+        let buffer = buffer_diagnostics(&repo, &uri, &doc.text);
         let workspace = self.workspace_entries(&uri).await;
         self.client
-            .publish_diagnostics(uri, wsd::merge(&workspace, Some(buffer)), version)
+            .publish_diagnostics(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
             .await;
     }
 
@@ -380,6 +393,7 @@ impl State {
     /// and each open buffer (whose buffer diagnostics follow the repo). With
     /// `only_if_changed`, nothing is published when `map` is the stored one.
     async fn publish_workspace(&self, map: WorkspaceMap, only_if_changed: bool) {
+        let _publishing = self.publish_lock.lock().await;
         let old = {
             let mut stored = self.workspace_diags.write().await;
             if only_if_changed && *stored == map {
@@ -586,11 +600,8 @@ impl LanguageServer for LidServer {
         let version = td.version;
         let text = td.text;
         tracing::debug!(uri = %uri, version, "did_open");
-        let _ = self
-            .store
-            .upsert(uri.as_str().to_owned(), text.clone(), version);
-        self.publish_diagnostics_for(uri, Some(version), &text)
-            .await;
+        let _ = self.store.upsert(uri.as_str().to_owned(), text, version);
+        self.publish_diagnostics_for(uri).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -602,13 +613,10 @@ impl LanguageServer for LidServer {
         };
         let text = change.text;
         tracing::debug!(uri = %uri, version, "did_change");
-        let _ = self
-            .store
-            .upsert(uri.as_str().to_owned(), text.clone(), version);
+        let _ = self.store.upsert(uri.as_str().to_owned(), text, version);
         // Publish diagnostics against the *current* repo without reloading —
         // the user may be mid-keystroke and the on-disk state is stale.
-        self.publish_diagnostics_for(uri, Some(version), &text)
-            .await;
+        self.publish_diagnostics_for(uri).await;
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
@@ -617,6 +625,7 @@ impl LanguageServer for LidServer {
         let _ = self.store.remove(uri.as_str());
         // Back to the saved file's workspace findings, the buffer-owned
         // checks included.
+        let _publishing = self.publish_lock.lock().await;
         let workspace = self.workspace_entries(&uri).await;
         self.client
             .publish_diagnostics(uri, wsd::merge(&workspace, None), None)

@@ -387,3 +387,52 @@ fn files_are_published_as_the_client_spells_the_root() {
         );
     }
 }
+
+#[test]
+fn an_edit_during_a_reload_is_not_overwritten_by_the_reload() {
+    let (_dir, root) = repo_with_problems();
+    // Enough files that each reload takes a while, so edits land inside one.
+    for i in 0..300 {
+        let file = root.join(format!("src/gen/f{i}.rs"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, format!("// @spec GEN-{i}\nfn f{i}() {{}}\n")).unwrap();
+    }
+    let src = root.join("src/x.rs");
+    let broken = "// @spec UNKNOWN-1\n";
+    fs::write(&src, broken).unwrap();
+    let mut s = Session::start(&root);
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {"uri": uri(&src), "languageId": "rust", "version": 1, "text": broken}}),
+    );
+    s.wait_state(&src, "the buffer reverse orphan", has("reverse-orphan"));
+
+    // Save, then edit at a range of delays around the reload debounce, so
+    // some edits arrive while a reload is reading the buffers.
+    let mut version = 1;
+    let mut text = broken;
+    for delay_ms in (250..450).step_by(10) {
+        s.save(&src);
+        s.publishes_within(&src, Duration::from_millis(delay_ms));
+        version += 1;
+        text = if text == broken { "// fixed\n" } else { broken };
+        s.notify(
+            "textDocument/didChange",
+            &json!({"textDocument": {"uri": uri(&src), "version": version}, "contentChanges": [{"text": text}]}),
+        );
+    }
+    s.publishes_within(&src, Duration::from_secs(2));
+
+    let latest = s
+        .latest
+        .borrow()
+        .get(&uri(&src))
+        .cloned()
+        .unwrap_or_default();
+    let want_orphan = text == broken;
+    assert_eq!(
+        has("reverse-orphan")(&latest),
+        want_orphan,
+        "the last publish does not match the last edit ({text:?}): {latest:?}"
+    );
+}
