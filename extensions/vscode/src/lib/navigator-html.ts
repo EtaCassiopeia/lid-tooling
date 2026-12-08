@@ -326,6 +326,8 @@ ${csp}  <style>
     /* ── Read-only hosts: no edit controls ── */
     body.read-only #btn-edit,
     body.read-only #btn-add-seg { display: none; }
+    /* …and they may be as narrow as a sidebar */
+    body.read-only #toolbar { height: auto; min-height: 38px; flex-wrap: wrap; padding: 6px 12px; }
   </style>
 </head>
 <body${bodyClass}>

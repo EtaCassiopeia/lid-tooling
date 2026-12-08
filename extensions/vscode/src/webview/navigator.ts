@@ -94,6 +94,8 @@ function fmtDate(s: string | undefined): string {
 // ── Cytoscape instance ───────────────────────────────────────────────────────
 
 let cy: cytoscape.Core | undefined;
+// Set by the user's own pan or zoom, cleared whenever render() fits the graph.
+let viewportChosen = false;
 
 let _clusters: Record<string, string[]> = {};
 let _allSegmentIds: string[] = [];
@@ -173,6 +175,7 @@ function render(payload: GraphPayload): void {
             cy.add(elements);
             cy.layout(LAYOUT_OPTIONS as Parameters<cytoscape.Core['layout']>[0]).run();
             cy.fit();
+            viewportChosen = false;
         }
         // Refresh sidebar with updated node data if it's open
         if (currentPanelNode && sidePanel.classList.contains('open')) {
@@ -266,6 +269,7 @@ function render(payload: GraphPayload): void {
         minZoom: 0.2,
         maxZoom: 3,
     });
+    cy.on('dragpan scrollzoom pinchzoom', () => { viewportChosen = true; });
     // UI tests read node positions from here to click graph nodes, which
     // exist only on the canvas.
     (window as unknown as { __lidCy?: cytoscape.Core }).__lidCy = cy;
@@ -799,7 +803,7 @@ document.getElementById('btn-clear')!.addEventListener('click', () => {
     applyFilter();
 });
 
-document.getElementById('btn-fit')!.addEventListener('click', () => cy?.fit());
+document.getElementById('btn-fit')!.addEventListener('click', () => { cy?.fit(); viewportChosen = false; });
 
 // ── Cytoscape event wiring ────────────────────────────────────────────────────
 
@@ -995,4 +999,16 @@ vscode.onMessage((message) => {
     } else if (message.type === 'mutationError') {
         showMutBanner(false, message.message ?? 'Error');
     }
+});
+
+// Keep the graph in view when the page is resized (Orca lays a panel out before
+// giving it its width), unless the user has chosen their own pan or zoom since the last fit.
+let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+        if (!cy) return;
+        cy.resize();
+        if (!viewportChosen) cy.fit();
+    }, 100);
 });
