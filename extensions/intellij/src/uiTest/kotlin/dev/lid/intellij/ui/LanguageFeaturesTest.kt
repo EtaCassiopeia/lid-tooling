@@ -42,6 +42,29 @@ class LanguageFeaturesTest {
     /** A status-drift warning (open spec cited from code) on [line] of the spec file. */
     private fun drift(line: Int) = lidProblems(specs).any { it.line == line && it.description.contains("is marked `[ ]`") }
 
+
+    /**
+     * Wait for a diagnostics state that follows a revert. LSP4IJ 0.9.0 applies
+     * the server's publish and restarts highlighting, but on the Linux CI
+     * runner that restart is now and then not reflected in the editor: the
+     * server's last publish is right (checked against the protocol), and the
+     * highlights catch up on the next highlighting pass. So give LSP4IJ a
+     * while, then restart highlighting once ourselves before failing.
+     */
+    private fun waitShown(what: String, rel: String, probe: () -> Boolean) {
+        try {
+            waitUntil(what, java.time.Duration.ofSeconds(10), probe)
+        } catch (e: AssertionError) {
+            Ide.run(
+                """
+                var f = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(doc('$rel'));
+                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project).restart(f);
+                """.trimIndent(),
+            )
+            waitUntil("$what (after restarting highlighting)", java.time.Duration.ofSeconds(20), probe)
+        }
+    }
+
     // ── Diagnostics ───────────────────────────────────────────────────────
 
     @ParameterizedTest(name = "unknown citation is an error in {0}")
@@ -160,7 +183,7 @@ class LanguageFeaturesTest {
             // and an unsaved buffer turns that into a modal conflict dialog.
             Ide.saveAll()
         }
-        waitUntil("drift on AUTH-002 back after revert") { drift(6) }
+        waitShown("drift on AUTH-002 back after revert", specs) { drift(6) }
     }
 
     @Test
@@ -184,7 +207,7 @@ class LanguageFeaturesTest {
             // on-disk write into a modal conflict dialog.
             Ide.saveAll()
         }
-        waitUntil("schema error cleared") { lidProblems(index).none { it.description.contains("bilming") } }
+        waitShown("schema error cleared", index) { lidProblems(index).none { it.description.contains("bilming") } }
     }
 
     // ── Hover / definition / references / completion ─────────────────────
