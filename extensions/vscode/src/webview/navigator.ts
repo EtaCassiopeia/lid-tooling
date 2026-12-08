@@ -8,8 +8,10 @@ import dagreLayout from 'cytoscape-dagre';
 
 cytoscape.use(dagreLayout);
 
-declare function acquireVsCodeApi(): { postMessage(data: unknown): void };
-const vscode = acquireVsCodeApi();
+import { connectHost } from './host';
+
+// Named for the VS Code API it wraps there; in Orca it talks to the plugin worker.
+const vscode = connectHost();
 
 // ── Types (must stay in sync with src/navigator.ts) ─────────────────────────
 
@@ -92,6 +94,8 @@ function fmtDate(s: string | undefined): string {
 // ── Cytoscape instance ───────────────────────────────────────────────────────
 
 let cy: cytoscape.Core | undefined;
+// Set by the user's own pan or zoom, cleared whenever render() fits the graph.
+let viewportChosen = false;
 
 let _clusters: Record<string, string[]> = {};
 let _allSegmentIds: string[] = [];
@@ -112,6 +116,19 @@ function buildLabel(n: GraphNode): string {
     if (!s) return n.id;
     const total = s.implemented + s.open + s.deferred;
     return total > 0 ? `${n.id}\n${s.implemented}/${total}` : n.id;
+}
+
+const EMPTY_TEXT = 'No segments found in docs/arrows/index.yaml';
+
+// The host has no graph to show (no workspace, not a LID project, …): say why.
+function showNotice(message: string): void {
+    render({ nodes: [], edges: [], clusters: {} });
+    sidePanel.classList.remove('open');
+    const emptyDiv = document.getElementById('empty');
+    if (emptyDiv) {
+        emptyDiv.textContent = message;
+        emptyDiv.style.display = 'block';
+    }
 }
 
 function render(payload: GraphPayload): void {
@@ -148,6 +165,7 @@ function render(payload: GraphPayload): void {
 
     const emptyDiv = document.getElementById('empty');
     if (emptyDiv) {
+        emptyDiv.textContent = EMPTY_TEXT;
         emptyDiv.style.display = payload.nodes.length === 0 ? 'block' : 'none';
     }
 
@@ -157,6 +175,7 @@ function render(payload: GraphPayload): void {
             cy.add(elements);
             cy.layout(LAYOUT_OPTIONS as Parameters<cytoscape.Core['layout']>[0]).run();
             cy.fit();
+            viewportChosen = false;
         }
         // Refresh sidebar with updated node data if it's open
         if (currentPanelNode && sidePanel.classList.contains('open')) {
@@ -250,6 +269,7 @@ function render(payload: GraphPayload): void {
         minZoom: 0.2,
         maxZoom: 3,
     });
+    cy.on('dragpan scrollzoom pinchzoom', () => { viewportChosen = true; });
     // UI tests read node positions from here to click graph nodes, which
     // exist only on the canvas.
     (window as unknown as { __lidCy?: cytoscape.Core }).__lidCy = cy;
@@ -783,7 +803,7 @@ document.getElementById('btn-clear')!.addEventListener('click', () => {
     applyFilter();
 });
 
-document.getElementById('btn-fit')!.addEventListener('click', () => cy?.fit());
+document.getElementById('btn-fit')!.addEventListener('click', () => { cy?.fit(); viewportChosen = false; });
 
 // ── Cytoscape event wiring ────────────────────────────────────────────────────
 
@@ -969,15 +989,26 @@ addSegOverlay.addEventListener('click', (e) => {
 
 // ── Message bridge ────────────────────────────────────────────────────────────
 
-window.addEventListener(
-    'message',
-    (event: MessageEvent<{ type: string; payload: GraphPayload; message?: string }>) => {
-        if (event.data.type === 'graph') {
-            render(event.data.payload);
-        } else if (event.data.type === 'mutationOk') {
-            showMutBanner(true, event.data.message ?? 'Done');
-        } else if (event.data.type === 'mutationError') {
-            showMutBanner(false, event.data.message ?? 'Error');
-        }
-    },
-);
+vscode.onMessage((message) => {
+    if (message.type === 'graph') {
+        render(message.payload as GraphPayload);
+    } else if (message.type === 'notice') {
+        showNotice(message.message ?? '');
+    } else if (message.type === 'mutationOk') {
+        showMutBanner(true, message.message ?? 'Done');
+    } else if (message.type === 'mutationError') {
+        showMutBanner(false, message.message ?? 'Error');
+    }
+});
+
+// Keep the graph in view when the page is resized (Orca lays a panel out before
+// giving it its width), unless the user has chosen their own pan or zoom since the last fit.
+let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+        if (!cy) return;
+        cy.resize();
+        if (!viewportChosen) cy.fit();
+    }, 100);
+});

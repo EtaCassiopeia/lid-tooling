@@ -18,7 +18,7 @@ LID answers one recurring problem: *you know what the code does, but you've lost
 |------|-------------|
 | **VS Code extension** | LSP diagnostics, hover, go-to-definition, rename, completion, visual Intent Navigator |
 | **IntelliJ IDEA plugin** | LSP diagnostics, hover, go-to-definition, find references, rename, completion, and visual Intent Navigator for all JetBrains IDEs |
-| **Orca plugin** | Offers `lid-mcp` to every agent Orca launches |
+| **Orca plugin** | Offers `lid-mcp` to every agent Orca launches; Intent Navigator panel and `lidc check` status |
 | **`lidc` CLI** | `lidc check` for CI, `lidc init` to scaffold new projects, `lidc status` for a quick summary |
 | **`lid-mcp` MCP server** | 13 tools so AI agents can read and write LID projects with full integrity guarantees |
 

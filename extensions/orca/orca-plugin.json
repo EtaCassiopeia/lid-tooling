@@ -1,10 +1,10 @@
 {
   "manifestVersion": 2,
-  "execution": "declarative",
+  "execution": "trusted-worker",
   "id": "lid",
   "name": "LID",
   "version": "0.2.1",
-  "description": "Linked-Intent Development: offers the lid-mcp server to every agent Orca launches, so agents can read, check and edit LID specs. Needs lid-mcp on PATH.",
+  "description": "Linked-Intent Development: offers the lid-mcp server to every agent Orca launches, shows the arrow graph in an Intent Navigator panel and the lidc check result in the status bar. Needs lid-mcp and lidc on PATH.",
   "author": {
     "name": "lid-tooling",
     "url": "https://etacassiopeia.github.io/lid-tooling"
@@ -15,12 +15,62 @@
   "engines": {
     "orca": ">=1.4.276"
   },
+  "pluginApi": 1,
+  "main": "dist/worker.mjs",
   "contributes": {
     "mcpServers": [
       {
         "name": "lid",
         "command": "lid-mcp"
       }
+    ],
+    "panels": [
+      {
+        "id": "navigator",
+        "title": "Intent Navigator",
+        "icon": "layers",
+        "entry": "dist/panel.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "lid.check",
+        "title": "LID: Run lidc check",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "lid-check",
+        "text": "LID",
+        "icon": "check",
+        "tooltip": "lidc check",
+        "command": "lid.check"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "editor.save.before"
+      },
+      {
+        "event": "agent.tool.after"
+      }
     ]
-  }
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
+    }
+  ]
 }
