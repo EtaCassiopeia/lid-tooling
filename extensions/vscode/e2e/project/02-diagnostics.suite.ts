@@ -1,0 +1,84 @@
+// "Squiggles on unknown @spec references; coverage warnings on spec lines."
+// The expected findings mirror `lidc check` on the fixture:
+//   src/auth.ts:6           AUTH-999 is not a known spec   (reverse-orphan)
+//   auth-specs.md AUTH-004  [x] with no test citation       (coverage)
+//   auth-specs.md AUTH-002  [ ] but cited from code         (spec-status)
+
+import * as assert from 'assert';
+
+import * as vscode from 'vscode';
+
+import { activateExtension, lidDiagnostics, open, waitFor } from '../helpers';
+
+const SPECS = 'docs/intent/auth/auth-specs.md';
+
+suite('diagnostics', () => {
+    suiteSetup(activateExtension);
+
+    test('flags an unknown @spec citation in a source file', async () => {
+        await open('src/auth.ts');
+        const diags = await waitFor('unknown-spec diagnostic', () => {
+            const d = lidDiagnostics('src/auth.ts');
+            return d.length > 0 ? d : undefined;
+        });
+        assert.strictEqual(diags.length, 1, JSON.stringify(diags));
+        assert.match(diags[0].message, /AUTH-999/);
+        assert.strictEqual(diags[0].range.start.line, 5);
+        assert.strictEqual(diags[0].severity, vscode.DiagnosticSeverity.Error);
+    });
+
+    test('a known citation gets no diagnostic', async () => {
+        await open('src/session.rs');
+        // Give the server time to publish, then require silence.
+        await waitFor('session.rs opened', () => true);
+        await new Promise((r) => setTimeout(r, 1500));
+        assert.deepStrictEqual(lidDiagnostics('src/session.rs'), []);
+    });
+
+    test('flags coverage and status drift on spec lines', async () => {
+        await open(SPECS);
+        const diags = await waitFor('spec-file diagnostics', () => {
+            const d = lidDiagnostics(SPECS);
+            return d.length >= 2 ? d : undefined;
+        });
+        const byLine = new Map(diags.map((d) => [d.range.start.line, d]));
+        // 0-based lines: AUTH-002 is on line 6, AUTH-004 on line 8.
+        assert.ok(byLine.get(8), `no diagnostic for AUTH-004: ${JSON.stringify(diags)}`);
+        assert.match(byLine.get(8)!.message, /AUTH-004/);
+        assert.ok(byLine.get(6), `no diagnostic for AUTH-002: ${JSON.stringify(diags)}`);
+        assert.match(byLine.get(6)!.message, /AUTH-002/);
+        assert.ok(!byLine.has(5), 'AUTH-001 is implemented and tested; it must be clean');
+        assert.ok(!byLine.has(7), 'AUTH-003 is deferred and uncited; it must be clean');
+    });
+
+    test('a diagnostic clears when the citation is fixed in the editor', async () => {
+        const editor = await open('src/auth.ts');
+        await waitFor('initial diagnostic', () => lidDiagnostics('src/auth.ts').length === 1);
+        const line = editor.document.lineAt(5);
+        await editor.edit((e) => e.replace(line.range, '// @spec AUTH-001'));
+        await waitFor('diagnostic cleared after edit', () => lidDiagnostics('src/auth.ts').length === 0);
+        // Restore the file for later suites.
+        await editor.edit((e) => e.replace(editor.document.lineAt(5).range, '// @spec AUTH-999'));
+        await waitFor('diagnostic back after undoing the fix', () => lidDiagnostics('src/auth.ts').length === 1);
+    });
+
+    test('a diagnostic clears when the spec is added to the spec file on disk', async () => {
+        await open('src/auth.ts');
+        await waitFor('initial diagnostic', () => lidDiagnostics('src/auth.ts').length === 1);
+        // Simulate another tool (CLI, MCP agent, git checkout) writing the
+        // spec file without the editor's involvement.
+        const specs = vscode.Uri.joinPath(vscode.workspace.workspaceFolders![0].uri, SPECS);
+        const before = Buffer.from(await vscode.workspace.fs.readFile(specs)).toString('utf8');
+        const after = `${before}- [ ] **AUTH-999**: Added by another tool.\n`;
+        await vscode.workspace.fs.writeFile(specs, Buffer.from(after));
+        try {
+            await waitFor(
+                'diagnostic cleared after the spec file changed on disk',
+                () => lidDiagnostics('src/auth.ts').length === 0,
+            );
+        } finally {
+            await vscode.workspace.fs.writeFile(specs, Buffer.from(before));
+        }
+        await waitFor('diagnostic back after restoring the spec file', () => lidDiagnostics('src/auth.ts').length === 1);
+    });
+});

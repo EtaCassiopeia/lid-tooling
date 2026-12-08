@@ -60,3 +60,72 @@ tasks.prepareSandbox {
         }
     }
 }
+
+// ── Real-IDE UI tests ─────────────────────────────────────────────────────────
+// `runIdeForUiTests` starts a real IntelliJ with the plugin and the Remote
+// Robot server, opened on -PlidProject; `uiTest` drives it over HTTP. The
+// Navigator's JCEF browser exposes Chrome DevTools on port 9222 so the tests
+// can click graph nodes. e2e/run-ui-tests.sh wires the two together.
+val uiTest: SourceSet by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+
+val uiTestImplementation: Configuration by configurations.getting
+val uiTestRuntimeOnly: Configuration by configurations.getting
+
+repositories {
+    maven("https://packages.jetbrains.team/maven/p/ij/intellij-dependencies")
+}
+
+dependencies {
+    uiTestImplementation("com.intellij.remoterobot:remote-robot:0.11.23")
+    uiTestImplementation("com.intellij.remoterobot:remote-fixtures:0.11.23")
+    uiTestImplementation("com.squareup.okhttp3:okhttp:4.12.0")
+    uiTestImplementation("com.google.code.gson:gson:2.10.1")
+    uiTestImplementation("org.junit.jupiter:junit-jupiter:5.10.0")
+    uiTestRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+val repoRoot: File = layout.projectDirectory.asFile.resolve("../..").canonicalFile
+val lidBin: String = providers.environmentVariable("LID_BIN_DIR")
+    .getOrElse(repoRoot.resolve("target/debug").path)
+
+intellijPlatformTesting {
+    runIde {
+        register("runIdeForUiTests") {
+            task {
+                jvmArgumentProviders += CommandLineArgumentProvider {
+                    listOf(
+                        "-Drobot-server.port=8082",
+                        "-Dide.browser.jcef.debug.port=9222",
+                        "-Dide.mac.message.dialogs.as.sheets=false",
+                        "-Djb.privacy.policy.text=<!--999.999-->",
+                        "-Djb.consents.confirmation.enabled=false",
+                        "-Didea.trust.all.projects=true",
+                        "-Dide.show.tips.on.startup.default.value=false",
+                        "-Didea.is.internal=false",
+                    )
+                }
+                // The plugin finds lid-lsp and lidc on PATH when no bundled
+                // binary is present: put the binaries under test first.
+                environment("PATH", "$lidBin${File.pathSeparator}${System.getenv("PATH")}")
+                providers.gradleProperty("lidProject").orNull?.let { args(listOf(it)) }
+            }
+            plugins { robotServerPlugin() }
+        }
+    }
+}
+
+tasks.register<Test>("uiTest") {
+    description = "Drives a running runIdeForUiTests IDE (see e2e/run-ui-tests.sh)."
+    group = "verification"
+    testClassesDirs = uiTest.output.classesDirs
+    classpath = uiTest.runtimeClasspath
+    useJUnitPlatform()
+    // Remote Robot decodes Throwables reflectively.
+    jvmArgs("--add-opens=java.base/java.lang=ALL-UNNAMED")
+    systemProperty("lid.project", providers.gradleProperty("lidProject").getOrElse(""))
+    testLogging { events("passed", "skipped", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+    outputs.upToDateWhen { false }
+}

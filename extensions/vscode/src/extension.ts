@@ -140,27 +140,34 @@ async function cmdInitProject(context: vscode.ExtensionContext): Promise<void> {
     if (!segment) { return; }
     const seg = segment.trim();
 
-    // Create directory structure and files.
+    // Create the same scaffold as `lidc init`: index.yaml, an arrow doc whose
+    // References point at the intent files, and the intent files themselves.
     const base = vscode.Uri.file(wsRoot);
     const arrowsSegDir = vscode.Uri.joinPath(base, 'docs', 'arrows', seg);
-    const intentDir = vscode.Uri.joinPath(base, 'docs', 'intent');
+    const intentSegDir = vscode.Uri.joinPath(base, 'docs', 'intent', seg);
+    const intentPrefix = `docs/intent/${seg}/${seg}`;
+    const write = (uri: vscode.Uri, text: string) => vscode.workspace.fs.writeFile(uri, Buffer.from(text));
 
     try {
         await vscode.workspace.fs.createDirectory(arrowsSegDir);
-        await vscode.workspace.fs.createDirectory(intentDir);
+        await vscode.workspace.fs.createDirectory(intentSegDir);
 
-        await vscode.workspace.fs.writeFile(
+        await write(
             indexUri,
-            Buffer.from(
-                `schema_version: 2\narrows:\n  ${seg}:\n    status: UNMAPPED\n    detail: ${seg}/overview.md\n`,
-            ),
+            `schema_version: 2\narrows:\n  ${seg}:\n    status: UNMAPPED\n    detail: ${seg}/overview.md\n`,
         );
-        await vscode.workspace.fs.writeFile(
+        await write(
             vscode.Uri.joinPath(arrowsSegDir, 'overview.md'),
-            Buffer.from(
-                `# ${seg}\n\n## Overview\n\n<!-- Describe the ${seg} segment here. -->\n\n` +
-                    `## References\n\n<!-- List related documents and spec files here. -->\n`,
-            ),
+            `# ${seg.replace(/-/g, ' ')}\n\n## Overview\n\n<!-- Describe the ${seg} segment here. -->\n\n` +
+                `## References\n\n### LLD\n- \`${intentPrefix}-design.md\`\n\n### EARS\n- \`${intentPrefix}-specs.md\`\n`,
+        );
+        await write(
+            vscode.Uri.joinPath(intentSegDir, `${seg}-specs.md`),
+            `---\nprefix: ${seg.toUpperCase()}\n---\n\n# ${seg} specs\n`,
+        );
+        await write(
+            vscode.Uri.joinPath(intentSegDir, `${seg}-design.md`),
+            `# ${seg} design\n\n## Overview\n\n<!-- Describe the design for ${seg} here. -->\n\n## Decisions\n`,
         );
     } catch (err) {
         void vscode.window.showErrorMessage(`LID: failed to initialize project — ${formatError(err)}`);

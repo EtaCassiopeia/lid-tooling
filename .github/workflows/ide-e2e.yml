@@ -1,0 +1,105 @@
+name: IDE end-to-end
+
+# Runs the editor plugins in real IDEs against extensions/test-fixtures,
+# using the lid-lsp and lidc built from this commit.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  binaries:
+    name: Build lid-lsp and lidc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ide-e2e
+      - run: cargo build -p lid-lsp -p lid-cli
+      - uses: actions/upload-artifact@v5
+        with:
+          name: lid-binaries
+          path: |
+            target/debug/lid-lsp
+            target/debug/lidc
+          if-no-files-found: error
+          retention-days: 3
+
+  vscode:
+    name: VS Code (${{ matrix.suite }})
+    needs: binaries
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [e2e, ui]
+    defaults:
+      run:
+        working-directory: extensions/vscode
+    env:
+      LID_LSP_PATH: ${{ github.workspace }}/bin/lid-lsp
+      # ExTester supports a fixed VS Code range; pin both suites to it.
+      VSCODE_VERSION: '1.149.0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: lid-binaries
+          path: bin
+      - run: chmod +x "$GITHUB_WORKSPACE"/bin/*
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+      - run: npm ci
+      - name: Run the ${{ matrix.suite }} suite in VS Code
+        run: xvfb-run -a npm run test:${{ matrix.suite }}
+
+  intellij:
+    name: IntelliJ IDEA
+    needs: binaries
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extensions/intellij
+    env:
+      LID_BIN_DIR: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: lid-binaries
+          path: bin
+      - run: chmod +x "$GITHUB_WORKSPACE"/bin/*
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor,
+      # which stops JCEF's Chromium sandbox, so the Navigator never loads.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the suite in IntelliJ IDEA
+        run: xvfb-run -a --server-args="-screen 0 1920x1080x24" ./e2e/run-ui-tests.sh
+        env:
+          UI_IDE_LOG: ${{ runner.temp }}/ide.log
+      - name: Upload IDE log
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: intellij-ide-log
+          path: |
+            ${{ runner.temp }}/ide.log
+            extensions/intellij/build/idea-sandbox/**/log/**
+          retention-days: 7

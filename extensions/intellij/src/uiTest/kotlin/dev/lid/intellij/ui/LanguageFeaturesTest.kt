@@ -1,0 +1,233 @@
+package dev.lid.intellij.ui
+
+import dev.lid.intellij.ui.Ide.action
+import dev.lid.intellij.ui.Ide.caret
+import dev.lid.intellij.ui.Ide.highlights
+import dev.lid.intellij.ui.Ide.js
+import dev.lid.intellij.ui.Ide.open
+import dev.lid.intellij.ui.Ide.run
+import dev.lid.intellij.ui.Ide.waitFor
+import dev.lid.intellij.ui.Ide.waitUntil
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Order
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+
+/**
+ * docs/intellij.md § Language server features, exercised in a running IDE
+ * against the shared fixture (extensions/test-fixtures/lid-project).
+ */
+@Order(1)
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class LanguageFeaturesTest {
+    private val specs = "docs/intent/auth/auth-specs.md"
+
+    @BeforeAll
+    fun ready() = Ide.awaitProject()
+
+    @AfterEach
+    fun tidy() {
+        Ide.escape()
+        Ide.closeAllEditors()
+    }
+
+    private fun lidProblems(rel: String) =
+        highlights(rel).filter { it.severity == "ERROR" || it.severity == "WARNING" || it.severity == "WEAK WARNING" }
+
+    // ── Diagnostics ───────────────────────────────────────────────────────
+
+    @ParameterizedTest(name = "unknown citation is an error in {0}")
+    @CsvSource("src/Auth.java,AUTH-998,4", "src/auth.ts,AUTH-999,5")
+    @Order(1)
+    fun unknownCitationIsAnError(rel: String, id: String, line: Int) {
+        open(rel)
+        val h = waitFor("error on $id") {
+            lidProblems(rel).firstOrNull { it.severity == "ERROR" && it.text.contains(id) }
+        }
+        assertEquals(line, h.line)
+    }
+
+    @Test
+    @Order(2)
+    fun specFileFlagsUncoveredAndStatusDrift() {
+        open(specs)
+        waitUntil("coverage finding on AUTH-004 and drift on AUTH-002") {
+            val lines = lidProblems(specs).map { it.line }.toSet()
+            8 in lines && 6 in lines
+        }
+        val lines = lidProblems(specs).map { it.line }.toSet()
+        assertTrue(5 !in lines && 7 !in lines, "AUTH-001 and AUTH-003 are clean: $lines")
+    }
+
+    @Test
+    @Order(3)
+    fun editingACitationRefreshesDiagnostics() {
+        val rel = "src/Auth.java"
+        open(rel)
+        waitUntil("initial error") { lidProblems(rel).any { it.text.contains("AUTH-998") } }
+        replaceInDocument(rel, "AUTH-998", "AUTH-003")
+        try {
+            waitUntil("error cleared after edit") { lidProblems(rel).none { it.severity == "ERROR" } }
+        } finally {
+            replaceInDocument(rel, "AUTH-003\n    void unknown", "AUTH-998\n    void unknown")
+        }
+        waitUntil("error back after revert") { lidProblems(rel).any { it.text.contains("AUTH-998") } }
+    }
+
+    // ── Hover / definition / references / completion ─────────────────────
+
+    @Test
+    @Order(10)
+    fun hoverShowsSpecTextAndStatus() {
+        open("src/Auth.java", "AUTH-001")
+        action("QuickJavaDoc")
+        waitUntil("hover text") { Ide.visibleText().contains("hash passwords") }
+    }
+
+    @Test
+    @Order(11)
+    fun goToDefinitionJumpsToTheSpecLine() {
+        open("src/session.rs", "AUTH-002")
+        action("GotoDeclaration")
+        waitUntil("caret on the AUTH-002 spec line") { caret() == "$specs:6" }
+    }
+
+    @Test
+    @Order(12)
+    fun findReferencesListsEveryCitation() {
+        open(specs, "AUTH-001", shift = 2)
+        action("FindUsages")
+        val files = waitFor("usages of AUTH-001") {
+            js(
+                """
+                var uv = com.intellij.usages.UsageViewManager.getInstance(project).getSelectedUsageView();
+                var out = [];
+                if (uv != null) {
+                    var it = uv.getUsages().iterator();
+                    while (it.hasNext()) { var u = it.next(); if (u.getFile) { out.push(rel(u.getFile())); } }
+                }
+                out.sort().join('\n');
+                """.trimIndent(),
+            ).takeIf { it.isNotBlank() }
+        }.lines().toSet()
+        for (f in listOf("src/auth.ts", "src/session.rs", "tests/auth.test.ts", "src/Auth.java", "src/Login.kt")) {
+            assertTrue(f in files, "$f missing from usages: $files")
+        }
+    }
+
+    @Test
+    @Order(13)
+    fun completionOffersEveryKnownSpecId() {
+        val rel = "src/Auth.java"
+        val before = Ide.read(rel)
+        open(rel, "{", shift = 1)
+        insertAtCaret("\n    // @spec ")
+        try {
+            action("CodeCompletion")
+            val items = waitFor("completion lookup") {
+                js(
+                    """
+                    var l = com.intellij.codeInsight.lookup.LookupManager.getActiveLookup(editor());
+                    var out = [];
+                    if (l != null) { var it = l.getItems().iterator(); while (it.hasNext()) { out.push(it.next().getLookupString()); } }
+                    out.join('\n');
+                    """.trimIndent(),
+                ).takeIf { it.isNotBlank() }
+            }.lines()
+            for (id in listOf("AUTH-001", "AUTH-002", "AUTH-003", "AUTH-004", "BILLING-001")) {
+                assertTrue(id in items, "$id missing from completion: $items")
+            }
+        } finally {
+            Ide.escape()
+            setDocument(rel, before)
+        }
+    }
+
+    // ── Highlighting ─────────────────────────────────────────────────────
+
+    @ParameterizedTest(name = "@spec is highlighted in {0}")
+    @CsvSource(
+        "src/Auth.java",
+        "src/Login.kt",
+        "src/session.rs",
+        "src/auth.ts",
+        "src/billing.py",
+        "src/billing.go",
+        "src/langs/Billing.scala",
+        "src/langs/Billing.cs",
+        "src/langs/billing.rb",
+        "src/langs/billing.c",
+        "src/langs/billing.cpp",
+        "src/langs/billing.js",
+    )
+    @Order(20)
+    fun citationIsHighlighted(rel: String) {
+        open(rel)
+        val type = js(
+            "String(vf('$rel').getFileType().getName()) + ', language ' + " +
+                "String(com.intellij.psi.PsiManager.getInstance(project).findFile(vf('$rel')).getLanguage().getID());",
+        )
+        waitUntil("@spec keyword highlighted in $rel (file type: $type)", java.time.Duration.ofSeconds(15)) {
+            highlights(rel).any { it.key == "LID_SPEC_KEYWORD" && it.text == "@spec" }
+        }
+        assertTrue(highlights(rel).any { it.key == "LID_SPEC_ID" }, "no LID_SPEC_ID in $rel")
+    }
+
+    @Test
+    @Order(21)
+    fun everyIdInACommaListIsHighlighted() {
+        val rel = "src/Login.kt"
+        open(rel)
+        waitUntil("both IDs of `@spec AUTH-001, AUTH-002` highlighted", java.time.Duration.ofSeconds(15)) {
+            val ids = highlights(rel).filter { it.key == "LID_SPEC_ID" }.map { it.text }
+            "AUTH-001" in ids && "AUTH-002" in ids
+        }
+    }
+
+    @Test
+    @Order(22)
+    fun specFileMarkersAndIdsAreHighlighted() {
+        open(specs)
+        waitUntil("status markers and IDs highlighted", java.time.Duration.ofSeconds(15)) {
+            val hs = highlights(specs)
+            hs.count { it.key == "LID_SPEC_STATUS" } >= 4 && hs.count { it.key == "LID_SPEC_ID" } >= 4
+        }
+    }
+
+    // ── helpers ──────────────────────────────────────────────────────────
+
+    private fun write(body: String) = run(
+        """
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project, new java.lang.Runnable({ run: function() {
+            $body
+        }}));
+        """.trimIndent(),
+    )
+
+    private fun q(s: String): String = Ide.jsString(s)
+
+    private fun replaceInDocument(rel: String, from: String, to: String) = write(
+        """
+        var d = doc('$rel'); var t = String(d.getText()); var i = t.indexOf(${q(from)});
+        if (i < 0) { throw 'not found'; }
+        d.replaceString(i, i + ${q(from)}.length, ${q(to)});
+        """.trimIndent(),
+    )
+
+    private fun insertAtCaret(text: String) = write(
+        """
+        var e = editor(); var o = e.getCaretModel().getOffset();
+        e.getDocument().insertString(o, ${q(text)});
+        e.getCaretModel().moveToOffset(o + ${text.length});
+        """.trimIndent(),
+    )
+
+    private fun setDocument(rel: String, text: String) = write(
+        "doc('$rel').setText(${q(text)});",
+    )
+}

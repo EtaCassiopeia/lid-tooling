@@ -1,0 +1,53 @@
+// Launch the ExTester UI suite: packages the extension as a .vsix,
+// installs it into a downloaded VS Code, and runs out-e2e/ui/*.ui.js.
+//
+// ExTester keeps VS Code's user data under its storage folder, and VS
+// Code's IPC socket lives there; macOS caps socket paths at 103 chars, so
+// the storage must not sit under the (deep) repo checkout.
+
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const extRoot = resolve(here, '..', '..');
+const repoRoot = resolve(extRoot, '..', '..');
+const exe = process.platform === 'win32' ? 'lid-lsp.exe' : 'lid-lsp';
+const serverPath = process.env.LID_LSP_PATH ?? join(repoRoot, 'target', 'debug', exe);
+
+const storage = process.env.EXTEST_STORAGE ?? join(tmpdir(), 'lid-extest');
+mkdirSync(storage, { recursive: true });
+const settings = join(storage, 'lid-settings.json');
+writeFileSync(
+    settings,
+    JSON.stringify(
+        {
+            'lid.serverPath': serverPath,
+            'security.workspace.trust.enabled': false,
+            'workbench.startupEditor': 'none',
+            'extensions.autoUpdate': false,
+        },
+        null,
+        2,
+    ),
+);
+
+const args = [
+    'extest',
+    'setup-and-run',
+    'out-e2e/ui/*.ui.js',
+    '--storage',
+    storage,
+    '--code_settings',
+    settings,
+    '--mocha_config',
+    join(here, 'mocharc.json'),
+];
+if (process.env.VSCODE_VERSION) {
+    args.push('--code_version', process.env.VSCODE_VERSION);
+}
+
+const r = spawnSync('npx', args, { cwd: extRoot, stdio: 'inherit', shell: process.platform === 'win32' });
+process.exit(r.status ?? 1);

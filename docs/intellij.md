@@ -69,7 +69,7 @@ The **LID Navigator** panel appears automatically on the right side of the IDE f
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `lid.serverPath` | *(bundled)* | Override path to the `lid-lsp` binary |
+| `lid.serverPath` | *(bundled)* | Path to the `lid-lsp` binary, set in **Settings → Tools → LID**. Empty means the bundled binary, then `lid-lsp` on `PATH`. **Initialize LID Project** runs the `lidc` beside it, else `lidc` on `PATH`. Changing it restarts the server. |
 
 ---
 

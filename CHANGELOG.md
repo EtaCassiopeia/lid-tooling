@@ -8,6 +8,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- IntelliJ: the documented `lid.serverPath` setting now exists, under
+  **Settings → Tools → LID**. It takes precedence over the bundled `lid-lsp`
+  and `PATH`, and changing it restarts the server. **Initialize LID Project**
+  runs the `lidc` beside it, else `lidc` on `PATH`.
+- End-to-end suites that run the VS Code extension and the IntelliJ plugin in
+  real IDEs against `extensions/test-fixtures/lid-project`, run on every pull
+  request by `.github/workflows/ide-e2e.yml`.
 - `misplaced-ears` check (LID 1.4 audit checklist §6): an EARS spec line
   (`- [x] **ID**: …`) in a design doc or in `docs/high-level-design.md` is
   reported as a warning naming the specs file it should move to. Examples in
@@ -26,6 +33,29 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Intent Navigator (VS Code and IntelliJ): status dropdowns, filters, badges and
+  colours offer all nine statuses. A `PARTIAL`, `BROKEN`, `STALE` or
+  `OBSOLETE` segment used to open in edit mode as `UNMAPPED`, and could be
+  saved as such.
+- VS Code: `@spec` citations in Rust and C# `//` comments are highlighted.
+- VS Code: **LID: Initialize Project** writes the same scaffold as `lidc init`:
+  `docs/intent/<seg>/<seg>-specs.md` and `-design.md`, with the arrow doc's
+  References pointing at them.
+- IntelliJ: citations are highlighted in files the IDE opens as TextMate or
+  plain text, and in C#, C/C++, Ruby and ECMAScript files. This covers Rust,
+  Go, Python and similar in IntelliJ IDEA Community, where highlighting was
+  limited to Java, Kotlin and Markdown. Highlighting is off outside LID
+  projects.
+- IntelliJ: every ID of a citation list (`@spec A-001, A-002`) is highlighted,
+  not only the first.
+- IntelliJ: **Initialize LID Project** reports a failing `lidc init` with its
+  output, and a missing `lidc` with where it looked, instead of failing
+  silently.
+- IntelliJ: the Navigator's result banner no longer swallows clicks on the
+  edit panel's **Save** button.
+- `lid-lsp` accepts `"params": null` on parameterless requests and
+  notifications, as the LSP spec allows. IntelliJ's shutdown request used to
+  be rejected on every IDE close.
 - `@spec` citations: only the ID list directly after the keyword counts.
   ID-shaped prose before the keyword or after the list (`SHA-256`, `UTF-8`,
   `RFC-7231`) is no longer read as a citation, so it no longer raises false

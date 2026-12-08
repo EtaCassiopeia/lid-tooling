@@ -6,12 +6,14 @@
 //! handler is one focused change.
 
 mod handlers;
+mod null_params;
 mod server;
 
 use tokio::io::{stdin, stdout};
 use tower_lsp::{LspService, Server};
 use tracing_subscriber::EnvFilter;
 
+use crate::null_params::DropNullParams;
 use crate::server::LidServer;
 
 #[tokio::main]
@@ -28,5 +30,7 @@ async fn main() {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "lid-lsp starting");
 
     let (service, socket) = LspService::new(LidServer::new);
-    Server::new(stdin(), stdout(), socket).serve(service).await;
+    Server::new(stdin(), stdout(), socket)
+        .serve(DropNullParams(service))
+        .await;
 }
