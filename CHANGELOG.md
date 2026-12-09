@@ -170,6 +170,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Crate metadata pointed `repository` at a URL that does not exist; it is now
+  `https://github.com/EtaCassiopeia/lid-tooling`. The in-repo version files
+  (`Cargo.toml`, the VS Code and IntelliJ extensions) are synced to `0.3.0`,
+  so source builds report the latest release instead of `0.2.1`. Releases
+  still take their version from the tag.
 - A spec line whose ID is invalid (`- [ ] **CORE-ABC**: …`, no digit) no
   longer stops `lidc check` with exit 2, or leaves the language server and
   MCP server without a repo. The line is not loaded as a spec; the
