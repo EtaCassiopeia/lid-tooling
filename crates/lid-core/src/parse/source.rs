@@ -243,6 +243,9 @@ enum SingleQuote {
     /// `'` starts a char literal (`'x'`, `'\n'`) only when one closes
     /// right after; otherwise it is a lifetime or label (`'a`).
     CharLiteral,
+    /// Only `"` delimits a string: `'` and `` ` `` are Clojure's quote and
+    /// syntax-quote forms (`'foo`, `` `(do ~x) ``).
+    Plain,
 }
 
 /// The comment and string syntax a line is scanned with.
@@ -273,15 +276,67 @@ static HASH: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::String,
 };
 
-/// Comment syntax by extension, for every extension [`classify_path`]
-/// treats as code. `None` means the keyword-only rule applies.
+static ZIG: CommentSyntax = CommentSyntax {
+    line_openers: &["//"],
+    block_comments: false,
+    single_quote: SingleQuote::CharLiteral,
+};
+
+static PHP: CommentSyntax = CommentSyntax {
+    line_openers: &["//", "#"],
+    block_comments: true,
+    single_quote: SingleQuote::String,
+};
+
+static HCL: CommentSyntax = CommentSyntax {
+    line_openers: &["#", "//"],
+    block_comments: true,
+    single_quote: SingleQuote::String,
+};
+
+static SQL: CommentSyntax = CommentSyntax {
+    line_openers: &["--"],
+    block_comments: true,
+    single_quote: SingleQuote::String,
+};
+
+static LUA: CommentSyntax = CommentSyntax {
+    line_openers: &["--"],
+    block_comments: false,
+    single_quote: SingleQuote::String,
+};
+
+/// `'` as char literal keeps primes (`x'`) from opening a string.
+static HASKELL: CommentSyntax = CommentSyntax {
+    line_openers: &["--"],
+    block_comments: false,
+    single_quote: SingleQuote::CharLiteral,
+};
+
+static LISP: CommentSyntax = CommentSyntax {
+    line_openers: &[";"],
+    block_comments: false,
+    single_quote: SingleQuote::Plain,
+};
+
+/// Comment syntax by extension. This table is also the list of code
+/// extensions: [`classify_path`] treats a file as code exactly when it has
+/// a row here. `None` means the keyword-only rule applies. Block forms
+/// other than `/* */` (`--[[ ]]`, `{- -}`, `<# #>`) are not modelled.
 fn comment_syntax_for(path: &Path) -> Option<&'static CommentSyntax> {
     match path.extension().and_then(|e| e.to_str())? {
-        "rs" | "go" | "java" | "scala" | "kt" | "swift" | "cs" | "cpp" | "c" | "h" | "hpp" => {
-            Some(&C_LIKE)
-        }
-        "ts" | "tsx" | "js" | "jsx" => Some(&JS_LIKE),
-        "py" | "rb" => Some(&HASH),
+        "rs" | "go" | "java" | "scala" | "sc" | "sbt" | "kt" | "kts" | "swift" | "cs" | "cpp"
+        | "c" | "h" | "hpp" => Some(&C_LIKE),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "proto" | "dart"
+        | "groovy" | "gradle" => Some(&JS_LIKE),
+        "py" | "rb" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "ex" | "exs" => Some(&HASH),
+        "zig" => Some(&ZIG),
+        "php" => Some(&PHP),
+        "tf" | "hcl" => Some(&HCL),
+        "sql" => Some(&SQL),
+        "lua" => Some(&LUA),
+        "hs" => Some(&HASKELL),
+        "clj" | "cljs" | "cljc" => Some(&LISP),
         _ => None,
     }
 }
@@ -323,9 +378,11 @@ fn comment_start(line: &str, syntax: &CommentSyntax) -> Option<usize> {
             return Some(i);
         }
         match b {
-            b'"' | b'`' => open_quote = Some(b),
+            b'"' => open_quote = Some(b),
+            b'`' if syntax.single_quote != SingleQuote::Plain => open_quote = Some(b),
             b'\'' => match syntax.single_quote {
                 SingleQuote::String => open_quote = Some(b),
+                SingleQuote::Plain => {}
                 SingleQuote::CharLiteral => {
                     // `'` is ASCII, so `i` is a character boundary.
                     if let Some(len) = char_literal_len(&line[i..]) {
@@ -369,11 +426,11 @@ fn char_literal_len(rest: &str) -> Option<usize> {
 /// not a test. That lets the doc tree contain `@spec` examples without
 /// the source scanner mistaking them for actual citations from tests.
 ///
-/// For code-shaped extensions, paths whose components include `tests`
-/// or `test` (or whose filename matches `*_test.go` / `*.test.ts` /
-/// `test_*.py` conventions) classify as Test; the rest of the
-/// recognised source extensions classify as Code; anything else
-/// classifies as Other.
+/// Otherwise, paths whose components include `tests` or `test` (or whose
+/// filename matches `*_test.go` / `*.test.ts` / `test_*.py` conventions)
+/// classify as Test; extensions with a known comment syntax
+/// ([`comment_syntax_for`]) classify as Code; anything else classifies as
+/// Other.
 fn classify_path(path: &Path) -> CitationKind {
     let ext = path.extension().and_then(|e| e.to_str());
 
@@ -392,12 +449,10 @@ fn classify_path(path: &Path) -> CitationKind {
         return CitationKind::Test;
     }
 
-    match ext {
-        Some(
-            "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java" | "scala" | "rb" | "kt"
-            | "swift" | "cs" | "cpp" | "c" | "h" | "hpp",
-        ) => CitationKind::Code,
-        _ => CitationKind::Other,
+    if comment_syntax_for(path).is_some() {
+        CitationKind::Code
+    } else {
+        CitationKind::Other
     }
 }
 
@@ -704,6 +759,139 @@ fn three() {}
         assert_eq!(lists.len(), 1);
         assert_eq!(&line[lists[0].keyword.clone()], "@spec");
         assert_eq!(lists[0].keyword.start, 26);
+    }
+
+    const NEW_CODE_EXTENSIONS: &[(&str, &str)] = &[
+        ("sh", "#"),
+        ("bash", "#"),
+        ("zsh", "#"),
+        ("fish", "#"),
+        ("ps1", "#"),
+        ("mjs", "//"),
+        ("cjs", "//"),
+        ("mts", "//"),
+        ("cts", "//"),
+        ("sql", "--"),
+        ("tf", "#"),
+        ("hcl", "//"),
+        ("proto", "//"),
+        ("php", "#"),
+        ("ex", "#"),
+        ("exs", "#"),
+        ("hs", "--"),
+        ("dart", "//"),
+        ("lua", "--"),
+        ("sc", "//"),
+        ("sbt", "//"),
+        ("kts", "//"),
+        ("groovy", "//"),
+        ("gradle", "//"),
+        ("clj", ";"),
+        ("cljs", ";"),
+        ("cljc", ";"),
+        ("zig", "//"),
+    ];
+
+    #[test]
+    fn common_file_types_are_code_and_test() {
+        for (ext, opener) in NEW_CODE_EXTENSIONS {
+            let line = format!("{opener} @spec A-001\n");
+            let code = scan(&line, &format!("src/x.{ext}"));
+            assert_eq!(code.len(), 1, "src/x.{ext}");
+            assert_eq!(code[0].kind, CitationKind::Code, "src/x.{ext}");
+            let test = scan(&line, &format!("tests/x.{ext}"));
+            assert_eq!(test.len(), 1, "tests/x.{ext}");
+            assert_eq!(test[0].kind, CitationKind::Test, "tests/x.{ext}");
+        }
+    }
+
+    #[test]
+    fn previously_recognised_extensions_stay_code() {
+        for (ext, opener) in [
+            ("rs", "//"),
+            ("ts", "//"),
+            ("tsx", "//"),
+            ("js", "//"),
+            ("jsx", "//"),
+            ("py", "#"),
+            ("go", "//"),
+            ("java", "//"),
+            ("scala", "//"),
+            ("rb", "#"),
+            ("kt", "//"),
+            ("swift", "//"),
+            ("cs", "//"),
+            ("cpp", "//"),
+            ("c", "//"),
+            ("h", "//"),
+            ("hpp", "//"),
+        ] {
+            let line = format!("{opener} @spec A-001\n");
+            let code = scan(&line, &format!("src/x.{ext}"));
+            assert_eq!(code.len(), 1, "src/x.{ext}");
+            assert_eq!(code[0].kind, CitationKind::Code, "src/x.{ext}");
+        }
+    }
+
+    #[test]
+    fn data_and_prose_files_stay_other() {
+        for path in [
+            "README.md",
+            "a.yaml",
+            "x.json",
+            "x.txt",
+            "Makefile",
+            "x.toml",
+        ] {
+            let out = scan("@spec A-001\n", path);
+            assert_eq!(out.len(), 1, "{path}");
+            assert_eq!(out[0].kind, CitationKind::Other, "{path}");
+        }
+        assert_eq!(
+            scan("- @spec A-001\n", "docs/specs/a-specs.md")[0].kind,
+            CitationKind::Spec
+        );
+    }
+
+    #[test]
+    fn new_file_types_require_a_comment() {
+        for (content, path, want) in [
+            (r##"echo "# @spec A-001""##, "src/x.sh", None),
+            ("x=1 # @spec A-001", "src/x.sh", Some("A-001")),
+            ("SELECT '-- @spec A-001';", "db/x.sql", None),
+            ("SELECT 1; -- @spec A-001", "db/x.sql", Some("A-001")),
+            ("/* @spec A-001 */", "db/x.sql", Some("A-001")),
+            (r#"(def s "; @spec A-001")"#, "src/x.clj", None),
+            ("'foo ; @spec A-001", "src/x.clj", Some("A-001")),
+            (r##"name = "# @spec A-001""##, "infra/x.tf", None),
+            ("// @spec A-001", "infra/x.tf", Some("A-001")),
+            ("# @spec A-001", "infra/x.hcl", Some("A-001")),
+            ("x' = 1 -- @spec A-001", "src/x.hs", Some("A-001")),
+            (r#"s = "-- @spec A-001""#, "src/x.lua", None),
+            ("local x = 1 -- @spec A-001", "src/x.lua", Some("A-001")),
+            ("$s = '# @spec A-001';", "src/x.php", None),
+            ("$x = 1; // @spec A-001", "src/x.php", Some("A-001")),
+            ("const c = 'a'; // @spec A-001", "src/x.zig", Some("A-001")),
+            (r#"SELECT a - -b, "@spec A-001""#, "db/x.sql", None),
+            ("$x = 1; # @spec A-001", "src/x.php", Some("A-001")),
+            (r#"s = "-- @spec A-001""#, "src/x.hs", None),
+            (r#"const s = "// @spec A-001";"#, "src/x.zig", None),
+            (
+                "(defmacro m [x] `(do ~x)) ; @spec A-001",
+                "src/x.clj",
+                Some("A-001"),
+            ),
+            ("# @spec A-001", "src/x.rs", None),
+        ] {
+            let found = scan(content, path);
+            let got: Vec<&str> = found.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(
+                got,
+                want.into_iter().collect::<Vec<_>>(),
+                "{path}: {content}"
+            );
+            assert!(found.iter().all(|c| c.kind == CitationKind::Code), "{path}");
+        }
     }
 
     #[test]

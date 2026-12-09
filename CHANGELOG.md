@@ -167,6 +167,16 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- `@spec` citations in shell scripts, ES modules, SQL, Terraform/HCL,
+  Protocol Buffers, PHP, Elixir, Haskell, Dart, Lua, Scala scripts and
+  sbt, Kotlin scripts, Groovy/Gradle, Clojure and Zig are now checked.
+  Files with these extensions were not treated as code, so `reverse-orphan`
+  never reported a stale or mistyped ID in them. Each uses its own comment
+  syntax (`#`, `//`, `--`, `;`); see `docs/project-layout.md`. Existing
+  repos may get new `reverse-orphan` errors for IDs in these files that
+  were never valid. Under test paths these files were already read, with
+  no comment rule; their `@spec` must now be in a comment to count
+  toward `coverage`.
 - A `@spec` inside a string literal in source code is no longer a
   citation. In code files the keyword must be in a comment (`//`, `#`,
   `/* … */` or a `*` continuation line, by file type), outside quotes;
