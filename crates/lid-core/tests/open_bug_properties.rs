@@ -349,7 +349,6 @@ proptest! {
     /// A citation of an undefined ID is reported by `reverse-orphan`
     /// whatever common language the citing file is written in.
     #[test]
-    #[ignore = "#76: only a fixed list of extensions is scanned as code"]
     fn citations_in_common_file_types_are_checked(
         model in arb_repo(),
         file in prop_oneof![

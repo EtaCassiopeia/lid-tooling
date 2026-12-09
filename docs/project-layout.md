@@ -130,9 +130,32 @@ def authenticate(credentials: dict) -> User:
 func validateSessionExpiry(session *Session) bool {
 ```
 
+```sql
+-- @spec PAY-004
+CREATE INDEX payments_by_customer ON payments (customer_id);
+```
+
 The `@spec` keyword is case-sensitive and must be followed by whitespace and the spec ID. One `@spec` can cite several IDs, separated by commas and/or whitespace (`// @spec AUTH-001, AUTH-002`). The list ends at the first token that is not a spec ID, so prose after it is not cited: in `// @spec AUTH-001 — hashes with SHA-256`, only `AUTH-001` is a citation. Multiple citations on adjacent lines are allowed.
 
-In source files the `@spec` must be inside a comment: a line comment (`//` in Rust, Go, Java, Scala, Kotlin, Swift, C#, C/C++ and JavaScript/TypeScript; `#` in Python and Ruby), or, in the `//` languages, a `/* … */` block comment or a block-comment line starting with `*`. A trailing comment counts (`fn x() {} // @spec AUTH-001`). A mention inside a string literal does not, so test fixtures such as `s = "# @spec AUTH-001"` are not citations. Each line is judged on its own: a line inside a multi-line string that starts with a comment opener still counts, and a line inside a block comment counts only if it starts with `*`. A bare `@spec` line inside a Python docstring is not a citation. Markdown, YAML and files of other types have no comment rule: any `@spec` in them counts.
+These file types are code. In them the `@spec` must be inside a comment, using the comment syntax of the file's language:
+
+| Extensions | Line comment | `/* … */` and `*` lines |
+|---|---|---|
+| `rs` `go` `java` `scala` `sc` `sbt` `kt` `kts` `swift` `cs` `c` `cpp` `h` `hpp` | `//` | yes |
+| `ts` `tsx` `js` `jsx` `mjs` `cjs` `mts` `cts` `proto` `dart` `groovy` `gradle` | `//` | yes |
+| `zig` | `//` | no |
+| `py` `rb` `sh` `bash` `zsh` `fish` `ps1` `ex` `exs` | `#` | no |
+| `php` | `//` or `#` | yes |
+| `tf` `hcl` | `#` or `//` | yes |
+| `sql` | `--` | yes |
+| `lua` `hs` | `--` | no |
+| `clj` `cljs` `cljc` | `;` | no |
+
+In Clojure only `"` starts a string; `'` and `` ` `` are quote forms.
+
+A trailing comment counts (`fn x() {} // @spec AUTH-001`, `SELECT 1; -- @spec AUTH-001`). A mention inside a string literal does not, so test fixtures such as `s = "# @spec AUTH-001"` are not citations. Each line is judged on its own: a line inside a multi-line string that starts with a comment opener still counts, a line inside a `/* … */` comment counts only if it starts with `*`, and other block forms (`--[[ ]]`, `{- -}`, `<# #>`) are not recognised. A bare `@spec` line inside a Python docstring is not a citation.
+
+Files of any other type (Markdown and YAML outside `docs/specs/`, JSON, TOML, `Makefile`, …) are not code: there is no comment rule, so any `@spec` in them is read. Outside test paths, `reverse-orphan` and `coverage` do not check them.
 
 ---
 
