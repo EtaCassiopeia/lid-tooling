@@ -181,6 +181,15 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- A line in a `*-specs.md` file that is meant as a spec but misses the
+  `- [x] **ID**: text` form (indented, a `*` or `+` bullet, `-[x]`, `[X]` or
+  another unknown marker, a lower-case ID, the colon inside the bold, text
+  between the ID and the colon) used to be dropped without a word, so
+  `status`, `coverage` and duplicate detection never saw it, and inside an
+  `**Implementing artifacts**:` list it was read as an artifact path. It is
+  now a `spec-id-format` error at its line, naming what is wrong. A project
+  with such lines starts failing `lidc check` until they are fixed.
+  `MalformedSpecReason` gains a variant for each case.
 - Crate metadata pointed `repository` at a URL that does not exist; it is now
   `https://github.com/EtaCassiopeia/lid-tooling`. The in-repo version files
   (`Cargo.toml`, the VS Code and IntelliJ extensions) are synced to `0.3.0`,

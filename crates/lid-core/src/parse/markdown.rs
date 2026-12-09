@@ -42,6 +42,58 @@ static SPEC_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("SPEC_LINE_RE compiles")
 });
 
+/// Matches a line meant as a spec that [`SPEC_LINE_RE`] may reject: any
+/// indent, bullet and gaps, a marker of at most one character, an ID-shaped
+/// bold token in either case with an optional colon inside the bold, then
+/// anything. [`classify_near_miss`] narrows it further.
+#[allow(clippy::expect_used)] // constant pattern; compilation is infallible
+static SPEC_SHAPED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?P<indent>\s*)(?P<bullet>[-*+])(?P<gap>\s*)\[(?P<marker>[^\]]?)\]\s*\*\*\s*(?P<id>[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+)(?P<colon>:?)\s*\*\*(?P<rest>.*)$",
+    )
+    .expect("SPEC_SHAPED_RE compiles")
+});
+
+/// Why `line`, which [`SPEC_LINE_RE`] rejected, is still meant as a spec, or
+/// `None` when it is not. The ID must contain a digit and be all upper or
+/// all lower case, so task-list labels such as `**Follow-up**` or
+/// `**Phase-1**` are not taken for specs. The branches run in precedence
+/// order: the first reason that applies is the one reported.
+fn classify_near_miss(line: &str) -> Option<MalformedSpecReason> {
+    use MalformedSpecReason as R;
+    let caps = SPEC_SHAPED_RE.captures(line)?;
+    let id = &caps["id"];
+    let upper = !id.bytes().any(|b| b.is_ascii_lowercase());
+    let lower = !id.bytes().any(|b| b.is_ascii_uppercase());
+    if !id.bytes().any(|b| b.is_ascii_digit()) || !(upper || lower) {
+        return None;
+    }
+    let bullet = &caps["bullet"];
+    let marker = &caps["marker"];
+    Some(if !caps["indent"].is_empty() {
+        R::Indented
+    } else if bullet != "-" {
+        R::WrongBullet {
+            bullet: bullet.chars().next()?,
+        }
+    } else if caps["gap"].is_empty() {
+        R::NoSpaceAfterBullet
+    } else if !matches!(marker, " " | "x" | "D") {
+        // The markers SPEC_LINE_RE accepts.
+        R::BadMarker {
+            marker: marker.to_owned(),
+        }
+    } else if !upper {
+        R::LowercaseId { id: id.to_owned() }
+    } else if !caps["colon"].is_empty() {
+        R::ColonInsideBold
+    } else if !caps["rest"].starts_with(':') {
+        R::NoColonAfterId
+    } else {
+        R::NotCanonical
+    })
+}
+
 /// Matches `**LLD**: docs/llds/...md` header line.
 #[allow(clippy::expect_used)]
 static LLD_HEADER_RE: LazyLock<Regex> =
@@ -336,11 +388,50 @@ pub fn load_spec_file(path: &Path) -> Result<SpecFile> {
     Ok(parse_spec_file(&content, path))
 }
 
+/// The spec a [`SPEC_LINE_RE`] match defines, or why it defines none.
+/// `caps` must come from `SPEC_LINE_RE`.
+fn spec_line(
+    caps: &regex::Captures<'_>,
+    line_no: usize,
+    raw_line: &str,
+) -> Result<SpecLine, MalformedSpecLine> {
+    let status = match &caps[1] {
+        "x" => SpecStatus::Implemented,
+        "D" => SpecStatus::Deferred,
+        " " => SpecStatus::Open,
+        // Regex character class forbids any other value.
+        _ => unreachable!("SPEC_LINE_RE constrains status marker to [ xD]"),
+    };
+    let raw_id = &caps[2];
+    let id = SpecId::parse(raw_id).map_err(|e| {
+        let detail = match e {
+            LidError::InvalidSpecId { reason, .. } => reason.to_owned(),
+            other => other.to_string(),
+        };
+        MalformedSpecLine {
+            line: line_no,
+            text: raw_line.to_owned(),
+            reason: MalformedSpecReason::InvalidId {
+                id: raw_id.to_owned(),
+                detail,
+            },
+        }
+    })?;
+    Ok(SpecLine {
+        id,
+        status,
+        text: caps[3].to_owned(),
+        line: line_no,
+    })
+}
+
 /// Parse an EARS spec file from an in-memory string. `source_path` is
 /// recorded on the result and need not exist on disk.
 ///
-/// Content never fails the parse: a spec-shaped line whose ID is invalid
-/// goes to [`SpecFile::malformed`] instead of [`SpecFile::specs`].
+/// Content never fails the parse: a spec-shaped line whose ID is invalid,
+/// or that misses the spec-line grammar by its indent, bullet, marker, case
+/// or punctuation, goes to [`SpecFile::malformed`] instead of
+/// [`SpecFile::specs`].
 #[must_use]
 pub fn parse_spec_file(content: &str, source_path: &Path) -> SpecFile {
     let content = super::strip_bom(content);
@@ -385,40 +476,21 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> SpecFile {
         if let Some(caps) = SPEC_LINE_RE.captures(raw_line) {
             // Spec lines always close the `Implementing artifacts` bullet list.
             in_artifacts_section = false;
+            match spec_line(&caps, line_no, raw_line) {
+                Ok(spec) => specs.push(spec),
+                Err(bad) => malformed.push(bad),
+            }
+            continue;
+        }
 
-            let status = match &caps[1] {
-                "x" => SpecStatus::Implemented,
-                "D" => SpecStatus::Deferred,
-                " " => SpecStatus::Open,
-                // Regex character class forbids any other value.
-                _ => unreachable!("SPEC_LINE_RE constrains status marker to [ xD]"),
-            };
-
-            let raw_id = &caps[2];
-            let id = match SpecId::parse(raw_id) {
-                Ok(id) => id,
-                Err(e) => {
-                    let detail = match e {
-                        LidError::InvalidSpecId { reason, .. } => reason.to_owned(),
-                        other => other.to_string(),
-                    };
-                    malformed.push(MalformedSpecLine {
-                        line: line_no,
-                        text: raw_line.to_owned(),
-                        reason: MalformedSpecReason::InvalidId {
-                            id: raw_id.to_owned(),
-                            detail,
-                        },
-                    });
-                    continue;
-                }
-            };
-
-            specs.push(SpecLine {
-                id,
-                status,
-                text: caps[3].to_owned(),
+        // A line meant as a spec that the grammar rejects is reported, not
+        // dropped, and never read as an implementing-artifact bullet.
+        if let Some(reason) = classify_near_miss(raw_line) {
+            in_artifacts_section = false;
+            malformed.push(MalformedSpecLine {
                 line: line_no,
+                text: raw_line.to_owned(),
+                reason,
             });
             continue;
         }
@@ -1093,6 +1165,179 @@ some prose
         assert_eq!(f.implementing_artifacts, vec![PathBuf::from("src/a.rs")]);
         assert_eq!(f.malformed.len(), 1);
         assert_eq!(f.malformed[0].line, 3);
+    }
+
+    fn near_miss(line: &str) -> Vec<(usize, MalformedSpecReason)> {
+        let f = parse(&format!("- [x] **CORE-001**: well formed.\n{line}\n"));
+        assert_eq!(
+            f.specs.len(),
+            1,
+            "the near miss must not load: {:?}",
+            f.specs
+        );
+        f.malformed
+            .into_iter()
+            .map(|m| (m.line, m.reason))
+            .collect()
+    }
+
+    #[test]
+    fn near_miss_spec_lines_are_recorded_with_their_reason() {
+        use MalformedSpecReason as R;
+        let cases: Vec<(&str, R)> = vec![
+            ("  - [x] **CORE-040**: indented", R::Indented),
+            ("\t- [x] **CORE-040**: tab-indented", R::Indented),
+            (
+                "* [x] **CORE-040**: star bullet",
+                R::WrongBullet { bullet: '*' },
+            ),
+            (
+                "+ [x] **CORE-040**: plus bullet",
+                R::WrongBullet { bullet: '+' },
+            ),
+            ("-[x] **CORE-040**: no space", R::NoSpaceAfterBullet),
+            (
+                "- [X] **CORE-040**: capital X",
+                R::BadMarker { marker: "X".into() },
+            ),
+            (
+                "- [~] **CORE-040**: tilde",
+                R::BadMarker { marker: "~".into() },
+            ),
+            (
+                "- [] **CORE-040**: empty marker",
+                R::BadMarker {
+                    marker: String::new(),
+                },
+            ),
+            (
+                "- [x] **core-040**: lower-case",
+                R::LowercaseId {
+                    id: "core-040".into(),
+                },
+            ),
+            ("- [x] **CORE-040:** colon inside", R::ColonInsideBold),
+            (
+                "- [x] **CORE-040** *(eval)*: marker first",
+                R::NoColonAfterId,
+            ),
+            ("- [x]  **CORE-040**: two spaces", R::NotCanonical),
+            ("- [x] **CORE-040** : space before colon", R::NoColonAfterId),
+            ("- [x] **CORE-040**:", R::NotCanonical),
+            ("- [x] **CORE-040**:no space after colon", R::NotCanonical),
+            ("- [x] **CORE-040** no colon at all", R::NoColonAfterId),
+            (
+                "- [x] **CORE-040** see https://example.com",
+                R::NoColonAfterId,
+            ),
+            ("- [x] ** CORE-040 **: spaces inside bold", R::NotCanonical),
+        ];
+        for (line, reason) in cases {
+            assert_eq!(near_miss(line), vec![(2, reason)], "{line}");
+        }
+    }
+
+    #[test]
+    fn the_first_applicable_reason_wins() {
+        use MalformedSpecReason as R;
+        assert_eq!(
+            near_miss("  * [X] **core-040:** all wrong"),
+            vec![(2, R::Indented)]
+        );
+        assert_eq!(
+            near_miss("*[X] **core-040**: x"),
+            vec![(2, R::WrongBullet { bullet: '*' })]
+        );
+        assert_eq!(
+            near_miss("-[X] **core-040**: x"),
+            vec![(2, R::NoSpaceAfterBullet)]
+        );
+        assert_eq!(
+            near_miss("- [X] **core-040**: x"),
+            vec![(2, R::BadMarker { marker: "X".into() })]
+        );
+        assert_eq!(
+            near_miss("- [x] **core-040:** x"),
+            vec![(
+                2,
+                R::LowercaseId {
+                    id: "core-040".into()
+                }
+            )]
+        );
+        assert_eq!(
+            near_miss("- [x] **CORE-040:** *(e)*: x"),
+            vec![(2, R::ColonInsideBold)]
+        );
+        assert_eq!(
+            near_miss("- [x] **CORE-040**  :x"),
+            vec![(2, R::NoColonAfterId)]
+        );
+    }
+
+    #[test]
+    fn near_miss_keeps_the_raw_text() {
+        let f = parse("  - [x] **CORE-040**: indented\n");
+        assert_eq!(f.malformed[0].text, "  - [x] **CORE-040**: indented");
+    }
+
+    #[test]
+    fn task_items_and_prose_are_not_near_misses() {
+        let content = "\
+- [ ] **Note**: an ordinary task item.
+- [ ] **Follow-up**: hyphenated label without a digit.
+- [x] **Read-only** mode is fine.
+- [ ] **Phase-1**: a numbered task label.
+- [x] **Step-2** done.
+- [ ] **Core-040**: mixed case reads as a label.
+- [x] plain task
+* a plain bullet
+  - nested bullet
+**CORE-001** is mentioned in prose.
+- see **CORE-001**: no checkbox.
+| - [x] **CORE-001**: inside a table |
+";
+        let f = parse(content);
+        assert_eq!(f.malformed, vec![]);
+        assert_eq!(f.specs, vec![]);
+    }
+
+    #[test]
+    fn near_miss_inside_implementing_artifacts_is_malformed_not_an_artifact() {
+        let content = "\
+**Implementing artifacts**:
+- src/a.rs
+- [X] **CORE-040**: capital X
+- src/b.rs
+";
+        let f = parse(content);
+        assert_eq!(f.implementing_artifacts, vec![PathBuf::from("src/a.rs")]);
+        assert_eq!(
+            f.malformed
+                .iter()
+                .map(|m| (m.line, m.reason.clone()))
+                .collect::<Vec<_>>(),
+            vec![(3, MalformedSpecReason::BadMarker { marker: "X".into() })]
+        );
+    }
+
+    #[test]
+    fn near_misses_in_frontmatter_fences_and_comments_are_ignored() {
+        let content = "\
+---
+prefix: CORE
+  - [x] **CORE-040**: in frontmatter
+---
+```
+* [x] **CORE-041**: fenced example
+```
+<!--
+- [X] **CORE-042**: commented out
+-->
+-[x] **CORE-043**: reported
+";
+        let lines: Vec<usize> = parse(content).malformed.iter().map(|m| m.line).collect();
+        assert_eq!(lines, vec![11]);
     }
 
     #[test]

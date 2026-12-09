@@ -106,12 +106,42 @@ pub enum MalformedSpecReason {
     ///
     /// [`SpecId::parse`]: crate::model::SpecId::parse
     InvalidId { id: String, detail: String },
+    /// The line starts with whitespace.
+    Indented,
+    /// The bullet is `*` or `+` rather than `-`.
+    WrongBullet { bullet: char },
+    /// Nothing separates the `-` from the status marker: `-[x]`.
+    NoSpaceAfterBullet,
+    /// The status marker is not one of `[ ]`, `[x]`, `[D]`; `marker` is what
+    /// sits between the brackets.
+    BadMarker { marker: String },
+    /// The ID is written in lower case: `core-040`. (Mixed case such as
+    /// `Phase-1` is read as an ordinary label, not as a spec.)
+    LowercaseId { id: String },
+    /// The colon is inside the bold ID: `**AUTH-001:**`.
+    ColonInsideBold,
+    /// The bold ID is not followed directly by its colon.
+    NoColonAfterId,
+    /// Spec-shaped, but differs from `- [x] **ID**: text` in some other
+    /// way, such as extra spaces or no text after the colon.
+    NotCanonical,
 }
 
 impl std::fmt::Display for MalformedSpecReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidId { id, detail } => write!(f, "invalid spec ID `{id}`: {detail}"),
+            Self::Indented => f.write_str("the line is indented"),
+            Self::WrongBullet { bullet } => write!(f, "the bullet is `{bullet}`, not `-`"),
+            Self::NoSpaceAfterBullet => f.write_str("no space after the `-` bullet"),
+            Self::BadMarker { marker } => write!(
+                f,
+                "unknown status marker `[{marker}]` (use `[ ]`, `[x]` or `[D]`)"
+            ),
+            Self::LowercaseId { id } => write!(f, "spec ID `{id}` is in lower case"),
+            Self::ColonInsideBold => f.write_str("the colon is inside the bold ID"),
+            Self::NoColonAfterId => f.write_str("the bold ID is not followed directly by `:`"),
+            Self::NotCanonical => f.write_str("unexpected spacing, or no text after the colon"),
         }
     }
 }
@@ -164,6 +194,40 @@ mod tests {
             reason.to_string(),
             "invalid spec ID `CORE-ABC`: must contain at least one digit"
         );
+    }
+
+    #[test]
+    fn near_miss_reasons_display_what_is_wrong() {
+        use MalformedSpecReason as R;
+        let cases = [
+            (R::Indented, "the line is indented"),
+            (R::WrongBullet { bullet: '+' }, "the bullet is `+`, not `-`"),
+            (R::NoSpaceAfterBullet, "no space after the `-` bullet"),
+            (
+                R::BadMarker {
+                    marker: String::new(),
+                },
+                "unknown status marker `[]` (use `[ ]`, `[x]` or `[D]`)",
+            ),
+            (
+                R::LowercaseId {
+                    id: "core-040".into(),
+                },
+                "spec ID `core-040` is in lower case",
+            ),
+            (R::ColonInsideBold, "the colon is inside the bold ID"),
+            (
+                R::NoColonAfterId,
+                "the bold ID is not followed directly by `:`",
+            ),
+            (
+                R::NotCanonical,
+                "unexpected spacing, or no text after the colon",
+            ),
+        ];
+        for (reason, text) in cases {
+            assert_eq!(reason.to_string(), text);
+        }
     }
 
     #[test]

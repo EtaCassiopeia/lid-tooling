@@ -1,9 +1,11 @@
 //! Spec-ID format compliance / uniqueness check.
 //!
 //! Format: a spec-shaped line whose ID fails `SpecId::parse` (no digit,
-//! say) is not loaded as a spec. The parser records it in
-//! `SpecFile::malformed`, and this check reports each one as an error,
-//! so one bad line never stops the other checks.
+//! say), or that misses the spec-line grammar by its indent, bullet,
+//! status marker, ID case or punctuation, is not loaded as a spec. The
+//! parser records it in `SpecFile::malformed`, and this check reports
+//! each one as an error at its line, so a spec meant to be checked is
+//! never silently left out, and one bad line never stops the other checks.
 //!
 //! Uniqueness: spec IDs are stable and globally unique across the
 //! project. Two spec lines sharing an ID is a hard error.
@@ -16,7 +18,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::LidRepo;
-use crate::model::SpecId;
+use crate::model::{MalformedSpecReason, SpecId};
+
+const INVALID_ID_FIX: &str =
+    "fix the spec ID so it matches `^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$` and contains a digit";
+const NEAR_MISS_FIX: &str =
+    "write it as `- [x] **ID**: text`, at the start of the line, with `[ ]`, `[x]` or `[D]`";
 
 use super::{Category, Check, CheckId, Finding, Location, Severity};
 
@@ -42,20 +49,21 @@ impl Check for SpecIdFormatCheck {
         let mut findings = Vec::new();
         for spec_file in &repo.specs {
             for bad in &spec_file.malformed {
+                let (not_loaded, remediation) = match &bad.reason {
+                    MalformedSpecReason::InvalidId { .. } => ("", INVALID_ID_FIX),
+                    _ => ("; it is not loaded as a spec", NEAR_MISS_FIX),
+                };
                 findings.push(Finding {
                     check: CheckId::SpecIdFormat,
                     severity: Severity::Error,
                     category: Category::Schema,
-                    message: format!("malformed spec line: {}", bad.reason),
+                    message: format!("malformed spec line: {}{not_loaded}", bad.reason),
                     location: Some(Location {
                         path: spec_file.path.clone(),
                         line: Some(bad.line),
                     }),
                     spec: None,
-                    remediation: Some(
-                        "fix the spec ID so it matches `^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$` and contains a digit"
-                            .into(),
-                    ),
+                    remediation: Some(remediation.into()),
                 });
             }
         }
@@ -210,6 +218,50 @@ mod tests {
         assert!(f.message.contains("AUTH-ABC"), "{}", f.message);
         assert!(f.message.contains("at least one digit"), "{}", f.message);
         assert!(f.remediation.is_some());
+    }
+
+    #[test]
+    fn near_miss_line_is_one_error_naming_the_reason_and_the_canonical_form() {
+        let mut repo = make_repo(vec![("auth-specs.md", vec![spec_line("AUTH-001", 5)])]);
+        repo.specs[0].malformed.push(MalformedSpecLine {
+            line: 9,
+            text: "  - [x] **AUTH-001**: indented duplicate".into(),
+            reason: MalformedSpecReason::Indented,
+        });
+        let findings = SpecIdFormatCheck.run(&repo);
+        assert_eq!(
+            findings.len(),
+            1,
+            "a near miss reusing an ID is no duplicate: {findings:?}"
+        );
+        let f = &findings[0];
+        assert_eq!(f.severity, Severity::Error);
+        assert_eq!(f.category, Category::Schema);
+        assert_eq!(f.spec, None);
+        assert_eq!(f.location.as_ref().and_then(|l| l.line), Some(9));
+        assert_eq!(
+            f.message,
+            "malformed spec line: the line is indented; it is not loaded as a spec"
+        );
+        assert_eq!(
+            f.remediation.as_deref(),
+            Some(
+                "write it as `- [x] **ID**: text`, at the start of the line, with `[ ]`, `[x]` or `[D]`"
+            )
+        );
+    }
+
+    #[test]
+    fn invalid_id_keeps_its_id_remediation() {
+        let mut repo = make_repo(vec![("auth-specs.md", vec![])]);
+        repo.specs[0].malformed.push(malformed(3, "AUTH-ABC"));
+        let findings = SpecIdFormatCheck.run(&repo);
+        assert_eq!(
+            findings[0].remediation.as_deref(),
+            Some(
+                "fix the spec ID so it matches `^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$` and contains a digit"
+            )
+        );
     }
 
     #[test]
