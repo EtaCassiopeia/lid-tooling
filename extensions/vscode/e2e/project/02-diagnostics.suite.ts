@@ -62,6 +62,23 @@ suite('diagnostics', () => {
         await waitFor('diagnostic back after undoing the fix', () => lidDiagnostics('src/auth.ts').length === 1);
     });
 
+    test('an unsaved edit in a shell script is diagnosed', async () => {
+        // Diagnostics for the saved file arrive whether or not the client sends
+        // it; only a diagnostic for unsaved text proves the edit reached lid-lsp.
+        const editor = await open('src/langs/billing.sh');
+        const original = editor.document.lineAt(1).text;
+        await editor.edit((e) => e.replace(editor.document.lineAt(1).range, '# @spec BILLING-999'));
+        try {
+            const d = await waitFor('diagnostic for the unsaved citation', () =>
+                lidDiagnostics('src/langs/billing.sh').find((x) => /BILLING-999/.test(x.message)),
+            );
+            assert.strictEqual(d.range.start.line, 1);
+        } finally {
+            await editor.edit((e) => e.replace(editor.document.lineAt(1).range, original));
+            await waitFor('diagnostic cleared after restoring', () => lidDiagnostics('src/langs/billing.sh').length === 0);
+        }
+    });
+
     test('a diagnostic after non-ASCII text covers exactly the spec ID', async () => {
         const editor = await open('src/auth.ts');
         await waitFor('initial diagnostic', () => lidDiagnostics('src/auth.ts').length === 1);

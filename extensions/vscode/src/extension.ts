@@ -19,6 +19,7 @@ import {
 } from 'vscode-languageclient/node';
 
 import { CheckSummary, formatSummary, statusBarText } from './lib/check-summary';
+import { CODE_PATTERN } from './lib/code-extensions';
 import { NavigatorPanel, NavigatorPanelSerializer } from './navigator';
 
 const COMMAND_INIT_PROJECT = 'lid.initProject';
@@ -220,9 +221,9 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
 
     const clientOptions: LanguageClientOptions = {
         documentSelector: [
-            // Source-code languages that conventionally carry `@spec`
-            // citations. The LSP itself ignores languages where no
-            // citations exist, so the over-broad list is fine.
+            // Languages that carry `@spec` citations. These also catch
+            // extensions outside CODE_EXTENSIONS that VS Code maps to them
+            // (`.cc`, `.pyi`, …); the server ignores files without citations.
             { scheme: 'file', language: 'rust' },
             { scheme: 'file', language: 'typescript' },
             { scheme: 'file', language: 'typescriptreact' },
@@ -236,6 +237,11 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
             { scheme: 'file', language: 'ruby' },
             { scheme: 'file', language: 'cpp' },
             { scheme: 'file', language: 'c' },
+            // Every extension `lidc` counts as code, whatever language ID the
+            // file has (none, plain text, or one another extension sets).
+            // Mirrors `comment_syntax_for` in crates/lid-core/src/parse/source.rs;
+            // code-extensions.test.ts checks the two agree.
+            { scheme: 'file', pattern: CODE_PATTERN },
             // LID artifact files.
             { scheme: 'file', pattern: '**/docs/intent/**/*.md' },
             { scheme: 'file', pattern: '**/docs/arrows/**/*.md' },

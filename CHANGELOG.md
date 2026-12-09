@@ -137,6 +137,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- The editors send every file extension `lidc check` treats as code to
+  `lid-lsp`, so shell, PowerShell, SQL, Terraform, Protocol Buffers, PHP,
+  Elixir, Haskell, Dart, Lua, Zig, Clojure, Swift, Kotlin and Scala files get
+  live diagnostics, hover, navigation, rename and highlighting while being
+  edited. VS Code matches them by extension, whatever their language ID
+  (plain VS Code has no Scala or Kotlin language); IntelliJ maps them by
+  file name too, so a language plugin that claims one no longer hides it.
 - `lid-core`: `SpecFile` has a new public `malformed` field, so struct
   literals need `malformed: vec![]`, and `parse_spec_file` now returns
   `SpecFile` rather than `Result<SpecFile>`.

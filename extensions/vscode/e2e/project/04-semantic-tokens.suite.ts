@@ -71,6 +71,10 @@ suite('semantic tokens', () => {
         'src/langs/billing.js',
         'src/langs/billing.jsx',
         'src/langs/billing.tsx',
+        // Matched by the extension pattern, not a language entry: plain
+        // VS Code has no Scala language and shell is not listed.
+        'src/langs/Billing.scala',
+        'src/langs/billing.sh',
     ]) {
         test(`the cited ID in ${rel} is a LID token`, async () => {
             const toks = await semanticTokens(rel);

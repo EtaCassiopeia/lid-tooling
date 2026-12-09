@@ -43,7 +43,7 @@ Install from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/32
 | **Structure view** | Spec files (`*-specs.md`) list their specs instead of headings; other Markdown files keep their heading outline |
 | **Syntax highlighting** | `@spec` keyword and spec IDs highlighted in all supported languages; status markers highlighted in `*-specs.md` files. Comes from the language server (semantic tokens), so it matches what `lidc check` counts; colours stay under Settings › Editor › Color Scheme › LID |
 
-Supported languages: Java, Kotlin, Groovy, Markdown, YAML, Rust, Python, Go, TypeScript, JavaScript, Scala, C#, Ruby, C++, C, and Shell Script.
+Supported languages: every file extension `lidc check` treats as code (Java, Kotlin, Groovy, Rust, Python, Go, TypeScript, JavaScript, Scala, Swift, C#, Ruby, C++, C, shell and PowerShell, SQL, Terraform/HCL, Protocol Buffers, PHP, Elixir, Haskell, Dart, Lua, Zig and Clojure), whichever IDE plugin opens it, plus Markdown and YAML.
 
 ---
 

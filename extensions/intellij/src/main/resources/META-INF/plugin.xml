@@ -113,9 +113,18 @@
                             languageId="objective-c"
                             documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
 
-    <!-- Files the IDE has no language plugin for (e.g. Swift, TOML, SQL in
+    <!-- The other code extensions lidc recognises (comment_syntax_for in
+         crates/lid-core/src/parse/source.rs), so a language plugin that claims
+         one (PHP, SQL, Dart, Terraform, ...) does not hide its citations.
+         extensions/vscode/src/lib/code-extensions.test.ts checks this list. -->
+    <fileNamePatternMapping patterns="*.java;*.sc;*.sbt;*.kt;*.kts;*.swift;*.cjs;*.mts;*.cts;*.proto;*.dart;*.groovy;*.gradle;*.fish;*.ps1;*.ex;*.exs;*.zig;*.php;*.tf;*.hcl;*.sql;*.lua;*.hs;*.clj;*.cljs;*.cljc"
+                            serverId="dev.lid.lsp"
+                            languageId="plaintext"
+                            documentMatcher="dev.lid.intellij.LidDocumentMatcher"/>
+
+    <!-- Files the IDE has no language plugin for (e.g. TOML or .txt files in
          IntelliJ IDEA Community) open as TextMate or plain text: map them too,
-         so their @spec citations, which the checks count, stay highlighted. -->
+         so any @spec citations in them stay highlighted. -->
     <languageMapping language="textmate"
                      serverId="dev.lid.lsp"
                      languageId="plaintext"
