@@ -20,13 +20,13 @@
 //! filter by requiring at least one digit. That excludes both `A-Z`
 //! pseudo-matches and accidental CamelCase hits such as `GSI-ByX`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use ignore::WalkBuilder;
 use regex::Regex;
 
-use crate::model::{CitationKind, SpecCitation, SpecId};
+use crate::model::{ArrowDoc, CitationKind, SpecCitation, SpecId};
 
 /// An `@spec` keyword and the citation list that directly follows it.
 ///
@@ -52,16 +52,89 @@ static SPEC_ID_IN_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b").expect("SPEC_ID_IN_TEXT_RE compiles")
 });
 
-/// Walk `root` and collect every `@spec` citation in source files.
+/// Decides whether a repo-relative path is a test, code, a spec or other.
 ///
-/// Honours `.gitignore` and skips files that aren't valid UTF-8
-/// (binaries, byte-sequences). Errors during walking are silently
+/// The built-in conventions (see `docs/project-layout.md`) apply unless an arrow doc
+/// declares the path: a file or directory listed under `### Tests` or
+/// `### Code` in its `## References`. The order is declared test, then
+/// conventional test, then declared code, then the conventions, so a
+/// declaration moves a file up the order Other < Code < Test (a spec file
+/// changes only when declared), and a directory listed as Code keeps the
+/// tests inside it.
+///
+/// [`PathClassifier::default`] applies the conventions alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PathClassifier {
+    tests: Vec<PathBuf>,
+    code: Vec<PathBuf>,
+}
+
+impl PathClassifier {
+    /// The declarations in every arrow doc's `### Tests` and `### Code`
+    /// lists.
+    ///
+    /// Each bullet is read with [`arrow_ref_path`], so decorations such as
+    /// `` `e2e/` — browser suite `` resolve and prose bullets are skipped.
+    /// Absolute paths are skipped too, since every entry is relative to the
+    /// repo root.
+    ///
+    /// [`arrow_ref_path`]: crate::parse::markdown::arrow_ref_path
+    #[must_use]
+    pub fn from_arrow_docs(docs: &[ArrowDoc]) -> Self {
+        Self {
+            tests: declared_paths(docs.iter().flat_map(|d| &d.references.tests)),
+            code: declared_paths(docs.iter().flat_map(|d| &d.references.code)),
+        }
+    }
+
+    /// The kind of the file at `rel`, a path relative to the repo root.
+    ///
+    /// An entry covers the file it names and everything under a directory
+    /// it names, compared component by component: `scenarios` covers
+    /// `scenarios/a.yaml` but not `scenarios-old/a.yaml`.
+    #[must_use]
+    pub fn classify(&self, rel: &Path) -> CitationKind {
+        let declared = |entries: &[PathBuf]| entries.iter().any(|e| rel.starts_with(e));
+        if declared(&self.tests) {
+            return CitationKind::Test;
+        }
+        match classify_path(rel) {
+            CitationKind::Test => CitationKind::Test,
+            _ if declared(&self.code) => CitationKind::Code,
+            kind => kind,
+        }
+    }
+}
+
+fn declared_paths<'a>(bullets: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
+    bullets
+        .filter_map(|raw| crate::parse::markdown::arrow_ref_path(raw))
+        .map(|path| path.trim_start_matches("./").trim_end_matches('/'))
+        .filter(|path| !path.is_empty() && !Path::new(path).has_root())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Walk `root` and collect every `@spec` citation in source files, with
+/// the built-in conventions deciding each citation's kind.
+///
+/// See [`scan_path_with`].
+#[must_use]
+pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
+    scan_path_with(root, &PathClassifier::default())
+}
+
+/// Walk `root` and collect every `@spec` citation in source files, with
+/// `classifier` deciding each citation's kind.
+///
+/// Honours `.gitignore` and `.ignore`, and skips files that aren't valid
+/// UTF-8 (binaries, byte-sequences). Errors during walking are silently
 /// ignored — this is best-effort discovery, not validation.
 ///
 /// Citations are returned sorted by `(file, line)`; several citations on
 /// one line keep their textual order.
 #[must_use]
-pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
+pub fn scan_path_with(root: &Path, classifier: &PathClassifier) -> Vec<SpecCitation> {
     let mut out = Vec::new();
     for result in WalkBuilder::new(root).build() {
         let Ok(entry) = result else { continue };
@@ -81,7 +154,8 @@ pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
             .ok()
             .filter(|rel| !rel.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new(entry.file_name()));
-        scan_content_classified(&content, path, classify_as, &mut out);
+        let kind = classifier.classify(classify_as);
+        scan_content_classified(&content, path, classify_as, kind, &mut out);
     }
     // The walk yields entries in filesystem order, which varies by
     // platform; a stable sort keeps same-line citations in textual order.
@@ -91,22 +165,23 @@ pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
 
 /// Scan a single in-memory string and append any citations to `out`.
 ///
-/// The citation kind is decided from `path` as given, so pass a path
-/// relative to the repo root. Each citation's `file` is `path` as given.
+/// The citation kind is decided from `path` as given by the built-in
+/// conventions, so pass a path relative to the repo root. Each citation's
+/// `file` is `path` as given.
 pub fn scan_content(content: &str, path: &Path, out: &mut Vec<SpecCitation>) {
-    scan_content_classified(content, path, path, out);
+    scan_content_classified(content, path, path, classify_path(path), out);
 }
 
-/// [`scan_content`], recording `file` on each citation but deciding its
-/// kind from `classify_as`.
+/// [`scan_content`], recording `file` and `kind` on each citation and
+/// choosing the comment syntax from `syntax_from`.
 fn scan_content_classified(
     content: &str,
     file: &Path,
-    classify_as: &Path,
+    syntax_from: &Path,
+    kind: CitationKind,
     out: &mut Vec<SpecCitation>,
 ) {
-    let kind = classify_path(classify_as);
-    let syntax = comment_syntax_for(classify_as);
+    let syntax = comment_syntax_for(syntax_from);
     for (idx, line) in content.lines().enumerate() {
         let line_no = idx + 1;
         for citation in citation_lists_with(line, syntax)
@@ -425,25 +500,32 @@ fn char_literal_len(rest: &str) -> Option<usize> {
 /// file lives — a `.md` file under `tests/fixtures/` is still prose,
 /// not a test. That lets the doc tree contain `@spec` examples without
 /// the source scanner mistaking them for actual citations from tests.
+/// The one exception is YAML under an `evals` directory, where eval cases
+/// are commonly written as YAML.
 ///
-/// Otherwise, paths whose components include `tests` or `test` (or whose
-/// filename matches `*_test.go` / `*.test.ts` / `test_*.py` conventions)
-/// classify as Test; extensions with a known comment syntax
+/// Otherwise, paths whose components include `tests`, `test` or `evals`
+/// (or whose filename matches `*_test.go` / `*.test.ts` / `test_*.py`
+/// conventions) classify as Test; extensions with a known comment syntax
 /// ([`comment_syntax_for`]) classify as Code; anything else classifies as
 /// Other.
 fn classify_path(path: &Path) -> CitationKind {
     let ext = path.extension().and_then(|e| e.to_str());
 
-    // Documentation extensions never count as Test or Code.
+    // Documentation extensions never count as Code, and count as Test only
+    // as YAML eval cases.
     if matches!(ext, Some("md" | "yaml" | "yml")) {
         if path_has_component(path, "specs") && path_has_component(path, "docs") {
             return CitationKind::Spec;
+        }
+        if ext != Some("md") && path_has_component(path, "evals") {
+            return CitationKind::Test;
         }
         return CitationKind::Other;
     }
 
     if path_has_component(path, "tests")
         || path_has_component(path, "test")
+        || path_has_component(path, "evals")
         || is_test_filename(path)
     {
         return CitationKind::Test;
@@ -920,6 +1002,48 @@ fn three() {}
     }
 
     #[test]
+    fn files_under_an_evals_directory_are_tests() {
+        for (path, comment) in [
+            ("evals/c1/case.yaml", "#"),
+            ("evals/c1/case.yml", "#"),
+            ("skills/x/evals/evals.json", ""),
+            ("evals/run.py", "#"),
+        ] {
+            let out = scan(&format!("{comment} @spec AUTH-001\n"), path);
+            assert_eq!(out[0].kind, CitationKind::Test, "{path}");
+        }
+    }
+
+    #[test]
+    fn evals_does_not_change_the_other_rules() {
+        for (path, comment, kind) in [
+            ("evals/README.md", "", CitationKind::Other),
+            ("src/eval/mod.rs", "//", CitationKind::Code),
+            ("tests/cases/a.yaml", "#", CitationKind::Other),
+            ("docs/specs/evals/x.yaml", "#", CitationKind::Spec),
+        ] {
+            let out = scan(&format!("{comment} @spec AUTH-001\n"), path);
+            assert_eq!(out[0].kind, kind, "{path}");
+        }
+    }
+
+    #[test]
+    fn scan_path_skips_paths_listed_in_dot_ignore_outside_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("tests/fixtures")).unwrap();
+        fs::write(root.join("tests/fixtures/a.rs"), "// @spec A-001\n").unwrap();
+        fs::write(root.join("tests/b.rs"), "// @spec B-001\n").unwrap();
+        fs::write(root.join(".ignore"), "tests/fixtures/\n").unwrap();
+
+        let ids: Vec<String> = scan_path(root)
+            .iter()
+            .map(|c| c.id.as_str().to_owned())
+            .collect();
+        assert_eq!(ids, vec!["B-001".to_owned()]);
+    }
+
+    #[test]
     fn scan_path_walks_directory_respecting_gitignore() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1223,5 +1347,122 @@ fn three() {}
             &mut out,
         );
         assert_eq!(out[0].file, PathBuf::from("relative/path/auth.rs"));
+    }
+
+    // ── PathClassifier ───────────────────────────────────────────────────
+
+    fn classifier(tests: &[&str], code: &[&str]) -> PathClassifier {
+        let doc = crate::model::ArrowDoc {
+            path: PathBuf::from("docs/arrows/a.md"),
+            references: crate::model::ArrowReferences {
+                tests: tests.iter().map(|b| (*b).to_owned()).collect(),
+                code: code.iter().map(|b| (*b).to_owned()).collect(),
+                ..Default::default()
+            },
+            unrecognized_reference_sections: vec![],
+        };
+        PathClassifier::from_arrow_docs(&[doc])
+    }
+
+    fn kind(c: &PathClassifier, path: &str) -> CitationKind {
+        c.classify(Path::new(path))
+    }
+
+    #[test]
+    fn a_declared_test_file_is_a_test() {
+        let c = classifier(&["checks/smoke.sh"], &[]);
+        assert_eq!(kind(&c, "checks/smoke.sh"), CitationKind::Test);
+        assert_eq!(kind(&c, "checks/other.sh"), CitationKind::Code);
+    }
+
+    #[test]
+    fn a_declared_test_directory_covers_everything_under_it_by_component() {
+        let c = classifier(&["scenarios/"], &[]);
+        assert_eq!(kind(&c, "scenarios/a/b.yaml"), CitationKind::Test);
+        assert_eq!(kind(&c, "scenarios/plan.md"), CitationKind::Test);
+        assert_eq!(kind(&c, "scenarios-old/a.yaml"), CitationKind::Other);
+        assert_eq!(kind(&c, "scenarios"), CitationKind::Test);
+    }
+
+    #[test]
+    fn declared_code_turns_other_files_into_code() {
+        let c = classifier(&[], &["deploy/k8s.yaml", "tools/Makefile"]);
+        assert_eq!(kind(&c, "deploy/k8s.yaml"), CitationKind::Code);
+        assert_eq!(kind(&c, "tools/Makefile"), CitationKind::Code);
+        assert_eq!(kind(&c, "deploy/other.yaml"), CitationKind::Other);
+    }
+
+    #[test]
+    fn declared_code_never_turns_a_conventional_test_into_code() {
+        let c = classifier(&[], &["crates/core/"]);
+        assert_eq!(kind(&c, "crates/core/tests/it.rs"), CitationKind::Test);
+        assert_eq!(kind(&c, "crates/core/src/lib.rs"), CitationKind::Code);
+        assert_eq!(kind(&c, "crates/core/README.md"), CitationKind::Code);
+    }
+
+    #[test]
+    fn a_path_declared_as_both_test_and_code_is_a_test() {
+        let c = classifier(&["checks/"], &["checks/"]);
+        assert_eq!(kind(&c, "checks/smoke.sh"), CitationKind::Test);
+    }
+
+    #[test]
+    fn decorated_bullets_resolve_and_prose_and_absolute_paths_are_ignored() {
+        let c = classifier(
+            &[
+                "`e2e/` — browser suite",
+                "`a.py` (12 tests)",
+                "./local/run.sh",
+                "the smoke checks in CI",
+                "/abs/x.sh",
+            ],
+            &[],
+        );
+        assert_eq!(kind(&c, "e2e/login.ts"), CitationKind::Test);
+        assert_eq!(kind(&c, "a.py"), CitationKind::Test);
+        assert_eq!(kind(&c, "local/run.sh"), CitationKind::Test);
+        assert_eq!(kind(&c, "abs/x.sh"), CitationKind::Code);
+        assert_eq!(
+            c,
+            classifier(&["e2e/", "a.py", "local/run.sh"], &[]),
+            "prose and absolute bullets add no entry"
+        );
+    }
+
+    #[test]
+    fn a_bare_file_name_without_a_known_extension_is_not_a_declaration() {
+        // The same rule `reference-coherence` uses to decide what is a path.
+        let c = classifier(&[], &["Makefile"]);
+        assert_eq!(kind(&c, "Makefile"), CitationKind::Other);
+    }
+
+    #[test]
+    fn the_default_classifier_applies_only_the_conventions() {
+        let c = PathClassifier::default();
+        for (path, expected) in [
+            ("checks/smoke.sh", CitationKind::Code),
+            ("scenarios/a/b.yaml", CitationKind::Other),
+            ("deploy/k8s.yaml", CitationKind::Other),
+            ("crates/core/tests/it.rs", CitationKind::Test),
+            ("docs/specs/x.md", CitationKind::Spec),
+            ("evals/c1/case.yaml", CitationKind::Test),
+        ] {
+            assert_eq!(kind(&c, path), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn scan_path_with_classifies_by_the_declarations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("checks")).unwrap();
+        fs::write(root.join("checks/smoke.sh"), "# @spec A-001\n").unwrap();
+        let kinds: Vec<CitationKind> = scan_path_with(root, &classifier(&["checks/"], &[]))
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(kinds, vec![CitationKind::Test]);
+        let kinds: Vec<CitationKind> = scan_path(root).iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, vec![CitationKind::Code]);
     }
 }

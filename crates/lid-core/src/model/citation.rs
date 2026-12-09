@@ -19,9 +19,9 @@ pub enum CitationKind {
     Code,
     /// A test file — used by the coverage check to credit a citation as
     /// satisfying a spec's eval-assertion requirement, and, like `Code`,
-    /// counted as evidence of implementation by the status checks. The parser uses
-    /// a path heuristic (filename contains `test`, or under a `tests/`
-    /// directory) to choose this.
+    /// counted as evidence of implementation by the status checks. Chosen by
+    /// a path convention (a `tests`, `test` or `evals` directory, or a
+    /// test file name) or by an arrow doc listing the path under `### Tests`.
     Test,
     /// Inside a specs directory (`docs/…/specs`) — only seen as the
     /// methodology's LID-on-LID inverted pointer, not as evidence of

@@ -8,6 +8,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- An arrow doc's `### Tests` and `### Code` reference lists now decide which
+  files count as tests and code, for layouts the built-in conventions miss
+  (`checks/smoke.sh`, `scenarios/`, `deploy/k8s.yaml`). An entry covers the
+  file or directory it names. Listed tests win over everything, and a
+  directory listed as code keeps the tests inside it. `lid-core` gains
+  `parse::source::PathClassifier` and `scan_path_with`; `scan_path` keeps
+  its signature and applies the conventions alone.
 - The Intent Navigator's protocol in `lid-lsp`, for any client that draws
   the project graph. `lid/graph` (request, params `{ "root"?: <file URI> }`,
   always an object) returns `{ version, statuses, nodes, edges, clusters }`,
@@ -137,6 +144,14 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- Files listed under an arrow doc's `### Tests` or `### Code` are now read
+  as tests or code, so `reverse-orphan` reports an undefined ID cited there,
+  and a spec cited only from a listed test is covered.
+- A directory named `evals` now marks test files, like `tests` and `test`,
+  and YAML eval cases under it count as tests too (Markdown there is still
+  prose). A spec cited from `evals/c1/case.yaml` is covered, and an undefined
+  ID cited there is now a `reverse-orphan` error. Paths listed in `.ignore`
+  are not scanned, which `docs/project-layout.md` now documents.
 - The editors send every file extension `lidc check` treats as code to
   `lid-lsp`, so shell, PowerShell, SQL, Terraform, Protocol Buffers, PHP,
   Elixir, Haskell, Dart, Lua, Zig, Clojure, Swift, Kotlin and Scala files get

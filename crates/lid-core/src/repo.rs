@@ -112,7 +112,10 @@ impl LidRepo {
             parse::markdown::load_arrow_doc,
         )?;
 
-        let citations = parse::source::scan_path(&root);
+        let citations = parse::source::scan_path_with(
+            &root,
+            &parse::source::PathClassifier::from_arrow_docs(&arrow_docs),
+        );
         let decision_docs = collect_decision_docs(&root)?;
         let hld_path = root.join("docs").join("high-level-design.md");
         let root_hld = if hld_path.is_file() {
@@ -348,6 +351,29 @@ impl LidRepo {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::model::CitationKind;
+
+    #[test]
+    fn discover_classifies_citations_by_the_arrow_docs_test_lists() {
+        let dir = build_repo();
+        let root = dir.path();
+        fs::write(
+            root.join("docs/arrows/auth.md"),
+            "# Arrow: auth\n\n## References\n\n### Tests / Build checks\n- `checks/` — smoke\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("checks")).unwrap();
+        fs::write(root.join("checks/smoke.sh"), "# @spec AUTH-001\n").unwrap();
+
+        let repo = LidRepo::discover(root).unwrap();
+        let kinds: Vec<CitationKind> = repo
+            .citations
+            .iter()
+            .filter(|c| c.file.ends_with("checks/smoke.sh"))
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(kinds, vec![CitationKind::Test]);
+    }
 
     /// Build a minimal schema v2 LID-shaped tempdir for tests.
     ///
