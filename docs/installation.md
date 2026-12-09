@@ -99,7 +99,7 @@ cd extensions/intellij
 
 ## Orca
 
-The Orca plugin offers `lid-mcp` to the agents Orca launches, and adds the Intent Navigator panel and a `lidc check` status item. Install `lid-mcp` and `lidc` first ([below](#cli--mcp-server)), then:
+The Orca plugin offers `lid-mcp` to the agents Orca launches, and adds the Intent Navigator panel and a `lidc check` status item, both served by `lid-lsp`. Install `lid-mcp`, `lid-lsp` and `lidc` first ([below](#cli--mcp-server)), then:
 
 ```sh
 git clone https://github.com/EtaCassiopeia/lid-tooling
@@ -131,6 +131,9 @@ curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/inst
 
 # lidc + lid-mcp
 curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh | bash -s -- --mcp
+
+# lidc + lid-mcp + lid-lsp (what the Orca plugin needs)
+curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh | bash -s -- --mcp --lsp
 ```
 
 ### Windows — PowerShell
@@ -141,6 +144,9 @@ irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1
 
 # lidc + lid-mcp
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1))) -Mcp
+
+# lidc + lid-mcp + lid-lsp
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1))) -Mcp -Lsp
 ```
 
 ### From source (Cargo)

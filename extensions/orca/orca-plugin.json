@@ -4,7 +4,7 @@
   "id": "lid",
   "name": "LID",
   "version": "0.2.3",
-  "description": "Linked-Intent Development: offers the lid-mcp server to every agent Orca launches, shows the arrow graph in an Intent Navigator panel and the lidc check result in the status bar. Needs lid-mcp and lidc on PATH.",
+  "description": "Linked-Intent Development: offers the lid-mcp server to every agent Orca launches, shows the arrow graph in an Intent Navigator panel and the lidc check result in the status bar, both from lid-lsp. Needs lid-mcp, lid-lsp and lidc on PATH.",
   "author": {
     "name": "lid-tooling",
     "url": "https://etacassiopeia.github.io/lid-tooling"

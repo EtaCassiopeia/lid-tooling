@@ -1,16 +1,19 @@
-# Install lidc and/or lid-mcp from the latest GitHub release.
+# Install lidc, and optionally lid-mcp and lid-lsp, from the latest GitHub release.
 #
 # Usage (from PowerShell):
 #   irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1 | iex
 #   irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1 | iex; Install-Lid -Mcp
+#   irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1 | iex; Install-Lid -Mcp -Lsp
 #
 # Parameters:
 #   -Mcp        Also install lid-mcp
+#   -Lsp        Also install lid-lsp (language server, used by the Orca plugin)
 #   -Dir        Install directory (default: $env:LOCALAPPDATA\lid-tooling\bin)
 #   -Version    Specific version tag (e.g. v0.2.3)
 
 param(
     [switch]$Mcp,
+    [switch]$Lsp,
     [string]$Dir = "$env:LOCALAPPDATA\lid-tooling\bin",
     [string]$Version = ""
 )
@@ -57,6 +60,7 @@ function Install-Bin {
 
 Install-Bin "lidc"
 if ($Mcp) { Install-Bin "lid-mcp" }
+if ($Lsp) { Install-Bin "lid-lsp" }
 
 Write-Host ""
 Write-Host "Done!  Try:  lidc --version"

@@ -67,16 +67,23 @@ after every command.
   `workspaceService.executeCommand`) and dispatches replies as
   `MessageEvent`s. Gradle's `buildNavigatorUi` task builds this package, and
   `processResources` ships `dist/navigator.js` as `navigator/navigator.js`.
-- **Orca** (planned). The plugin's page defines `window.__lidPostMessage`, which
-  hands the envelope to its worker. The worker runs `lid-lsp` over stdio and
-  turns `lid/graphChanged` into `graphChanged`.
+- **Orca** (`extensions/orca/src/core.ts`). The panel loads
+  `dist/bridge.js` (`src/panel/bridge.ts`) before the bundle. It defines
+  `window.__lidPostMessage`, which hands each envelope to the plugin's worker
+  as a `navigator.bridge` request, and dispatches the answer as a
+  `MessageEvent`. The worker runs `lid-lsp` over stdio and forwards `lsp`
+  messages to it. `lid/graphChanged` becomes a `graphChanged` post on the
+  plugin's `navigator.changed` event, which the bridge also dispatches. The
+  plugin's `npm run build` builds this package and copies `dist/navigator.js`
+  into `extensions/orca/dist/`.
 
 Any other host works the same way: define `window.__lidPostMessage` before the
 bundle loads, and post the replies to `window`.
 
 ## Tests
 
-The page has no unit tests of its own. The VS Code UI suite
+The page has no unit tests of its own; the Orca bridge is tested in
+`extensions/orca/src/panel/bridge.test.ts`. The VS Code UI suite
 (`extensions/vscode/e2e/ui/navigator.ui.ts`) drives it in a real VS Code, and
 reads the Cytoscape core from `window.__lidCy`; the IntelliJ UI suite
 (`extensions/intellij/src/uiTest/.../NavigatorTest.kt`) drives it in a real

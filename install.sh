@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
-# Install lidc and/or lid-mcp from the latest GitHub release.
+# Install lidc, and optionally lid-mcp and lid-lsp, from the latest GitHub release.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh | bash -s -- --mcp
+#   curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh | bash -s -- --mcp --lsp
 #
 # Flags:
 #   --mcp        Also install lid-mcp (MCP server for AI agents)
+#   --lsp        Also install lid-lsp (language server, used by the Orca plugin)
 #   --dir DIR    Install to DIR instead of /usr/local/bin
 #   --version V  Install a specific version tag (e.g. v0.2.3)
 
 set -euo pipefail
 
 INSTALL_MCP=false
+INSTALL_LSP=false
 INSTALL_DIR="/usr/local/bin"
 VERSION=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mcp)     INSTALL_MCP=true; shift ;;
+    --lsp)     INSTALL_LSP=true; shift ;;
     --dir)     INSTALL_DIR="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
     *)         echo "Unknown flag: $1" >&2; exit 1 ;;
@@ -66,6 +70,7 @@ install_bin() {
 mkdir -p "$INSTALL_DIR"
 install_bin "lidc"
 $INSTALL_MCP && install_bin "lid-mcp"
+$INSTALL_LSP && install_bin "lid-lsp"
 
 echo ""
 echo "Done!  Try:  lidc --version"

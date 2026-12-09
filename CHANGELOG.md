@@ -107,12 +107,16 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   character. `lid-core`: new `spec_ids::{infer_file_prefix, next_spec_id}`
   and `parse::markdown::frontmatter_prefix`.
 - Orca plugin (`extensions/orca`): offers `lid-mcp` to every agent
-  [Orca](https://github.com/stablyai/orca) launches, and adds a read-only
-  Intent Navigator panel and a status bar item with the `lidc check` result,
-  refreshed on save, after agent tool calls and turns, and when LID files change.
-  Pressing the item runs `lidc check` in a terminal, replacing the one it
-  opened before in that workspace, and focuses it.
-  `lid-mcp` and `lidc` must be on `PATH`. The plugin runs a worker and asks
+  [Orca](https://github.com/stablyai/orca) launches, and adds an Intent
+  Navigator panel and a status bar item with the `lidc check` result. Both come
+  from `lid-lsp`, which the plugin runs for the focused workspace: the panel is
+  the shared page VS Code and IntelliJ host, with the same edit mode, and the
+  status item shows `lid-lsp`'s `lid/checkSummary`. The plugin tells `lid-lsp`
+  to reload on save, after agent tool calls and turns, and when LID files
+  change. Pressing the item runs `lidc check` in a terminal, replacing the one
+  it opened before in that workspace, and focuses it.
+  `lid-mcp`, `lid-lsp` and `lidc` must be on `PATH`; `install.sh --lsp` and
+  `install.ps1 -Lsp` install `lid-lsp`. The plugin runs a worker and asks
   for `workspace:read`, `workspace:write`, `terminal:send` and `agent:read`.
   Language-server features and highlighting are not available in Orca, see
   `docs/orca.md`. CI builds, tests and validates it with the CLI from a

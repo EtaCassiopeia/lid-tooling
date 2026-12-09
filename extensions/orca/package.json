@@ -1,12 +1,18 @@
 {
   "name": "lid-orca-plugin",
   "private": true,
-  "description": "Build and test scripts for the LID Orca plugin. No dependencies of its own: it builds with the VS Code extension's toolchain (run `npm ci` in ../vscode first).",
+  "description": "Build and test scripts for the LID Orca plugin. The Navigator page comes from ../navigator-ui, which `npm run build` builds first.",
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
+    "build": "npm --prefix ../navigator-ui ci && npm --prefix ../navigator-ui run build && node build.mjs",
     "test": "orca plugin test .",
-    "typecheck": "orca plugin types . && ../vscode/node_modules/.bin/tsc -p .",
+    "typecheck": "orca plugin types . && tsc -p .",
     "validate": "orca plugin validate ."
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.4.0"
   }
 }

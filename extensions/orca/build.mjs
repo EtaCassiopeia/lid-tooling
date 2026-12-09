@@ -1,15 +1,18 @@
-// Builds dist/: the bundled worker, the navigator script and its page.
-// Uses the VS Code extension's toolchain and sources (run `npm ci` in ../vscode first),
-// so both hosts ship the same navigator from one lockfile.
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+// Builds dist/: the bundled worker, the panel's bridge script, the shared Navigator page
+// (built by `npm run build` in ../navigator-ui) and the panel that loads them.
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import * as esbuild from 'esbuild'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const vscode = join(here, '..', 'vscode')
-const esbuild = createRequire(join(vscode, 'package.json'))('esbuild')
 const dist = join(here, 'dist')
+const page = join(here, '..', 'navigator-ui', 'dist', 'navigator.js')
+
+if (!existsSync(page)) {
+  console.error(`${page} is missing: run \`npm run build\` (it builds ../navigator-ui first).`)
+  process.exit(1)
+}
 
 rmSync(dist, { recursive: true, force: true })
 mkdirSync(dist)
@@ -23,31 +26,32 @@ await esbuild.build({
   outfile: join(dist, 'worker.mjs'),
   platform: 'node',
   format: 'esm',
-  target: 'node20',
-  // js-yaml is CommonJS; this gives its `require` calls something to resolve against in ESM.
-  banner: { js: "import { createRequire as __lidCreateRequire } from 'node:module'; const require = __lidCreateRequire(import.meta.url);" }
+  target: 'node20'
 })
 
 await esbuild.build({
   ...common,
-  entryPoints: [join(vscode, 'src', 'webview', 'navigator.ts')],
-  outfile: join(dist, 'navigator.js'),
+  entryPoints: [join(here, 'src', 'panel', 'entry.ts')],
+  outfile: join(dist, 'bridge.js'),
   platform: 'browser',
   format: 'iife',
-  minify: true
+  target: 'es2022'
 })
 
-// The page is the same template VS Code serves, rendered once: read-only, no nonce
-// (Orca's frame already closes the network and serves only the plugin folder).
-const page = await esbuild.build({
-  ...common,
-  entryPoints: [join(vscode, 'src', 'lib', 'navigator-html.ts')],
-  platform: 'node',
-  format: 'esm',
-  write: false
-})
-const moduleFile = join(dist, '.navigator-html.mjs')
-writeFileSync(moduleFile, page.outputFiles[0].text)
-const { navigatorHtml } = await import(pathToFileURL(moduleFile).href)
-rmSync(moduleFile)
-writeFileSync(join(dist, 'panel.html'), navigatorHtml({ scriptSrc: 'navigator.js', readOnly: true }) + '\n')
+copyFileSync(page, join(dist, 'navigator.js'))
+
+// The bridge defines window.__lidPostMessage, which the page looks for when it loads.
+writeFileSync(
+  join(dist, 'panel.html'),
+  `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+</head>
+<body>
+  <script src="bridge.js"></script>
+  <script src="navigator.js"></script>
+</body>
+</html>
+`
+)
