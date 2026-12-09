@@ -14,7 +14,7 @@ pub mod spec;
 pub use arrow::{
     ArrowIndex, Edge, EdgeKind, ParseStatusError, Segment, Status, Unmapped, UnmappedDocs,
 };
-pub use arrow_doc::{ArrowDoc, ArrowReferences, KNOWN_REFERENCE_SECTIONS};
+pub use arrow_doc::{ArrowDoc, ArrowReferences, KNOWN_REFERENCE_SECTIONS, reference_section};
 pub use citation::{CitationKind, SpecCitation};
 pub use decision_doc::{DecisionDoc, DecisionScope};
 pub use ids::{GitSha, SegmentId, SpecId};

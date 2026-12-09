@@ -164,6 +164,34 @@ fn near_miss_spec_line_is_an_error_at_its_line_and_not_a_duplicate() {
 }
 
 #[test]
+fn a_variant_reference_heading_is_checked_not_reported_as_unrecognised() {
+    let dir = tempfile::tempdir().unwrap();
+    make_minimal_repo(dir.path(), "");
+    let arrow = dir.path().join("docs/arrows/auth.md");
+    let mut content = fs::read_to_string(&arrow).unwrap();
+    content.push_str("\n### Tests / Evals\n- evals/missing.json\n");
+    fs::write(&arrow, content).unwrap();
+
+    let output = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--json", "--root"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "stdout={:?}", output.stdout);
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let checks: Vec<&str> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["check"].as_str().unwrap())
+        .collect();
+    assert_eq!(checks, vec!["reference-coherence"], "{v}");
+    let message = v["findings"][0]["message"].as_str().unwrap();
+    assert!(message.contains("evals/missing.json"), "{message}");
+}
+
+#[test]
 fn check_reports_reverse_orphan_with_exit_one() {
     let dir = tempfile::tempdir().unwrap();
     make_minimal_repo(dir.path(), "");

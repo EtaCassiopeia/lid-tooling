@@ -162,4 +162,16 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_path_under_a_variant_heading_is_linked() {
+        let (_d, root) = tempdir_with(&["evals/core.json"]);
+        let text = "## References\n\n### Tests / Evals\n- evals/core.json\n";
+        let links = links_for_arrow_doc(&repo_at(&root), text);
+        let got: Vec<(Range, std::path::PathBuf)> = links
+            .iter()
+            .map(|l| (l.range, l.target.as_ref().unwrap().to_file_path().unwrap()))
+            .collect();
+        assert_eq!(got, vec![(range(3, 2, 17), root.join("evals/core.json"))]);
+    }
 }

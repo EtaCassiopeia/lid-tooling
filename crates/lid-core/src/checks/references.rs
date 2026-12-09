@@ -205,6 +205,28 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_file_under_a_variant_heading_is_reported_as_its_section() {
+        let doc = crate::parse::markdown::parse_arrow_doc(
+            "## References\n\n### Tests / Evals\n- evals/missing.json\n",
+            std::path::Path::new("auth.md"),
+        );
+        let (_dir, repo) = make_repo(&[], doc.references);
+        let findings = ReferenceCoherenceCheck.run(&repo);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].severity, Severity::Error);
+        assert!(
+            findings[0].message.contains("Tests"),
+            "{}",
+            findings[0].message
+        );
+        assert!(
+            findings[0].message.contains("evals/missing.json"),
+            "{}",
+            findings[0].message
+        );
+    }
+
+    #[test]
     fn flags_missing_lld_reference() {
         let refs = ArrowReferences {
             lld: vec!["docs/intent/auth/missing.md".into()],

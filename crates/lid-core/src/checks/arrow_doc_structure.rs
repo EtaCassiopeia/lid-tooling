@@ -1,10 +1,12 @@
 //! Arrow-doc structure check.
 //!
-//! Verifies that every `### {Kind}` subsection inside `## References` uses
-//! one of the recognised category names. Unrecognised names — typically
-//! caused by typos (`### Ears` instead of `### EARS`) or casing errors
-//! (`### lld`) — result in bullets being silently dropped by the parser,
-//! which then makes reference-coherence and orphan checks miss those files.
+//! Verifies that every `### {Kind}` subsection inside `## References` starts
+//! with one of the recognised category names; a description may follow, as
+//! in `### Tests / Evals`. Other headings — typically typos (`### Ears`
+//! instead of `### EARS`), casing errors (`### lld`) or headings that name
+//! two categories (`### Tests / Code`) — have their bullets dropped by the
+//! parser, which then makes reference-coherence and orphan checks miss
+//! those files.
 //!
 //! Severity: `Info`. These findings are visible as hints in the IDE/LSP
 //! without blocking CI unless `--fail-on info` is set.
@@ -44,7 +46,8 @@ impl Check for ArrowDocStructureCheck {
                     }),
                     spec: None,
                     remediation: Some(format!(
-                        "rename `### {section}` to one of the known categories: {}",
+                        "start the heading with one of: {}, and name no other \
+                         (a description may follow, as in `### Tests / Evals`)",
                         KNOWN_REFERENCE_SECTIONS.join(", ")
                     )),
                 });
@@ -134,8 +137,12 @@ mod tests {
         assert_eq!(f.severity, Severity::Info);
         assert_eq!(f.category, Category::References);
         assert!(f.message.contains("Ears"));
-        let rem = f.remediation.as_deref().unwrap();
-        assert!(rem.contains("EARS"));
-        assert!(rem.contains("LLD"));
+        assert_eq!(
+            f.remediation.as_deref(),
+            Some(
+                "start the heading with one of: HLD, LLD, EARS, Tests, Code, and name no other \
+                 (a description may follow, as in `### Tests / Evals`)"
+            )
+        );
     }
 }

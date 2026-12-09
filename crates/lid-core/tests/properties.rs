@@ -12,11 +12,13 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
+use std::path::Path;
 
 use common::*;
 use lid_core::LidRepo;
 use lid_core::checks::CheckId;
 use lid_core::model::{CitationKind, SpecStatus};
+use lid_core::parse::markdown::parse_arrow_doc;
 use lid_core::parse::source::find_citations_in_line;
 use proptest::prelude::*;
 
@@ -249,5 +251,40 @@ proptest! {
             .map(|f| f.location.as_ref().and_then(|l| l.line))
             .collect();
         prop_assert_eq!(hits, vec![Some(line)]);
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// A `## References` heading that starts with a known section name and
+    /// goes on with a description reads exactly like the bare name.
+    #[test]
+    fn a_described_reference_heading_reads_as_its_section(
+        section in prop::sample::select(vec!["HLD", "LLD", "EARS", "Tests", "Code"]),
+        separator in prop::sample::select(vec![" / ", " (", " & ", ": ", "/", " — ", " "]),
+        description in "[a-z][a-z ]{0,12}",
+    ) {
+        let doc = |heading: &str| {
+            parse_arrow_doc(
+                &format!("## References\n\n### {heading}\n- path/one.md\n- `path/two.md` note\n"),
+                Path::new("a.md"),
+            )
+        };
+        let plain = doc(section);
+        let described = doc(&format!("{section}{separator}{description}"));
+        let listed = [
+            &plain.references.hld,
+            &plain.references.lld,
+            &plain.references.ears,
+            &plain.references.tests,
+            &plain.references.code,
+        ]
+        .iter()
+        .map(|list| list.len())
+        .sum::<usize>();
+        prop_assert_eq!(listed, 2);
+        prop_assert_eq!(&described.references, &plain.references);
+        prop_assert_eq!(described.unrecognized_reference_sections, Vec::<String>::new());
     }
 }
