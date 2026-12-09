@@ -67,7 +67,16 @@ pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
         let Ok(content) = std::fs::read_to_string(path) else {
             continue;
         };
-        scan_content(&content, path, &mut out);
+        // Classify on the path inside the repo: directories above the
+        // root (`~/test/project`, `/builds/tests/…`) must not turn code
+        // into tests. A file given as `root` strips to an empty path, so
+        // it is classified by its name alone.
+        let classify_as = path
+            .strip_prefix(root)
+            .ok()
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(entry.file_name()));
+        scan_content_classified(&content, path, classify_as, &mut out);
     }
     // The walk yields entries in filesystem order, which varies by
     // platform; a stable sort keeps same-line citations in textual order.
@@ -76,14 +85,28 @@ pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
 }
 
 /// Scan a single in-memory string and append any citations to `out`.
+///
+/// The citation kind is decided from `path` as given, so pass a path
+/// relative to the repo root. Each citation's `file` is `path` as given.
 pub fn scan_content(content: &str, path: &Path, out: &mut Vec<SpecCitation>) {
-    let kind = classify_path(path);
+    scan_content_classified(content, path, path, out);
+}
+
+/// [`scan_content`], recording `file` on each citation but deciding its
+/// kind from `classify_as`.
+fn scan_content_classified(
+    content: &str,
+    file: &Path,
+    classify_as: &Path,
+    out: &mut Vec<SpecCitation>,
+) {
+    let kind = classify_path(classify_as);
     for (idx, line) in content.lines().enumerate() {
         let line_no = idx + 1;
         for citation in find_citations_in_line(line) {
             out.push(SpecCitation {
                 id: citation.id,
-                file: path.to_path_buf(),
+                file: file.to_path_buf(),
                 line: line_no,
                 kind,
             });
@@ -159,6 +182,9 @@ pub fn find_citations_in_line(line: &str) -> Vec<LineCitation> {
 }
 
 /// Heuristic classification of a path into a [`CitationKind`].
+///
+/// `path` must be relative to the repo root: every component counts, so
+/// directories above the root would change the result.
 ///
 /// Markdown / YAML extensions are documentation regardless of where the
 /// file lives — a `.md` file under `tests/fixtures/` is still prose,
@@ -277,6 +303,17 @@ mod tests {
         let mut out = Vec::new();
         scan_content(content, Path::new(path), &mut out);
         out
+    }
+
+    #[test]
+    fn scan_content_classifies_the_path_it_is_given() {
+        let kinds = |path| scan("// @spec A-001\n", path)[0].kind;
+        assert_eq!(kinds("tests/x.rs"), CitationKind::Test);
+        assert_eq!(kinds("src/x.rs"), CitationKind::Code);
+        assert_eq!(
+            scan("// @spec A-001\n", "src/x.rs")[0].file,
+            Path::new("src/x.rs")
+        );
     }
 
     #[test]
@@ -415,7 +452,100 @@ fn three() {}
         // ignored.txt is filtered out by .gitignore.
         assert_eq!(citations.len(), 1);
         assert!(citations[0].file.ends_with("a.rs"));
+        assert!(citations[0].file.starts_with(root));
         assert_eq!(citations[0].id.as_str(), "A-001");
+    }
+
+    /// Writes `content` at `root/rel` and returns the kinds `scan_path(root)`
+    /// assigns, in path order.
+    fn kinds_under(root: &Path, files: &[(&str, &str)]) -> Vec<(String, CitationKind)> {
+        for (rel, content) in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        scan_path(root)
+            .into_iter()
+            .map(|c| {
+                let rel = c
+                    .file
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                (rel, c.kind)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_test_directory_above_the_repo_does_not_make_code_a_test() {
+        let dir = tempfile::tempdir().unwrap();
+        for parent in ["test", "tests", "work/test"] {
+            let root = dir.path().join(parent).join("repo");
+            assert_eq!(
+                kinds_under(&root, &[("src/a.rs", "// @spec A-001\n")]),
+                vec![("src/a.rs".to_string(), CitationKind::Code)],
+                "parent {parent}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_docs_specs_directory_above_the_repo_does_not_make_markdown_a_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("docs/specs/repo");
+        assert_eq!(
+            kinds_under(&root, &[("notes.md", "@spec A-001\n")]),
+            vec![("notes.md".to_string(), CitationKind::Other)]
+        );
+    }
+
+    #[test]
+    fn directories_inside_the_repo_still_classify() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plain/repo");
+        assert_eq!(
+            kinds_under(
+                &root,
+                &[
+                    ("docs/specs/x.md", "@spec A-001\n"),
+                    ("src/a.rs", "// @spec A-002\n"),
+                    ("tests/a.rs", "// @spec A-003\n"),
+                ]
+            ),
+            vec![
+                ("docs/specs/x.md".to_string(), CitationKind::Spec),
+                ("src/a.rs".to_string(), CitationKind::Code),
+                ("tests/a.rs".to_string(), CitationKind::Test),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_repo_root_named_tests_classifies_like_any_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tests");
+        assert_eq!(
+            kinds_under(&root, &[("src/a.rs", "// @spec A-001\n")]),
+            vec![("src/a.rs".to_string(), CitationKind::Code)]
+        );
+    }
+
+    #[test]
+    fn a_single_file_root_classifies_by_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let test_dir = dir.path().join("test");
+        fs::create_dir_all(&test_dir).unwrap();
+        let go = test_dir.join("x_test.go");
+        let rs = test_dir.join("a.rs");
+        fs::write(&go, "// @spec A-001\n").unwrap();
+        fs::write(&rs, "// @spec A-002\n").unwrap();
+
+        let kinds = |p: &Path| scan_path(p).into_iter().map(|c| c.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&go), vec![CitationKind::Test]);
+        assert_eq!(kinds(&rs), vec![CitationKind::Code]);
+        assert_eq!(scan_path(&rs)[0].file, rs);
     }
 
     #[test]
