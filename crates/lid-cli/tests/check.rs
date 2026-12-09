@@ -116,6 +116,46 @@ fn an_undefined_id_in_an_eval_file_is_a_reverse_orphan() {
     assert_eq!(code, Some(1));
 }
 
+/// Runs `lidc check` on a repo whose only citation of the `[x]` spec is in
+/// `checks/smoke.sh`, with `extra_refs` appended to the arrow doc.
+fn coverage_checks_with_smoke_test(extra_refs: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    make_minimal_repo(dir.path(), "");
+    fs::remove_file(dir.path().join("tests/auth.test.ts")).unwrap();
+    fs::create_dir_all(dir.path().join("checks")).unwrap();
+    fs::write(dir.path().join("checks/smoke.sh"), "# @spec AUTH-001\n").unwrap();
+    let arrow = dir.path().join("docs/arrows/auth.md");
+    let mut content = fs::read_to_string(&arrow).unwrap();
+    content.push_str(extra_refs);
+    fs::write(&arrow, content).unwrap();
+
+    let output = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--json", "--root"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["check"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_test_listed_in_the_arrow_doc_covers_its_spec() {
+    assert_eq!(
+        coverage_checks_with_smoke_test(""),
+        vec!["coverage".to_owned()]
+    );
+    assert_eq!(
+        coverage_checks_with_smoke_test("\n### Tests / Build checks\n- `checks/smoke.sh`\n"),
+        Vec::<String>::new()
+    );
+}
+
 #[test]
 fn check_succeeds_on_clean_repo() {
     let dir = tempfile::tempdir().unwrap();

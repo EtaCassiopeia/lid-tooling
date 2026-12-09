@@ -17,9 +17,9 @@ use std::path::Path;
 use common::*;
 use lid_core::LidRepo;
 use lid_core::checks::CheckId;
-use lid_core::model::{CitationKind, SpecStatus};
+use lid_core::model::{ArrowDoc, ArrowReferences, CitationKind, SpecStatus};
 use lid_core::parse::markdown::parse_arrow_doc;
-use lid_core::parse::source::find_citations_in_line;
+use lid_core::parse::source::{PathClassifier, find_citations_in_line};
 use proptest::prelude::*;
 
 // ── Live properties: hold today, guard against regressions ────────────
@@ -286,5 +286,88 @@ proptest! {
         prop_assert_eq!(listed, 2);
         prop_assert_eq!(&described.references, &plain.references);
         prop_assert_eq!(described.unrecognized_reference_sections, Vec::<String>::new());
+    }
+}
+
+fn kind_rank(kind: CitationKind) -> u8 {
+    match kind {
+        CitationKind::Other => 0,
+        CitationKind::Code => 1,
+        CitationKind::Test => 2,
+        CitationKind::Spec => 3,
+    }
+}
+
+fn arb_rel_path() -> impl Strategy<Value = String> {
+    let dir = prop::sample::select(vec![
+        "src",
+        "tests",
+        "evals",
+        "eval",
+        "docs",
+        "specs",
+        "checks",
+        "scenarios",
+        "crates",
+    ]);
+    let file = prop::sample::select(vec![
+        "a.rs",
+        "b.yaml",
+        "c.md",
+        "d.json",
+        "e_test.go",
+        "Makefile",
+        "f.sh",
+    ]);
+    (prop::collection::vec(dir, 0..4), file).prop_map(|(dirs, file)| {
+        let mut parts = dirs;
+        parts.push(file);
+        parts.join("/")
+    })
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Declaring paths in an arrow doc only ever moves a declared file up
+    /// the order Other < Code < Test, and leaves every other file as the
+    /// conventions classify it.
+    #[test]
+    fn declarations_never_lower_a_files_kind(
+        path in arb_rel_path(),
+        tests in prop::collection::vec(arb_rel_path(), 0..3),
+        code in prop::collection::vec(arb_rel_path(), 0..3),
+        cut in 0usize..4,
+    ) {
+        // Declare directories as well as files: a prefix of each path.
+        let prefix = |p: &String| {
+            let parts: Vec<&str> = p.split('/').collect();
+            let keep = parts.len().saturating_sub(cut).max(1);
+            parts[..keep].join("/")
+        };
+        let tests: Vec<String> = tests.iter().map(prefix).collect();
+        let code: Vec<String> = code.iter().map(prefix).collect();
+        let covered = tests.iter().chain(&code).any(|e| Path::new(&path).starts_with(e));
+        let doc = ArrowDoc {
+            path: "docs/arrows/a.md".into(),
+            references: ArrowReferences {
+                tests,
+                code,
+                ..Default::default()
+            },
+            unrecognized_reference_sections: vec![],
+        };
+        let declared = PathClassifier::from_arrow_docs(&[doc]).classify(Path::new(&path));
+        let default = PathClassifier::default().classify(Path::new(&path));
+        if !covered {
+            prop_assert_eq!(declared, default, "{} is not declared", path);
+        } else if default == CitationKind::Spec {
+            prop_assert_ne!(declared, CitationKind::Other);
+        } else {
+            prop_assert!(
+                kind_rank(declared) >= kind_rank(default),
+                "{path}: {default:?} became {declared:?}"
+            );
+        }
     }
 }
