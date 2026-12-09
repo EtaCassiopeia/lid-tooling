@@ -2,9 +2,9 @@
 //! same parsers the checks use.
 //!
 //! - In every document, each `@spec` keyword is a `keyword` and each ID
-//!   cited after it a `type`, found with `find_citation_lists_in_line` (as
-//!   the source scanner does, so the editor shows exactly what the checks
-//!   count).
+//!   cited after it a `type`, found with `find_citation_lists_in_source_line`
+//!   (as the source scanner does, so the editor shows exactly what the checks
+//!   count: in a source file only a mention inside a comment).
 //! - In `*-specs.md` buffers, each spec line's status marker is an
 //!   `enumMember` and its ID a `type` + `declaration`, found with
 //!   `spec_line_matches` (so lines in fences and HTML comments are skipped).
@@ -15,9 +15,11 @@
 //! `IntelliJ`). Tokens depend only on the text, so no repo is needed.
 //! Columns are UTF-16.
 
+use std::path::Path;
+
 use super::position::byte_range_to_lsp_range;
 use lid_core::parse::markdown::spec_line_matches;
-use lid_core::parse::source::find_citation_lists_in_line;
+use lid_core::parse::source::find_citation_lists_in_source_line;
 use tower_lsp::lsp_types::{
     Range, SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens,
     SemanticTokensLegend,
@@ -61,7 +63,7 @@ struct RawToken {
 
 /// Every token in `text`, sorted by position, without overlaps.
 /// `spec_buffer` adds the spec-line tokens of a `*-specs.md` file.
-fn tokens_for(text: &str, spec_buffer: bool) -> Vec<RawToken> {
+fn tokens_for(path: &Path, text: &str, spec_buffer: bool) -> Vec<RawToken> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut push = |line_idx: usize, bytes: &std::ops::Range<usize>, ty: u32, mods: u32| {
@@ -78,7 +80,7 @@ fn tokens_for(text: &str, spec_buffer: bool) -> Vec<RawToken> {
         });
     };
     for (idx, line) in lines.iter().enumerate() {
-        for list in find_citation_lists_in_line(line) {
+        for list in find_citation_lists_in_source_line(path, line) {
             push(idx, &list.keyword, KEYWORD, LID_SPEC);
             for c in &list.ids {
                 push(idx, &c.byte_range, TYPE, LID_SPEC);
@@ -131,17 +133,17 @@ fn encode(tokens: &[RawToken]) -> Vec<SemanticToken> {
 
 /// All tokens of the document.
 #[must_use]
-pub fn full(text: &str, spec_buffer: bool) -> SemanticTokens {
+pub fn full(path: &Path, text: &str, spec_buffer: bool) -> SemanticTokens {
     SemanticTokens {
         result_id: None,
-        data: encode(&tokens_for(text, spec_buffer)),
+        data: encode(&tokens_for(path, text, spec_buffer)),
     }
 }
 
 /// The tokens on the lines `range` spans, encoded from the first of them.
 #[must_use]
-pub fn range(text: &str, spec_buffer: bool, range: Range) -> SemanticTokens {
-    let kept: Vec<RawToken> = tokens_for(text, spec_buffer)
+pub fn range(path: &Path, text: &str, spec_buffer: bool, range: Range) -> SemanticTokens {
+    let kept: Vec<RawToken> = tokens_for(path, text, spec_buffer)
         .into_iter()
         .filter(|t| range.start.line <= t.line && t.line <= range.end.line)
         .collect();
@@ -215,7 +217,7 @@ mod tests {
     #[test]
     fn comma_list_whitespace_list_and_prose_after_the_list() {
         let text = "fn a() {}\n// @spec AUTH-001, AUTH-002\n/* @spec A-1 B-2 — see SHA-256 */\n";
-        let got = decode(text, &full(text, false).data);
+        let got = decode(text, &full(Path::new("src/x.rs"), text, false).data);
         let l = &["lidSpec"];
         assert_eq!(
             got,
@@ -231,9 +233,26 @@ mod tests {
     }
 
     #[test]
+    fn mentions_inside_string_literals_are_not_highlighted() {
+        let text = "let s = \"@spec A-1\"; // @spec B-2\n";
+        let got = decode(
+            text,
+            &full(std::path::Path::new("src/x.rs"), text, false).data,
+        );
+        let l = &["lidSpec"];
+        assert_eq!(
+            got,
+            vec![
+                tok(0, 24, "@spec", "keyword", l),
+                tok(0, 30, "B-2", "type", l)
+            ]
+        );
+    }
+
+    #[test]
     fn columns_are_utf16() {
         let text = "// é — 😀 @spec A-001\n";
-        let got = decode(text, &full(text, false).data);
+        let got = decode(text, &full(Path::new("src/x.rs"), text, false).data);
         assert_eq!(
             got,
             vec![
@@ -246,7 +265,7 @@ mod tests {
     #[test]
     fn fixture_session_rs_marks_every_cited_id() {
         let text = fixture("src/session.rs");
-        let got = decode(&text, &full(&text, false).data);
+        let got = decode(&text, &full(Path::new("src/session.rs"), &text, false).data);
         let ids: Vec<&str> = got
             .iter()
             .filter(|t| t.3 == "type")
@@ -262,7 +281,10 @@ mod tests {
     #[test]
     fn spec_file_marks_markers_and_declared_ids() {
         let text = fixture("docs/intent/auth/auth-specs.md");
-        let got = decode(&text, &full(&text, true).data);
+        let got = decode(
+            &text,
+            &full(Path::new("docs/intent/auth/auth-specs.md"), &text, true).data,
+        );
         let markers: Vec<&str> = got
             .iter()
             .filter(|t| t.3 == "enumMember")
@@ -282,16 +304,16 @@ mod tests {
     #[test]
     fn fenced_spec_lines_and_non_spec_buffers_get_no_spec_tokens() {
         let text = "# x\n```\n- [x] **AUTH-001**: a\n```\n- [ ] **AUTH-002**: b\n";
-        let got = decode(text, &full(text, true).data);
+        let got = decode(text, &full(Path::new("docs/x-specs.md"), text, true).data);
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(got.iter().all(|t| t.0 == 4));
-        assert_eq!(full(text, false).data, vec![]);
+        assert_eq!(full(Path::new("docs/x-specs.md"), text, false).data, vec![]);
     }
 
     #[test]
     fn spec_line_citing_an_id_keeps_both_without_overlap() {
         let text = "- [x] **AUTH-001**: uses @spec AUTH-002\n";
-        let got = decode(text, &full(text, true).data);
+        let got = decode(text, &full(Path::new("docs/x-specs.md"), text, true).data);
         let names: Vec<&str> = got.iter().map(|t| t.2.as_str()).collect();
         assert_eq!(names, vec!["x", "AUTH-001", "@spec", "AUTH-002"]);
     }
@@ -309,7 +331,7 @@ mod tests {
                 character: 12,
             },
         };
-        let data = range(text, false, r).data;
+        let data = range(Path::new("src/x.rs"), text, false, r).data;
         assert_eq!(data[0].delta_line, 2);
         assert_eq!(data[0].delta_start, 3);
         let got = decode(text, &data);
@@ -322,7 +344,7 @@ mod tests {
     #[test]
     fn encoding_round_trips() {
         let text = "// @spec A-1, A-2\nx\n  // @spec B-3\n";
-        let tokens = tokens_for(text, false);
+        let tokens = tokens_for(Path::new("src/x.rs"), text, false);
         let decoded = decode(text, &encode(&tokens));
         let back: Vec<(u32, u32, u32)> = decoded
             .iter()

@@ -174,7 +174,6 @@ proptest! {
     /// A string literal that mentions `@spec <ID>` is not a citation:
     /// adding one to a test file changes no finding.
     #[test]
-    #[ignore = "#71: any line containing `@spec` is a citation, including string literals"]
     fn string_literal_mentions_are_not_citations(
         model in arb_repo(),
         segment in 0..SEGMENTS.len(),

@@ -16,7 +16,7 @@ use std::path::Path;
 use super::position::{byte_range_to_lsp_range, line_and_cursor};
 use lid_core::model::SpecStatus;
 use lid_core::parse::markdown::{SpecLineMatch, find_spec_line_match};
-use lid_core::parse::source::find_citations_in_line;
+use lid_core::parse::source::find_citations_in_source_line;
 use lid_core::{LidRepo, SpecId};
 use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
 
@@ -24,15 +24,20 @@ use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Posi
 ///
 /// Tries citation hover first (the common case when editing source);
 /// falls back to definition hover (when editing a spec file).
-pub fn hover_at_position(repo: &LidRepo, text: &str, position: Position) -> Option<Hover> {
-    citation_hover(repo, text, position).or_else(|| definition_hover(repo, text, position))
+pub fn hover_at_position(
+    repo: &LidRepo,
+    path: &Path,
+    text: &str,
+    position: Position,
+) -> Option<Hover> {
+    citation_hover(repo, path, text, position).or_else(|| definition_hover(repo, text, position))
 }
 
 /// Hover when the cursor sits on `@spec SPEC-ID` in source.
-fn citation_hover(repo: &LidRepo, text: &str, position: Position) -> Option<Hover> {
+fn citation_hover(repo: &LidRepo, path: &Path, text: &str, position: Position) -> Option<Hover> {
     let (line, cursor_byte) = line_and_cursor(text, position)?;
 
-    let citation = find_citations_in_line(line)
+    let citation = find_citations_in_source_line(path, line)
         .into_iter()
         .find(|c| c.byte_range.start <= cursor_byte && cursor_byte <= c.byte_range.end)?;
 
@@ -189,7 +194,7 @@ mod tests {
     fn citation_hover_inside_spec_id_returns_spec_text() {
         let repo = make_repo_with_citations("logs in", SpecStatus::Implemented, &[]);
         let text = "// @spec AUTH-001\n";
-        let hover = hover_at_position(&repo, text, position(0, 12)).unwrap();
+        let hover = hover_at_position(&repo, Path::new("src/x.rs"), text, position(0, 12)).unwrap();
         match hover.contents {
             HoverContents::Markup(m) => {
                 assert!(m.value.contains("AUTH-001"), "got: {}", m.value);
@@ -201,45 +206,55 @@ mod tests {
     }
 
     #[test]
+    fn citation_hover_inside_a_string_literal_returns_none() {
+        let repo = make_repo_with_citations("text", SpecStatus::Implemented, &[]);
+        let text = "let s = \"@spec AUTH-001\";\n";
+        let path = std::path::Path::new("src/x.rs");
+        assert!(hover_at_position(&repo, path, text, position(0, 18)).is_none());
+        let text = "x(); // @spec AUTH-001\n";
+        assert!(hover_at_position(&repo, path, text, position(0, 16)).is_some());
+    }
+
+    #[test]
     fn citation_hover_outside_spec_id_returns_none() {
         let repo = make_repo_with_citations("text", SpecStatus::Implemented, &[]);
         let text = "// @spec AUTH-001\n";
-        assert!(hover_at_position(&repo, text, position(0, 2)).is_none());
+        assert!(hover_at_position(&repo, Path::new("src/x.rs"), text, position(0, 2)).is_none());
     }
 
     #[test]
     fn citation_hover_at_left_edge_of_spec_id_resolves() {
         let repo = make_repo_with_citations("text", SpecStatus::Implemented, &[]);
         let text = "// @spec AUTH-001\n";
-        assert!(hover_at_position(&repo, text, position(0, 9)).is_some());
+        assert!(hover_at_position(&repo, Path::new("src/x.rs"), text, position(0, 9)).is_some());
     }
 
     #[test]
     fn citation_hover_at_right_edge_of_spec_id_resolves() {
         let repo = make_repo_with_citations("text", SpecStatus::Implemented, &[]);
         let text = "// @spec AUTH-001\n";
-        assert!(hover_at_position(&repo, text, position(0, 17)).is_some());
+        assert!(hover_at_position(&repo, Path::new("src/x.rs"), text, position(0, 17)).is_some());
     }
 
     #[test]
     fn citation_hover_for_unknown_spec_returns_none() {
         let repo = make_repo_with_citations("text", SpecStatus::Implemented, &[]);
         let text = "// @spec UNKNOWN-001\n";
-        assert!(hover_at_position(&repo, text, position(0, 12)).is_none());
+        assert!(hover_at_position(&repo, Path::new("src/x.rs"), text, position(0, 12)).is_none());
     }
 
     #[test]
     fn citation_hover_on_line_without_at_spec_returns_none() {
         let repo = make_repo_with_citations("text", SpecStatus::Implemented, &[]);
         let text = "const SPECS = ['AUTH-001'];\n";
-        assert!(hover_at_position(&repo, text, position(0, 18)).is_none());
+        assert!(hover_at_position(&repo, Path::new("src/x.rs"), text, position(0, 18)).is_none());
     }
 
     #[test]
     fn hover_past_eof_returns_none() {
         let repo = make_repo_with_citations("text", SpecStatus::Implemented, &[]);
         let text = "// @spec AUTH-001\n";
-        assert!(hover_at_position(&repo, text, position(99, 0)).is_none());
+        assert!(hover_at_position(&repo, Path::new("src/x.rs"), text, position(99, 0)).is_none());
     }
 
     #[test]
@@ -248,7 +263,7 @@ mod tests {
         let text = "// @spec AUTH-001, AUTH-002\n";
         // Column 22 is inside AUTH-002. Only AUTH-001 is in the repo,
         // so the lookup should not fall through.
-        assert!(hover_at_position(&repo, text, position(0, 22)).is_none());
+        assert!(hover_at_position(&repo, Path::new("src/x.rs"), text, position(0, 22)).is_none());
     }
 
     // ── Definition hover (new in M3.25) ──────────────────────────
@@ -266,7 +281,8 @@ mod tests {
         let text = "- [x] **AUTH-001**: When the user logs in, …\n";
         // Cursor at column 10 — inside the bold AUTH-001 span
         // (bytes 8..=15 in the line).
-        let hover = hover_at_position(&repo, text, position(0, 10)).unwrap();
+        let hover =
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 10)).unwrap();
         match hover.contents {
             HoverContents::Markup(m) => {
                 assert!(m.value.contains("AUTH-001"), "got: {}", m.value);
@@ -283,7 +299,8 @@ mod tests {
     fn definition_hover_with_no_citations_says_so() {
         let repo = make_repo_with_citations("text", SpecStatus::Open, &[]);
         let text = "- [ ] **AUTH-001**: text\n";
-        let hover = hover_at_position(&repo, text, position(0, 10)).unwrap();
+        let hover =
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 10)).unwrap();
         match hover.contents {
             HoverContents::Markup(m) => {
                 assert!(m.value.contains("No `@spec` citations"), "got: {}", m.value);
@@ -301,7 +318,8 @@ mod tests {
             &[("src/x.rs", 1, CitationKind::Code)],
         );
         let text = "- [x] **AUTH-001**: text\n";
-        let hover = hover_at_position(&repo, text, position(0, 10)).unwrap();
+        let hover =
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 10)).unwrap();
         match hover.contents {
             HoverContents::Markup(m) => {
                 assert!(m.value.contains("Cited in 1 place:"), "got: {}", m.value);
@@ -316,14 +334,17 @@ mod tests {
         let repo = make_repo_with_citations("text", SpecStatus::Open, &[]);
         let text = "- [x] **AUTH-001**: text\n";
         // Cursor on the requirement text, well past the bold ID span.
-        assert!(hover_at_position(&repo, text, position(0, 22)).is_none());
+        assert!(
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 22)).is_none()
+        );
     }
 
     #[test]
     fn definition_hover_returns_range_covering_id() {
         let repo = make_repo_with_citations("text", SpecStatus::Open, &[]);
         let text = "- [x] **AUTH-001**: text\n";
-        let hover = hover_at_position(&repo, text, position(0, 10)).unwrap();
+        let hover =
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 10)).unwrap();
         let range = hover.range.unwrap();
         // The captured ID span is bytes 8..=15 in `- [x] **AUTH-001**: …`.
         assert_eq!(range.start.character, 8);
@@ -334,17 +355,24 @@ mod tests {
     fn definition_hover_returns_none_on_non_spec_line() {
         let repo = make_repo_with_citations("text", SpecStatus::Open, &[]);
         let text = "## Section header\n";
-        assert!(hover_at_position(&repo, text, position(0, 5)).is_none());
+        assert!(
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 5)).is_none()
+        );
     }
 
     #[test]
     fn citation_hover_after_non_ascii_text_uses_utf16_columns() {
         let repo = make_repo_with_citations("logs in", SpecStatus::Implemented, &[]);
         let text = "// é @spec AUTH-001\n";
-        let hover = hover_at_position(&repo, text, position(0, 11)).unwrap();
+        let hover =
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 11)).unwrap();
         let r = hover.range.unwrap();
         assert_eq!((r.start.character, r.end.character), (11, 19));
-        assert!(hover_at_position(&repo, text, position(0, 19)).is_some());
-        assert!(hover_at_position(&repo, text, position(0, 10)).is_none());
+        assert!(
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 19)).is_some()
+        );
+        assert!(
+            hover_at_position(&repo, Path::new("docs/x-specs.md"), text, position(0, 10)).is_none()
+        );
     }
 }

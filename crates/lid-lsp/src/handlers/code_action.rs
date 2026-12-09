@@ -18,6 +18,7 @@
 //! rename, because the client applies the edit to its buffers.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use super::position::{byte_range_to_lsp_range, byte_to_utf16, utf16_to_byte};
 use super::rename::read_path;
@@ -25,7 +26,7 @@ use lid_core::model::{SpecFile, SpecStatus};
 use lid_core::parse::markdown::{
     append_spec_line_edit, render_spec_line, spec_line_matches, status_marker,
 };
-use lid_core::parse::source::find_citations_in_line;
+use lid_core::parse::source::find_citations_in_source_line;
 use lid_core::{DocStore, LidRepo, SpecId};
 use tower_lsp::lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, NumberOrString, Position, Range,
@@ -61,7 +62,14 @@ pub fn code_actions(
         };
         let byte = utf16_to_byte(line, diag.range.start.character);
         match code.as_str() {
-            "reverse-orphan" => out.extend(add_spec_actions(repo, store, line, byte, diag)),
+            "reverse-orphan" => out.extend(add_spec_actions(
+                repo,
+                store,
+                Path::new(uri.path()),
+                line,
+                byte,
+                diag,
+            )),
             "spec-status-counts" => out.extend(mark_action(
                 text,
                 uri,
@@ -105,11 +113,12 @@ fn cited_from_source(repo: &LidRepo, text: &str, line_idx: u32) -> bool {
 fn add_spec_actions(
     repo: &LidRepo,
     store: &DocStore,
+    path: &Path,
     line: &str,
     byte: usize,
     diag: &Diagnostic,
 ) -> Vec<CodeActionOrCommand> {
-    let Some(cited) = find_citations_in_line(line)
+    let Some(cited) = find_citations_in_source_line(path, line)
         .into_iter()
         .find(|c| c.byte_range.contains(&byte))
     else {
@@ -222,7 +231,7 @@ fn quick_fix(
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use lid_core::model::SpecLine;
     use lid_core::{ArrowIndex, Unmapped};

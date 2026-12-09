@@ -151,7 +151,7 @@ fn buffer_diagnostics(
     if is_spec_buffer(uri) {
         handlers::diagnostics::diagnostics_for_spec_buffer(repo, text)
     } else {
-        handlers::diagnostics::diagnostics_for_buffer(repo, text)
+        handlers::diagnostics::diagnostics_for_buffer(repo, Path::new(uri.path()), text)
     }
 }
 
@@ -889,7 +889,10 @@ impl LanguageServer for LidServer {
             }
         }
         Ok(handlers::hover::hover_at_position(
-            &repo, &doc.text, position,
+            &repo,
+            Path::new(uri.path()),
+            &doc.text,
+            position,
         ))
     }
 
@@ -939,7 +942,8 @@ impl LanguageServer for LidServer {
         let Some(doc) = self.store.get(uri.as_str()) else {
             return Ok(None);
         };
-        let tokens = handlers::semantic_tokens::full(&doc.text, is_spec_buffer(&uri));
+        let tokens =
+            handlers::semantic_tokens::full(Path::new(uri.path()), &doc.text, is_spec_buffer(&uri));
         Ok(Some(SemanticTokensResult::Tokens(tokens)))
     }
 
@@ -951,8 +955,12 @@ impl LanguageServer for LidServer {
         let Some(doc) = self.store.get(uri.as_str()) else {
             return Ok(None);
         };
-        let tokens =
-            handlers::semantic_tokens::range(&doc.text, is_spec_buffer(&uri), params.range);
+        let tokens = handlers::semantic_tokens::range(
+            Path::new(uri.path()),
+            &doc.text,
+            is_spec_buffer(&uri),
+            params.range,
+        );
         Ok(Some(SemanticTokensRangeResult::Tokens(tokens)))
     }
 
@@ -1029,7 +1037,10 @@ impl LanguageServer for LidServer {
             return Ok(None);
         };
         Ok(handlers::definition::definition_at_position(
-            &repo, &doc.text, position,
+            &repo,
+            Path::new(uri.path()),
+            &doc.text,
+            position,
         ))
     }
 
@@ -1056,6 +1067,7 @@ impl LanguageServer for LidServer {
         Ok(handlers::references::references_at_position(
             &repo,
             &self.store,
+            Path::new(uri.path()),
             &doc.text,
             position,
             include_declaration,
@@ -1072,7 +1084,9 @@ impl LanguageServer for LidServer {
             return Ok(None);
         };
         Ok(handlers::rename::prepare_rename_at_position(
-            &doc.text, position,
+            Path::new(uri.path()),
+            &doc.text,
+            position,
         ))
     }
 
@@ -1089,6 +1103,7 @@ impl LanguageServer for LidServer {
         match handlers::rename::rename_at_position(
             &repo,
             &self.store,
+            Path::new(uri.path()),
             &doc.text,
             position,
             &new_name,

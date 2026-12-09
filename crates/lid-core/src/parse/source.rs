@@ -10,6 +10,11 @@
 //! implementation (`coherence-check.mjs`), which takes every spec-shaped
 //! identifier on an `@spec` line.
 //!
+//! In recognised source files the `@spec` keyword must also sit inside a
+//! comment ([`find_citation_lists_in_source_line`]), so a mention inside a
+//! string literal is not a citation. [`find_citations_in_line`] is the
+//! keyword-only rule, which still applies to prose files.
+//!
 //! Because the regex engine in `regex` has no negative lookahead, we
 //! anchor each candidate ID with `\b…\b` word boundaries and post-
 //! filter by requiring at least one digit. That excludes both `A-Z`
@@ -101,9 +106,13 @@ fn scan_content_classified(
     out: &mut Vec<SpecCitation>,
 ) {
     let kind = classify_path(classify_as);
+    let syntax = comment_syntax_for(classify_as);
     for (idx, line) in content.lines().enumerate() {
         let line_no = idx + 1;
-        for citation in find_citations_in_line(line) {
+        for citation in citation_lists_with(line, syntax)
+            .into_iter()
+            .flat_map(|l| l.ids)
+        {
             out.push(SpecCitation {
                 id: citation.id,
                 file: file.to_path_buf(),
@@ -171,14 +180,183 @@ pub fn find_citation_lists_in_line(line: &str) -> Vec<CitationList> {
 /// of each spec ID within `line`: the IDs of
 /// [`find_citation_lists_in_line`], flattened.
 ///
-/// This is the line-level building block shared by the source scanner
-/// and the LSP server's hover / definition handlers.
+/// This is the keyword-only rule: it does not check that the keyword is
+/// in a comment. For a line of a known file, use
+/// [`find_citations_in_source_line`].
 #[must_use]
 pub fn find_citations_in_line(line: &str) -> Vec<LineCitation> {
     find_citation_lists_in_line(line)
         .into_iter()
         .flat_map(|l| l.ids)
         .collect()
+}
+
+/// [`find_citation_lists_in_line`] for a line of the file at `path`.
+///
+/// In a recognised source file (by extension) an `@spec` counts only
+/// inside a comment: after the line's first comment opener that is not
+/// inside a string literal, or on a block-comment continuation line
+/// starting with `*`. `s = "# @spec A-1"` cites nothing; `x = 1  # @spec
+/// A-1` cites `A-1`. Markdown, YAML and unknown extensions keep the
+/// keyword-only rule. Only the extension of `path` is used, so absolute
+/// and repo-relative paths give the same result.
+///
+/// The check is line-local: a line inside a multi-line string or a block
+/// comment is judged on its own.
+#[must_use]
+pub fn find_citation_lists_in_source_line(path: &Path, line: &str) -> Vec<CitationList> {
+    citation_lists_with(line, comment_syntax_for(path))
+}
+
+/// [`find_citations_in_line`] for a line of the file at `path`, with the
+/// comment rule of [`find_citation_lists_in_source_line`].
+#[must_use]
+pub fn find_citations_in_source_line(path: &Path, line: &str) -> Vec<LineCitation> {
+    find_citation_lists_in_source_line(path, line)
+        .into_iter()
+        .flat_map(|l| l.ids)
+        .collect()
+}
+
+fn citation_lists_with(line: &str, syntax: Option<&CommentSyntax>) -> Vec<CitationList> {
+    let lists = find_citation_lists_in_line(line);
+    let Some(syntax) = syntax else {
+        return lists;
+    };
+    if lists.is_empty() {
+        return lists;
+    }
+    let Some(start) = comment_start(line, syntax) else {
+        return Vec::new();
+    };
+    lists
+        .into_iter()
+        .filter(|l| l.keyword.start >= start)
+        .collect()
+}
+
+/// How a single quote behaves in a language family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SingleQuote {
+    /// `'…'` is a string, as `"…"` is.
+    String,
+    /// `'` starts a char literal (`'x'`, `'\n'`) only when one closes
+    /// right after; otherwise it is a lifetime or label (`'a`).
+    CharLiteral,
+}
+
+/// The comment and string syntax a line is scanned with.
+#[derive(Debug)]
+struct CommentSyntax {
+    line_openers: &'static [&'static str],
+    /// `/*` opens a comment, and a line whose first non-blank character
+    /// is `*` (not `*/`) continues one.
+    block_comments: bool,
+    single_quote: SingleQuote,
+}
+
+static C_LIKE: CommentSyntax = CommentSyntax {
+    line_openers: &["//"],
+    block_comments: true,
+    single_quote: SingleQuote::CharLiteral,
+};
+
+static JS_LIKE: CommentSyntax = CommentSyntax {
+    line_openers: &["//"],
+    block_comments: true,
+    single_quote: SingleQuote::String,
+};
+
+static HASH: CommentSyntax = CommentSyntax {
+    line_openers: &["#"],
+    block_comments: false,
+    single_quote: SingleQuote::String,
+};
+
+/// Comment syntax by extension, for every extension [`classify_path`]
+/// treats as code. `None` means the keyword-only rule applies.
+fn comment_syntax_for(path: &Path) -> Option<&'static CommentSyntax> {
+    match path.extension().and_then(|e| e.to_str())? {
+        "rs" | "go" | "java" | "scala" | "kt" | "swift" | "cs" | "cpp" | "c" | "h" | "hpp" => {
+            Some(&C_LIKE)
+        }
+        "ts" | "tsx" | "js" | "jsx" => Some(&JS_LIKE),
+        "py" | "rb" => Some(&HASH),
+        _ => None,
+    }
+}
+
+/// Byte offset where the comment on `line` starts, if it has one: the
+/// first opener outside a string literal. A string still open at the end
+/// of the line swallows the rest of it.
+fn comment_start(line: &str, syntax: &CommentSyntax) -> Option<usize> {
+    if syntax.block_comments {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('*') && !trimmed.starts_with("*/") {
+            return Some(line.len() - trimmed.len());
+        }
+    }
+    let bytes = line.as_bytes();
+    let mut open_quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = open_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                open_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        // Byte-wise: `i` may sit inside a multi-byte character here.
+        let rest = &bytes[i..];
+        if syntax
+            .line_openers
+            .iter()
+            .any(|o| rest.starts_with(o.as_bytes()))
+            || (syntax.block_comments && rest.starts_with(b"/*"))
+        {
+            return Some(i);
+        }
+        match b {
+            b'"' | b'`' => open_quote = Some(b),
+            b'\'' => match syntax.single_quote {
+                SingleQuote::String => open_quote = Some(b),
+                SingleQuote::CharLiteral => {
+                    // `'` is ASCII, so `i` is a character boundary.
+                    if let Some(len) = char_literal_len(&line[i..]) {
+                        i += len;
+                        continue;
+                    }
+                }
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Length in bytes of the char literal `rest` starts with (`'x'`,
+/// `'\n'`, `'\u{1F600}'`), or `None` when the `'` is a lifetime or label.
+fn char_literal_len(rest: &str) -> Option<usize> {
+    let body = rest.strip_prefix('\'')?;
+    if let Some(escaped) = body.strip_prefix('\\') {
+        // The escaped character itself may be a quote (`'\''`), so the
+        // closing quote is searched for after it.
+        let first = escaped.chars().next()?;
+        let after = &escaped[first.len_utf8()..];
+        let close = after.char_indices().take(10).find(|&(_, c)| c == '\'')?.0;
+        return Some(2 + first.len_utf8() + close + 1);
+    }
+    let c = body.chars().next()?;
+    body[c.len_utf8()..]
+        .starts_with('\'')
+        .then(|| 1 + c.len_utf8() + 1)
 }
 
 /// Heuristic classification of a path into a [`CitationKind`].
@@ -401,9 +579,131 @@ fn three() {}
             "internal/auth/login_test.go",
             "auth/test_login.py",
         ] {
-            let out = scan("# @spec AUTH-001\n", path);
+            let comment = if Path::new(path).extension() == Some("py".as_ref()) {
+                "#"
+            } else {
+                "//"
+            };
+            let out = scan(&format!("{comment} @spec AUTH-001\n"), path);
             assert_eq!(out[0].kind, CitationKind::Test, "path: {path}");
         }
+    }
+
+    /// The IDs `scan_content` finds in `content` at `path`.
+    fn source_ids(content: &str, path: &str) -> Vec<String> {
+        scan(content, path)
+            .into_iter()
+            .map(|c| c.id.as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn string_literal_mentions_in_code_are_not_citations() {
+        for (content, path) in [
+            (r##"s = "# @spec A-001""##, "tests/x.py"),
+            (r#"let s = "// @spec A-001";"#, "tests/x.rs"),
+            ("const s = '// @spec A-001';", "x.test.ts"),
+            ("const s = `// @spec A-001`;", "x.ts"),
+            (r#"#[test] fn f() { let s = "@spec A-001"; }"#, "src/x.rs"),
+            (r#"let x = a * b; s = "@spec A-001""#, "src/x.rs"),
+            (r#"let s = "abc \" // @spec A-001";"#, "src/x.rs"),
+            (r#"x = "unterminated // @spec A-001"#, "src/x.go"),
+            ("let s = @spec A-001;", "src/x.rs"),
+            ("// floor x = a // b; @spec A-001", "src/x.py"),
+        ] {
+            assert_eq!(
+                source_ids(content, path),
+                Vec::<String>::new(),
+                "{path}: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn citations_in_comments_still_count() {
+        for (content, path) in [
+            ("fn x() {} // @spec A-001", "src/x.rs"),
+            ("x = 1  # @spec A-001", "src/x.py"),
+            (r#"let u = "http://x"; // @spec A-001"#, "src/x.rs"),
+            ("fn f<'a>(x: &'a str) {} // @spec A-001", "src/x.rs"),
+            ("fn f(x: &'static str) {} // @spec A-001", "src/x.rs"),
+            ("break 'outer; // @spec A-001", "src/x.rs"),
+            (r#"let c = '"'; // @spec A-001"#, "src/x.rs"),
+            (r"let c = '\''; // @spec A-001", "src/x.rs"),
+            ("let c = 'é'; // @spec A-001", "src/x.rs"),
+            (" * @spec A-001", "src/x.rs"),
+            ("/* @spec A-001 */", "src/x.rs"),
+            ("  /** @spec A-001 */", "src/x.ts"),
+            ("/// @spec A-001", "src/x.rs"),
+            ("# @spec A-001", "spec/x_spec.rb"),
+            (r"puts 'it''s' # @spec A-001", "lib/x.rb"),
+            ("let é = 1; // @spec A-001", "src/x.rs"),
+        ] {
+            assert_eq!(
+                source_ids(content, path),
+                vec!["A-001"],
+                "{path}: {content}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_citation_in_the_comment_counts() {
+        assert_eq!(
+            source_ids(r##"s = "# @spec A-001"  # @spec B-002"##, "tests/x.py"),
+            vec!["B-002"]
+        );
+        assert_eq!(
+            source_ids(
+                r#"let s = "@spec A-001"; // @spec B-002, B-003"#,
+                "src/x.rs"
+            ),
+            vec!["B-002", "B-003"]
+        );
+    }
+
+    #[test]
+    fn a_hash_is_not_a_comment_in_c_like_files_nor_slashes_in_python() {
+        assert_eq!(
+            source_ids("#[cfg(test)] // @spec A-001", "src/x.rs"),
+            vec!["A-001"]
+        );
+        assert_eq!(
+            source_ids(r#"x = a // b; s = "@spec A-001""#, "src/x.py"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn prose_and_unknown_files_keep_the_keyword_only_rule() {
+        assert_eq!(
+            source_ids("- @spec AUTH-001\n", "docs/specs/a-specs.md"),
+            vec!["AUTH-001"]
+        );
+        assert_eq!(
+            source_ids("See @spec AUTH-001\n", "docs/notes.md"),
+            vec!["AUTH-001"]
+        );
+        assert_eq!(
+            source_ids("note: @spec AUTH-001\n", "config/x.yaml"),
+            vec!["AUTH-001"]
+        );
+        assert_eq!(
+            source_ids(r#"s = "@spec AUTH-001""#, "x.unknownext"),
+            vec!["AUTH-001"]
+        );
+    }
+
+    #[test]
+    fn source_line_finders_report_whole_line_byte_ranges() {
+        let line = r#"let s = "@spec A-001"; // @spec B-002"#;
+        let found = find_citations_in_source_line(Path::new("/abs/src/x.rs"), line);
+        assert_eq!(found.len(), 1);
+        assert_eq!(&line[found[0].byte_range.clone()], "B-002");
+        let lists = find_citation_lists_in_source_line(Path::new("src/x.rs"), line);
+        assert_eq!(lists.len(), 1);
+        assert_eq!(&line[lists[0].keyword.clone()], "@spec");
+        assert_eq!(lists[0].keyword.start, 26);
     }
 
     #[test]
