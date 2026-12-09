@@ -6,6 +6,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+## [0.4.0]
+
 ### Added
 
 - JSON files cite specs with a `spec_ids` array, the per-assertion field LID's
