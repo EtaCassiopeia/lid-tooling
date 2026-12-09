@@ -26,6 +26,15 @@ suite('rename', () => {
             positionOf(doc, 'AUTH-001').translate(0, 2),
         );
         assert.strictEqual(ok?.placeholder, 'AUTH-001');
+        const shell = (await open('src/langs/billing.sh')).document;
+        const inShell = await waitFor('prepare-rename in a shell script', async () =>
+            vscode.commands.executeCommand<{ range: vscode.Range; placeholder: string }>(
+                'vscode.prepareRename',
+                shell.uri,
+                positionOf(shell, 'BILLING-001').translate(0, 2),
+            ).then((r) => r, () => undefined),
+        );
+        assert.strictEqual(inShell?.placeholder, 'BILLING-001');
         // VS Code reports "cannot rename" either as a rejection or as no result.
         const bad = await Promise.resolve(
             vscode.commands.executeCommand('vscode.prepareRename', prose.uri, positionOf(prose, 'passwords')),

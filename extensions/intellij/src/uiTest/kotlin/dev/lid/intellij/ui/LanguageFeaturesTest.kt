@@ -422,6 +422,7 @@ class LanguageFeaturesTest {
         "src/langs/billing.c",
         "src/langs/billing.cpp",
         "src/langs/billing.js",
+        "src/langs/billing.sh",
     )
     @Order(20)
     fun citationIsHighlighted(rel: String) {

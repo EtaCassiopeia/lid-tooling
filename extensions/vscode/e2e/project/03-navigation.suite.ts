@@ -30,6 +30,17 @@ suite('navigation', () => {
         assert.match(text, /implemented|\[x\]/i);
     });
 
+    test('hover on a citation in a shell script shows the spec', async () => {
+        const doc = (await open('src/langs/billing.sh')).document;
+        const pos = positionOf(doc, 'BILLING-001').translate(0, 2);
+        const text = await waitFor('hover in a shell script', async () => {
+            const h = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', doc.uri, pos);
+            const t = hoverText(h);
+            return t.length > 0 ? t : undefined;
+        });
+        assert.match(text, /charge the card/);
+    });
+
     test('hover on an unknown ID says it is unknown, not nothing', async () => {
         const doc = (await open('src/auth.ts')).document;
         const pos = positionOf(doc, 'AUTH-999').translate(0, 2);
