@@ -137,6 +137,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- A directory named `evals` now marks test files, like `tests` and `test`,
+  and YAML eval cases under it count as tests too (Markdown there is still
+  prose). A spec cited from `evals/c1/case.yaml` is covered, and an undefined
+  ID cited there is now a `reverse-orphan` error. Paths listed in `.ignore`
+  are not scanned, which `docs/project-layout.md` now documents.
 - The editors send every file extension `lidc check` treats as code to
   `lid-lsp`, so shell, PowerShell, SQL, Terraform, Protocol Buffers, PHP,
   Elixir, Haskell, Dart, Lua, Zig, Clojure, Swift, Kotlin and Scala files get

@@ -425,25 +425,32 @@ fn char_literal_len(rest: &str) -> Option<usize> {
 /// file lives — a `.md` file under `tests/fixtures/` is still prose,
 /// not a test. That lets the doc tree contain `@spec` examples without
 /// the source scanner mistaking them for actual citations from tests.
+/// The one exception is YAML under an `evals` directory, where eval cases
+/// are commonly written as YAML.
 ///
-/// Otherwise, paths whose components include `tests` or `test` (or whose
-/// filename matches `*_test.go` / `*.test.ts` / `test_*.py` conventions)
-/// classify as Test; extensions with a known comment syntax
+/// Otherwise, paths whose components include `tests`, `test` or `evals`
+/// (or whose filename matches `*_test.go` / `*.test.ts` / `test_*.py`
+/// conventions) classify as Test; extensions with a known comment syntax
 /// ([`comment_syntax_for`]) classify as Code; anything else classifies as
 /// Other.
 fn classify_path(path: &Path) -> CitationKind {
     let ext = path.extension().and_then(|e| e.to_str());
 
-    // Documentation extensions never count as Test or Code.
+    // Documentation extensions never count as Code, and count as Test only
+    // as YAML eval cases.
     if matches!(ext, Some("md" | "yaml" | "yml")) {
         if path_has_component(path, "specs") && path_has_component(path, "docs") {
             return CitationKind::Spec;
+        }
+        if ext != Some("md") && path_has_component(path, "evals") {
+            return CitationKind::Test;
         }
         return CitationKind::Other;
     }
 
     if path_has_component(path, "tests")
         || path_has_component(path, "test")
+        || path_has_component(path, "evals")
         || is_test_filename(path)
     {
         return CitationKind::Test;
@@ -917,6 +924,48 @@ fn three() {}
     fn yaml_files_classify_as_other() {
         let out = scan("# @spec AUTH-001\n", "ci/pipeline.yaml");
         assert_eq!(out[0].kind, CitationKind::Other);
+    }
+
+    #[test]
+    fn files_under_an_evals_directory_are_tests() {
+        for (path, comment) in [
+            ("evals/c1/case.yaml", "#"),
+            ("evals/c1/case.yml", "#"),
+            ("skills/x/evals/evals.json", ""),
+            ("evals/run.py", "#"),
+        ] {
+            let out = scan(&format!("{comment} @spec AUTH-001\n"), path);
+            assert_eq!(out[0].kind, CitationKind::Test, "{path}");
+        }
+    }
+
+    #[test]
+    fn evals_does_not_change_the_other_rules() {
+        for (path, comment, kind) in [
+            ("evals/README.md", "", CitationKind::Other),
+            ("src/eval/mod.rs", "//", CitationKind::Code),
+            ("tests/cases/a.yaml", "#", CitationKind::Other),
+            ("docs/specs/evals/x.yaml", "#", CitationKind::Spec),
+        ] {
+            let out = scan(&format!("{comment} @spec AUTH-001\n"), path);
+            assert_eq!(out[0].kind, kind, "{path}");
+        }
+    }
+
+    #[test]
+    fn scan_path_skips_paths_listed_in_dot_ignore_outside_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("tests/fixtures")).unwrap();
+        fs::write(root.join("tests/fixtures/a.rs"), "// @spec A-001\n").unwrap();
+        fs::write(root.join("tests/b.rs"), "// @spec B-001\n").unwrap();
+        fs::write(root.join(".ignore"), "tests/fixtures/\n").unwrap();
+
+        let ids: Vec<String> = scan_path(root)
+            .iter()
+            .map(|c| c.id.as_str().to_owned())
+            .collect();
+        assert_eq!(ids, vec!["B-001".to_owned()]);
     }
 
     #[test]

@@ -159,6 +159,8 @@ A trailing comment counts (`fn x() {} // @spec AUTH-001`, `SELECT 1; -- @spec AU
 
 Files of any other type (Markdown and YAML outside `docs/specs/`, JSON, TOML, `Makefile`, …) are not code: there is no comment rule, so any `@spec` in them is read. Outside test paths, `reverse-orphan` and `coverage` do not check them.
 
+A file is a test when a directory in its path inside the repo is named `tests`, `test` or `evals`, or its name follows a test convention (`*.test.ts`, `*.spec.ts`, `*_test.go`, `test_*.py`), unless it is Markdown or YAML, which stays prose. The exception is YAML under `evals/`, where eval cases are commonly written: `evals/c1/case.yaml` citing `# @spec AUTH-001` covers `AUTH-001`. Paths listed in `.gitignore` or `.ignore` (the convention ripgrep and fd share, and it works outside a git repository) are not scanned at all.
+
 ---
 
 ## Schema versioning
