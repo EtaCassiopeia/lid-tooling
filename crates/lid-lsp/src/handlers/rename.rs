@@ -25,7 +25,7 @@ use std::path::Path;
 
 use super::position::{byte_range_to_lsp_range, line_and_cursor};
 use lid_core::parse::markdown::{find_spec_line_match, spec_line_matches};
-use lid_core::parse::source::find_citations_in_line;
+use lid_core::parse::source::find_citations_in_source_line;
 use lid_core::{DocStore, LidRepo, SpecId, model::SpecCitation};
 use thiserror::Error;
 use tower_lsp::lsp_types::{Position, PrepareRenameResponse, TextEdit, Url, WorkspaceEdit};
@@ -45,10 +45,14 @@ pub enum RenameError {
 
 /// Validate the cursor sits on a spec ID and return the range the
 /// editor should let the user type into.
-pub fn prepare_rename_at_position(text: &str, position: Position) -> Option<PrepareRenameResponse> {
+pub fn prepare_rename_at_position(
+    path: &Path,
+    text: &str,
+    position: Position,
+) -> Option<PrepareRenameResponse> {
     let (line, cursor_byte) = line_and_cursor(text, position)?;
 
-    if let Some(c) = find_citations_in_line(line)
+    if let Some(c) = find_citations_in_source_line(path, line)
         .into_iter()
         .find(|c| c.byte_range.start <= cursor_byte && cursor_byte <= c.byte_range.end)
     {
@@ -81,11 +85,12 @@ pub fn prepare_rename_at_position(text: &str, position: Position) -> Option<Prep
 pub fn rename_at_position(
     repo: &LidRepo,
     store: &DocStore,
+    path: &Path,
     text: &str,
     position: Position,
     new_name: &str,
 ) -> Result<WorkspaceEdit, RenameError> {
-    let old_id = spec_id_at_cursor(text, position).ok_or(RenameError::NotOnSpec)?;
+    let old_id = spec_id_at_cursor(path, text, position).ok_or(RenameError::NotOnSpec)?;
     let new_id = SpecId::parse(new_name).map_err(|_| RenameError::InvalidNewName {
         value: new_name.to_owned(),
     })?;
@@ -156,7 +161,7 @@ pub fn rename_at_position(
         };
         let mut edits = Vec::new();
         for (line_idx, line) in content.lines().enumerate() {
-            for lc in find_citations_in_line(line) {
+            for lc in find_citations_in_source_line(path, line) {
                 if lc.id == old_id {
                     edits.push(TextEdit {
                         range: byte_range_to_lsp_range(
@@ -263,9 +268,19 @@ mod tests {
     // ── prepare_rename ─────────────────────────────────────────────
 
     #[test]
+    fn prepare_rename_ignores_a_mention_inside_a_string_literal() {
+        let text = "s = \"# @spec AUTH-001\"\n";
+        let path = std::path::Path::new("tests/x.py");
+        assert!(prepare_rename_at_position(path, text, position(0, 15)).is_none());
+        let text = "# @spec AUTH-001\n";
+        assert!(prepare_rename_at_position(path, text, position(0, 10)).is_some());
+    }
+
+    #[test]
     fn prepare_rename_on_citation_returns_range() {
         let text = "// @spec AUTH-001\n";
-        let resp = prepare_rename_at_position(text, position(0, 12)).unwrap();
+        let resp =
+            prepare_rename_at_position(Path::new("src/x.rs"), text, position(0, 12)).unwrap();
         match resp {
             PrepareRenameResponse::Range(r) => {
                 assert_eq!(r.start.line, 0);
@@ -279,7 +294,8 @@ mod tests {
     #[test]
     fn prepare_rename_on_definition_returns_range() {
         let text = "- [x] **AUTH-001**: text\n";
-        let resp = prepare_rename_at_position(text, position(0, 10)).unwrap();
+        let resp = prepare_rename_at_position(Path::new("docs/x-specs.md"), text, position(0, 10))
+            .unwrap();
         match resp {
             PrepareRenameResponse::Range(r) => {
                 assert_eq!(r.start.character, 8);
@@ -292,7 +308,7 @@ mod tests {
     #[test]
     fn prepare_rename_outside_spec_returns_none() {
         let text = "fn login() {}\n";
-        assert!(prepare_rename_at_position(text, position(0, 5)).is_none());
+        assert!(prepare_rename_at_position(Path::new("src/x.rs"), text, position(0, 5)).is_none());
     }
 
     // ── rename ─────────────────────────────────────────────────────
@@ -308,6 +324,7 @@ mod tests {
         let edit = rename_at_position(
             &repo,
             &store,
+            Path::new("src/x.rs"),
             cursor_text,
             position(0, 12),
             "AUTH-LOGIN-001",
@@ -335,6 +352,7 @@ mod tests {
         let edit = rename_at_position(
             &repo,
             &DocStore::new(),
+            Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
             "AUTH-LOGIN-001",
@@ -357,6 +375,7 @@ mod tests {
         let edit = rename_at_position(
             &repo,
             &store,
+            Path::new("docs/x-specs.md"),
             "- [x] **AUTH-001**: text\n",
             position(0, 10),
             "AUTH-001",
@@ -373,6 +392,7 @@ mod tests {
         let err = rename_at_position(
             &repo,
             &store,
+            Path::new("docs/x-specs.md"),
             "- [x] **AUTH-001**: text\n",
             position(0, 10),
             "lowercase",
@@ -425,7 +445,15 @@ mod tests {
             decision_docs: vec![],
         };
         let store = DocStore::new();
-        let err = rename_at_position(&repo, &store, spec, position(0, 10), "AUTH-002").unwrap_err();
+        let err = rename_at_position(
+            &repo,
+            &store,
+            Path::new("docs/x-specs.md"),
+            spec,
+            position(0, 10),
+            "AUTH-002",
+        )
+        .unwrap_err();
         assert!(matches!(err, RenameError::Collision { .. }), "{err:?}");
     }
 
@@ -433,8 +461,15 @@ mod tests {
     fn rename_with_cursor_outside_spec_errors_not_on_spec() {
         let (_dir, repo) = make_repo_on_disk("- [x] **AUTH-001**: text\n", 1, "fn x() {}\n", 1);
         let store = DocStore::new();
-        let err = rename_at_position(&repo, &store, "fn x() {}\n", position(0, 2), "AUTH-002")
-            .unwrap_err();
+        let err = rename_at_position(
+            &repo,
+            &store,
+            Path::new("src/x.rs"),
+            "fn x() {}\n",
+            position(0, 2),
+            "AUTH-002",
+        )
+        .unwrap_err();
         assert!(matches!(err, RenameError::NotOnSpec), "{err:?}");
     }
 
@@ -448,6 +483,7 @@ mod tests {
         let edit = rename_at_position(
             &repo,
             &store,
+            Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
             "AUTH-LOGIN-001",
@@ -497,6 +533,7 @@ mod tests {
         let edit = rename_at_position(
             &repo,
             &store,
+            Path::new("src/x.rs"),
             cursor_text,
             position(0, 12),
             "AUTH-LOGIN-001",
@@ -518,7 +555,12 @@ mod tests {
 
     #[test]
     fn prepare_rename_after_non_ascii_text_uses_utf16_columns() {
-        let resp = prepare_rename_at_position("// é @spec AUTH-001\n", position(0, 11)).unwrap();
+        let resp = prepare_rename_at_position(
+            Path::new("src/x.rs"),
+            "// é @spec AUTH-001\n",
+            position(0, 11),
+        )
+        .unwrap();
         match resp {
             PrepareRenameResponse::Range(r) => {
                 assert_eq!((r.start.character, r.end.character), (11, 19));
@@ -533,7 +575,15 @@ mod tests {
         let source = "// é @spec AUTH-001\nfn login() {}\n";
         let (_dir, repo) = make_repo_on_disk(spec, 3, source, 1);
         let store = DocStore::new();
-        let edit = rename_at_position(&repo, &store, source, position(0, 11), "AUTH-002").unwrap();
+        let edit = rename_at_position(
+            &repo,
+            &store,
+            Path::new("src/x.rs"),
+            source,
+            position(0, 11),
+            "AUTH-002",
+        )
+        .unwrap();
         let mut ranges: Vec<(u32, u32, u32)> = edit
             .changes
             .unwrap()

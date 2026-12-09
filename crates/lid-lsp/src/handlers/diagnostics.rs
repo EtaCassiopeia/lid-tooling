@@ -16,12 +16,13 @@
 //! checks' workspace findings (see `workspace_diagnostics`).
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use super::position::byte_range_to_lsp_range;
 use lid_core::checks::CheckId;
 use lid_core::model::{CitationKind, SpecStatus};
 use lid_core::parse::markdown::spec_line_matches;
-use lid_core::parse::source::find_citations_in_line;
+use lid_core::parse::source::find_citations_in_source_line;
 use lid_core::{LidRepo, SpecId};
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 
@@ -30,7 +31,7 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 /// Empty result when the buffer has no `@spec` citations or every
 /// cited ID is defined.
 #[must_use]
-pub fn diagnostics_for_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
+pub fn diagnostics_for_buffer(repo: &LidRepo, path: &Path, text: &str) -> Vec<Diagnostic> {
     let known: BTreeSet<&SpecId> = repo
         .specs
         .iter()
@@ -40,7 +41,7 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (line_idx, line) in text.lines().enumerate() {
         let line_num = u32::try_from(line_idx).unwrap_or(u32::MAX);
-        for c in find_citations_in_line(line) {
+        for c in find_citations_in_source_line(path, line) {
             if known.contains(&c.id) {
                 continue;
             }
@@ -184,16 +185,31 @@ mod tests {
     }
 
     #[test]
+    fn a_spec_mention_inside_a_string_literal_is_not_checked() {
+        let repo = repo_with_spec("AUTH-001");
+        let path = std::path::Path::new("/repo/tests/x.py");
+        let diags = diagnostics_for_buffer(&repo, path, "s = \"# @spec NOPE-001\"\n");
+        assert!(diags.is_empty(), "got {diags:?}");
+        let diags = diagnostics_for_buffer(&repo, path, "# @spec NOPE-001\n");
+        assert_eq!(diags.len(), 1, "got {diags:?}");
+        assert!(diags[0].message.contains("NOPE-001"));
+    }
+
+    #[test]
     fn known_spec_citation_yields_no_diagnostic() {
         let repo = repo_with_spec("AUTH-001");
-        let diags = diagnostics_for_buffer(&repo, "// @spec AUTH-001\n");
+        let diags = diagnostics_for_buffer(&repo, Path::new("src/x.rs"), "// @spec AUTH-001\n");
         assert!(diags.is_empty(), "got {diags:?}");
     }
 
     #[test]
     fn unknown_spec_citation_yields_an_error_diagnostic() {
         let repo = repo_with_spec("AUTH-001");
-        let diags = diagnostics_for_buffer(&repo, "// @spec UNKNOWN-001\nfn x() {}\n");
+        let diags = diagnostics_for_buffer(
+            &repo,
+            Path::new("src/x.rs"),
+            "// @spec UNKNOWN-001\nfn x() {}\n",
+        );
         assert_eq!(diags.len(), 1);
         let d = &diags[0];
         assert_eq!(d.severity, Some(DiagnosticSeverity::ERROR));
@@ -208,7 +224,7 @@ mod tests {
     #[test]
     fn diagnostic_range_covers_the_offending_spec_id() {
         let repo = repo_with_spec("AUTH-001");
-        let diags = diagnostics_for_buffer(&repo, "// @spec UNKNOWN-001\n");
+        let diags = diagnostics_for_buffer(&repo, Path::new("src/x.rs"), "// @spec UNKNOWN-001\n");
         let r = diags[0].range;
         // "UNKNOWN-001" sits at bytes 9..20 in `// @spec UNKNOWN-001`.
         assert_eq!(r.start.line, 0);
@@ -219,14 +235,22 @@ mod tests {
     #[test]
     fn prose_after_citation_yields_no_diagnostic() {
         let repo = repo_with_spec("AUTH-001");
-        let diags = diagnostics_for_buffer(&repo, "// @spec AUTH-001 — hashes with SHA-256\n");
+        let diags = diagnostics_for_buffer(
+            &repo,
+            Path::new("src/x.rs"),
+            "// @spec AUTH-001 — hashes with SHA-256\n",
+        );
         assert!(diags.is_empty(), "got {diags:?}");
     }
 
     #[test]
     fn buffer_without_at_spec_yields_no_diagnostics() {
         let repo = repo_with_spec("AUTH-001");
-        let diags = diagnostics_for_buffer(&repo, "const SPECS = ['AUTH-001'];\n");
+        let diags = diagnostics_for_buffer(
+            &repo,
+            Path::new("src/x.rs"),
+            "const SPECS = ['AUTH-001'];\n",
+        );
         assert!(diags.is_empty(), "{diags:?}");
     }
 
@@ -234,7 +258,7 @@ mod tests {
     fn one_diagnostic_per_offending_citation() {
         let repo = repo_with_spec("AUTH-001");
         let text = "// @spec UNKNOWN-001\nfn a() {}\n// @spec ALSO-MISSING-002\n";
-        let diags = diagnostics_for_buffer(&repo, text);
+        let diags = diagnostics_for_buffer(&repo, Path::new("src/x.rs"), text);
         assert_eq!(diags.len(), 2);
         assert_eq!(diags[0].range.start.line, 0);
         assert_eq!(diags[1].range.start.line, 2);
@@ -244,7 +268,7 @@ mod tests {
     fn mixed_known_and_unknown_only_flags_unknown() {
         let repo = repo_with_spec("AUTH-001");
         let text = "// @spec AUTH-001, UNKNOWN-002\n";
-        let diags = diagnostics_for_buffer(&repo, text);
+        let diags = diagnostics_for_buffer(&repo, Path::new("src/x.rs"), text);
         assert_eq!(diags.len(), 1);
         assert!(diags[0].message.contains("UNKNOWN-002"));
     }
@@ -445,7 +469,8 @@ mod tests {
     fn diagnostic_range_after_non_ascii_text_uses_utf16_columns() {
         let repo = repo_with_spec("AUTH-001");
         // `é` is 2 bytes and `—` is 3 bytes, each one UTF-16 unit.
-        let diags = diagnostics_for_buffer(&repo, "// é — @spec UNKNOWN-1\n");
+        let diags =
+            diagnostics_for_buffer(&repo, Path::new("src/x.rs"), "// é — @spec UNKNOWN-1\n");
         let r = diags[0].range;
         assert_eq!((r.start.character, r.end.character), (13, 22));
     }
@@ -453,7 +478,8 @@ mod tests {
     #[test]
     fn diagnostic_range_in_a_crlf_buffer_uses_utf16_columns() {
         let repo = repo_with_spec("AUTH-001");
-        let diags = diagnostics_for_buffer(&repo, "// é @spec UNKNOWN-1\r\n");
+        let diags =
+            diagnostics_for_buffer(&repo, Path::new("src/x.rs"), "// é @spec UNKNOWN-1\r\n");
         let r = diags[0].range;
         assert_eq!((r.start.character, r.end.character), (11, 20));
     }

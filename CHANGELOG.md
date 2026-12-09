@@ -167,6 +167,16 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- A `@spec` inside a string literal in source code is no longer a
+  citation. In code files the keyword must be in a comment (`//`, `#`,
+  `/* … */` or a `*` continuation line, by file type), outside quotes;
+  trailing comments still count. A test fixture such as
+  `s = "# @spec CORE-001"` counted the spec as tested, or raised a
+  `reverse-orphan` error for a made-up ID. The editor (diagnostics, hover,
+  go to definition, references, rename, highlighting, quick fixes) follows
+  the same rule. Markdown and YAML are unchanged. Each line is judged on
+  its own, so a citation on a block-comment line that does not start with
+  `*`, or a bare `@spec` line in a Python docstring, no longer counts.
 - A citation's kind (test, code, spec) no longer depends on where the
   repo is checked out. Directories above the repo root counted, so in a
   checkout under a `test` or `tests` directory (`~/test/project`, a CI

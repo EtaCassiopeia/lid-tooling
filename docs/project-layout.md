@@ -132,6 +132,8 @@ func validateSessionExpiry(session *Session) bool {
 
 The `@spec` keyword is case-sensitive and must be followed by whitespace and the spec ID. One `@spec` can cite several IDs, separated by commas and/or whitespace (`// @spec AUTH-001, AUTH-002`). The list ends at the first token that is not a spec ID, so prose after it is not cited: in `// @spec AUTH-001 — hashes with SHA-256`, only `AUTH-001` is a citation. Multiple citations on adjacent lines are allowed.
 
+In source files the `@spec` must be inside a comment: a line comment (`//` in Rust, Go, Java, Scala, Kotlin, Swift, C#, C/C++ and JavaScript/TypeScript; `#` in Python and Ruby), or, in the `//` languages, a `/* … */` block comment or a block-comment line starting with `*`. A trailing comment counts (`fn x() {} // @spec AUTH-001`). A mention inside a string literal does not, so test fixtures such as `s = "# @spec AUTH-001"` are not citations. Each line is judged on its own: a line inside a multi-line string that starts with a comment opener still counts, and a line inside a block comment counts only if it starts with `*`. A bare `@spec` line inside a Python docstring is not a citation. Markdown, YAML and files of other types have no comment rule: any `@spec` in them counts.
+
 ---
 
 ## Schema versioning

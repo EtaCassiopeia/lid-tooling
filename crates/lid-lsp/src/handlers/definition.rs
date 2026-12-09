@@ -6,9 +6,11 @@
 //! line) so editors that highlight the destination select the whole
 //! requirement rather than just one character.
 
+use std::path::Path;
+
 use super::position::line_and_cursor;
 use lid_core::LidRepo;
-use lid_core::parse::source::find_citations_in_line;
+use lid_core::parse::source::find_citations_in_source_line;
 use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position, Range, Url};
 
 /// Compute the go-to-definition response for the given cursor position.
@@ -21,12 +23,13 @@ use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position, Range, Ur
 ///   produced by `LidRepo::discover`).
 pub fn definition_at_position(
     repo: &LidRepo,
+    path: &Path,
     text: &str,
     position: Position,
 ) -> Option<GotoDefinitionResponse> {
     let (line, cursor_byte) = line_and_cursor(text, position)?;
 
-    let citation = find_citations_in_line(line)
+    let citation = find_citations_in_source_line(path, line)
         .into_iter()
         .find(|c| c.byte_range.start <= cursor_byte && cursor_byte <= c.byte_range.end)?;
 
@@ -119,7 +122,8 @@ mod tests {
     fn cursor_inside_citation_returns_spec_location() {
         let repo = repo_with_spec(5);
         let text = "// @spec AUTH-001\n";
-        let resp = definition_at_position(&repo, text, position(0, 12)).unwrap();
+        let resp =
+            definition_at_position(&repo, Path::new("src/x.rs"), text, position(0, 12)).unwrap();
         let loc = unwrap_scalar(resp);
         assert!(
             loc.uri.path().ends_with("docs/specs/auth-specs.md"),
@@ -135,28 +139,35 @@ mod tests {
     fn cursor_outside_citation_returns_none() {
         let repo = repo_with_spec(5);
         let text = "// @spec AUTH-001\n";
-        assert!(definition_at_position(&repo, text, position(0, 2)).is_none());
+        assert!(
+            definition_at_position(&repo, Path::new("src/x.rs"), text, position(0, 2)).is_none()
+        );
     }
 
     #[test]
     fn cursor_on_unknown_spec_returns_none() {
         let repo = repo_with_spec(5);
         let text = "// @spec UNKNOWN-001\n";
-        assert!(definition_at_position(&repo, text, position(0, 12)).is_none());
+        assert!(
+            definition_at_position(&repo, Path::new("src/x.rs"), text, position(0, 12)).is_none()
+        );
     }
 
     #[test]
     fn past_eof_returns_none() {
         let repo = repo_with_spec(5);
         let text = "// @spec AUTH-001\n";
-        assert!(definition_at_position(&repo, text, position(99, 0)).is_none());
+        assert!(
+            definition_at_position(&repo, Path::new("src/x.rs"), text, position(99, 0)).is_none()
+        );
     }
 
     #[test]
     fn line_one_translates_to_lsp_zero() {
         let repo = repo_with_spec(1);
         let text = "// @spec AUTH-001\n";
-        let resp = definition_at_position(&repo, text, position(0, 12)).unwrap();
+        let resp =
+            definition_at_position(&repo, Path::new("src/x.rs"), text, position(0, 12)).unwrap();
         let loc = unwrap_scalar(resp);
         assert_eq!(loc.range.start.line, 0);
         assert_eq!(loc.range.end.line, 1);
@@ -167,8 +178,12 @@ mod tests {
         let repo = repo_with_spec(3);
         // `AUTH-001` spans UTF-16 columns 11..19 (bytes 12..20).
         let text = "// é @spec AUTH-001\n";
-        let loc = unwrap_scalar(definition_at_position(&repo, text, position(0, 11)).unwrap());
+        let loc = unwrap_scalar(
+            definition_at_position(&repo, Path::new("src/x.rs"), text, position(0, 11)).unwrap(),
+        );
         assert_eq!(loc.range.start.line, 2);
-        assert!(definition_at_position(&repo, text, position(0, 10)).is_none());
+        assert!(
+            definition_at_position(&repo, Path::new("src/x.rs"), text, position(0, 10)).is_none()
+        );
     }
 }

@@ -20,7 +20,7 @@ use super::rename::read_path;
 use lid_core::LidRepo;
 use lid_core::SpecId;
 use lid_core::parse::markdown::find_spec_line_match;
-use lid_core::parse::source::find_citations_in_line;
+use lid_core::parse::source::find_citations_in_source_line;
 use lid_core::store::DocStore;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
@@ -30,11 +30,12 @@ use tower_lsp::lsp_types::{Location, Position, Range, Url};
 pub fn references_at_position(
     repo: &LidRepo,
     store: &DocStore,
+    path: &Path,
     text: &str,
     position: Position,
     include_declaration: bool,
 ) -> Option<Vec<Location>> {
-    let id = spec_id_at_cursor(text, position)?;
+    let id = spec_id_at_cursor(path, text, position)?;
 
     let mut files = FileCache::new(store);
     let mut locations = Vec::new();
@@ -85,7 +86,7 @@ impl<'a> FileCache<'a> {
         let idx = line.checked_sub(1)?;
         let found = text.as_deref().and_then(|t| {
             let l = t.lines().nth(idx)?;
-            let bytes = find_citations_in_line(l)
+            let bytes = find_citations_in_source_line(path, l)
                 .into_iter()
                 .find(|c| &c.id == id)
                 .map(|c| c.byte_range)
@@ -113,10 +114,10 @@ impl<'a> FileCache<'a> {
 /// Locate the spec ID at the cursor — either inside a `@spec` citation
 /// or inside the `**ID**` span of a spec-file line. Returns `None`
 /// when neither applies.
-pub(crate) fn spec_id_at_cursor(text: &str, position: Position) -> Option<SpecId> {
+pub(crate) fn spec_id_at_cursor(path: &Path, text: &str, position: Position) -> Option<SpecId> {
     let (line, cursor_byte) = line_and_cursor(text, position)?;
 
-    if let Some(c) = find_citations_in_line(line)
+    if let Some(c) = find_citations_in_source_line(path, line)
         .into_iter()
         .find(|c| c.byte_range.start <= cursor_byte && cursor_byte <= c.byte_range.end)
     {
@@ -288,6 +289,7 @@ mod tests {
         let locs = references_at_position(
             &repo,
             &DocStore::new(),
+            Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
             true,
@@ -311,9 +313,15 @@ mod tests {
         let store = DocStore::new();
         let uri = Url::from_file_path(dir.path().join("src/b.ts")).unwrap();
         store.upsert(uri.as_str(), "/* x */ // @spec AUTH-001\n".into(), 2);
-        let locs =
-            references_at_position(&repo, &store, "// @spec AUTH-001\n", position(0, 12), false)
-                .unwrap();
+        let locs = references_at_position(
+            &repo,
+            &store,
+            Path::new("src/x.rs"),
+            "// @spec AUTH-001\n",
+            position(0, 12),
+            false,
+        )
+        .unwrap();
         assert_eq!(by_file(&locs)["b.ts"], (0, 17, 25));
     }
 
@@ -324,6 +332,7 @@ mod tests {
         let locs = references_at_position(
             &repo,
             &DocStore::new(),
+            Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
             false,
@@ -349,8 +358,15 @@ mod tests {
             ],
         );
         let text = "// @spec AUTH-001\n";
-        let locs =
-            references_at_position(&repo, &DocStore::new(), text, position(0, 12), true).unwrap();
+        let locs = references_at_position(
+            &repo,
+            &DocStore::new(),
+            Path::new("src/x.rs"),
+            text,
+            position(0, 12),
+            true,
+        )
+        .unwrap();
         // 1 definition + 2 citations.
         assert_eq!(locs.len(), 3);
     }
@@ -360,8 +376,15 @@ mod tests {
         let repo = make_repo(&["AUTH-001"], vec![citation("AUTH-001", "src/a.rs", 12)]);
         // `**AUTH-001**` starts at byte 8; cursor at byte 10 sits inside.
         let text = "- [x] **AUTH-001**: requirement\n";
-        let locs =
-            references_at_position(&repo, &DocStore::new(), text, position(0, 10), true).unwrap();
+        let locs = references_at_position(
+            &repo,
+            &DocStore::new(),
+            Path::new("docs/x-specs.md"),
+            text,
+            position(0, 10),
+            true,
+        )
+        .unwrap();
         assert_eq!(locs.len(), 2);
     }
 
@@ -369,8 +392,15 @@ mod tests {
     fn include_declaration_false_omits_definition() {
         let repo = make_repo(&["AUTH-001"], vec![citation("AUTH-001", "src/a.rs", 12)]);
         let text = "// @spec AUTH-001\n";
-        let locs =
-            references_at_position(&repo, &DocStore::new(), text, position(0, 12), false).unwrap();
+        let locs = references_at_position(
+            &repo,
+            &DocStore::new(),
+            Path::new("src/x.rs"),
+            text,
+            position(0, 12),
+            false,
+        )
+        .unwrap();
         assert_eq!(locs.len(), 1);
         assert!(locs[0].uri.path().ends_with("src/a.rs"));
     }
@@ -380,7 +410,15 @@ mod tests {
         let repo = make_repo(&["AUTH-001"], vec![]);
         let text = "// @spec AUTH-001\n";
         assert!(
-            references_at_position(&repo, &DocStore::new(), text, position(0, 2), true).is_none()
+            references_at_position(
+                &repo,
+                &DocStore::new(),
+                Path::new("src/x.rs"),
+                text,
+                position(0, 2),
+                true
+            )
+            .is_none()
         );
     }
 
@@ -392,8 +430,15 @@ mod tests {
         // matches), it just doesn't exist in the repo. So we return
         // Some(empty) — the editor displays "no references found"
         // rather than "feature unavailable".
-        let locs =
-            references_at_position(&repo, &DocStore::new(), text, position(0, 12), true).unwrap();
+        let locs = references_at_position(
+            &repo,
+            &DocStore::new(),
+            Path::new("src/x.rs"),
+            text,
+            position(0, 12),
+            true,
+        )
+        .unwrap();
         assert!(locs.is_empty(), "got {locs:?}");
     }
 
@@ -403,15 +448,15 @@ mod tests {
         // the ID should resolve via the definition path, even though
         // the line could theoretically also be scanned for citations.
         let text = "- [x] **AUTH-001**: text\n";
-        let id = spec_id_at_cursor(text, position(0, 10)).unwrap();
+        let id = spec_id_at_cursor(Path::new("docs/x-specs.md"), text, position(0, 10)).unwrap();
         assert_eq!(id.as_str(), "AUTH-001");
     }
 
     #[test]
     fn citation_after_non_ascii_text_resolves_at_its_utf16_column() {
         let text = "// é @spec AUTH-001\n";
-        let id = spec_id_at_cursor(text, position(0, 11)).unwrap();
+        let id = spec_id_at_cursor(Path::new("src/x.rs"), text, position(0, 11)).unwrap();
         assert_eq!(id.as_str(), "AUTH-001");
-        assert!(spec_id_at_cursor(text, position(0, 10)).is_none());
+        assert!(spec_id_at_cursor(Path::new("src/x.rs"), text, position(0, 10)).is_none());
     }
 }
