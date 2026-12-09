@@ -7,7 +7,9 @@
 //! gets the right columns, and a cursor never slices inside a character.
 
 use std::ops::Range as ByteRange;
+use std::path::Path;
 
+use lid_core::parse::source::{TextCitation, find_citations_in_text};
 use tower_lsp::lsp_types::{Position, Range};
 
 /// Byte offset in `line` for the UTF-16 column `col`.
@@ -62,6 +64,24 @@ pub fn byte_range_to_lsp_range(line_idx: u32, line: &str, bytes: &ByteRange<usiz
 pub fn line_and_cursor(text: &str, position: Position) -> Option<(&str, usize)> {
     let line = text.lines().nth(usize::try_from(position.line).ok()?)?;
     Some((line, utf16_to_byte(line, position.character)))
+}
+
+/// The citation under `position` in `text`, the content of the file at
+/// `path`, and the line it is on. The cursor may sit at either end of the
+/// ID. Citations are found with `find_citations_in_text`, so a `spec_ids`
+/// entry in a JSON file counts and `@spec` text there does not.
+#[must_use]
+pub fn citation_at<'a>(
+    path: &Path,
+    text: &'a str,
+    position: Position,
+) -> Option<(&'a str, TextCitation)> {
+    let (line, cursor) = line_and_cursor(text, position)?;
+    let idx = usize::try_from(position.line).ok()?;
+    find_citations_in_text(path, text)
+        .into_iter()
+        .find(|c| c.line == idx && c.byte_range.start <= cursor && cursor <= c.byte_range.end)
+        .map(|c| (line, c))
 }
 
 #[cfg(test)]

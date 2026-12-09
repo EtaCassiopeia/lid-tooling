@@ -4,7 +4,8 @@
 //! EARS spec must have at least one eval assertion citing it. We
 //! approximate "behavioural" with `SpecStatus::Implemented` — a spec
 //! marked `[x]` claims to be implemented, so it should have a
-//! corresponding test that cites the spec ID with `@spec`.
+//! corresponding test that cites the spec ID: `@spec` in a comment, or a
+//! `spec_ids` entry in an eval JSON file.
 //!
 //! `Open` (`[ ]`) and `Deferred` (`[D]`) specs are silently skipped:
 //! they're either gaps awaiting implementation or intentionally
@@ -51,7 +52,7 @@ impl Check for CoverageCheck {
                     severity: Severity::Warning,
                     category: Category::Coverage,
                     message: format!(
-                        "spec `{}` is marked [x] (implemented) but has no `@spec` citation in any test file",
+                        "spec `{}` is marked [x] (implemented) but no test file cites it",
                         line.id,
                     ),
                     location: Some(Location {
@@ -60,8 +61,9 @@ impl Check for CoverageCheck {
                     }),
                     spec: Some(line.id.clone()),
                     remediation: Some(format!(
-                        "add `@spec {}` to a test that exercises this requirement",
-                        line.id
+                        "cite `{id}` from a test that exercises this requirement: `@spec {id}` \
+                         in a comment, or `spec_ids` in an eval JSON file",
+                        id = line.id
                     )),
                 });
             }

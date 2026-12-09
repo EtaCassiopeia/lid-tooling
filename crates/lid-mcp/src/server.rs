@@ -112,7 +112,9 @@ impl LidMcpServer {
             .unwrap_or_else(|e| format!("error: {}", e.message))
     }
 
-    #[tool(description = "Find all source-code locations that cite a spec ID via `@spec SPEC-ID`.")]
+    #[tool(
+        description = "Find all source-code locations that cite a spec ID via `@spec SPEC-ID` or a `spec_ids` entry in a JSON file."
+    )]
     async fn lid_find_spec_references(
         &self,
         Parameters(input): Parameters<FindRefsInput>,

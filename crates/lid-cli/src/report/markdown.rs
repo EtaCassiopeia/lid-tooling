@@ -6,8 +6,8 @@
 //! ```text
 //! ERRORS (2)
 //!   src/auth.rs:42  [reverse-orphan]
-//!     `@spec AUTH-999` references a spec ID that is not defined …
-//!     → either add AUTH-999 to a spec file, delete the annotation, …
+//!     `AUTH-999` is cited here but is not defined in any spec file
+//!     → either add AUTH-999 to a spec file, delete the citation, …
 //!   docs/specs/auth-specs.md:12  [spec-id-format]
 //!     duplicate spec ID `AUTH-001` (first defined at …)
 //!

@@ -23,9 +23,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
-use super::position::{byte_range_to_lsp_range, line_and_cursor};
+use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
 use lid_core::parse::markdown::{find_spec_line_match, spec_line_matches};
-use lid_core::parse::source::find_citations_in_source_line;
+use lid_core::parse::source::find_citations_in_text;
 use lid_core::{DocStore, LidRepo, SpecId, model::SpecCitation};
 use thiserror::Error;
 use tower_lsp::lsp_types::{Position, PrepareRenameResponse, TextEdit, Url, WorkspaceEdit};
@@ -50,18 +50,14 @@ pub fn prepare_rename_at_position(
     text: &str,
     position: Position,
 ) -> Option<PrepareRenameResponse> {
-    let (line, cursor_byte) = line_and_cursor(text, position)?;
-
-    if let Some(c) = find_citations_in_source_line(path, line)
-        .into_iter()
-        .find(|c| c.byte_range.start <= cursor_byte && cursor_byte <= c.byte_range.end)
-    {
+    if let Some((line, c)) = citation_at(path, text, position) {
         return Some(PrepareRenameResponse::Range(byte_range_to_lsp_range(
             position.line,
             line,
             &c.byte_range,
         )));
     }
+    let (line, cursor_byte) = line_and_cursor(text, position)?;
     if let Some(m) = find_spec_line_match(line) {
         if m.id_byte_range.start <= cursor_byte && cursor_byte <= m.id_byte_range.end {
             return Some(PrepareRenameResponse::Range(byte_range_to_lsp_range(
@@ -147,7 +143,7 @@ pub fn rename_at_position(
     }
 
     // Edit every citation site. Group by file so we read each file
-    // once, then scan its lines for matches against `old_id`.
+    // once, then scan its text for citations of `old_id`.
     let citation_files: BTreeSet<&Path> = repo
         .citations
         .iter()
@@ -159,21 +155,21 @@ pub fn rename_at_position(
         let Some((uri, content)) = read_path(store, path) else {
             continue;
         };
-        let mut edits = Vec::new();
-        for (line_idx, line) in content.lines().enumerate() {
-            for lc in find_citations_in_source_line(path, line) {
-                if lc.id == old_id {
-                    edits.push(TextEdit {
-                        range: byte_range_to_lsp_range(
-                            u32::try_from(line_idx).unwrap_or(u32::MAX),
-                            line,
-                            &lc.byte_range,
-                        ),
-                        new_text: new_name.to_owned(),
-                    });
-                }
-            }
-        }
+        let lines: Vec<&str> = content.lines().collect();
+        let edits: Vec<TextEdit> = find_citations_in_text(path, &content)
+            .into_iter()
+            .filter(|c| c.id == old_id)
+            .filter_map(|c| {
+                Some(TextEdit {
+                    range: byte_range_to_lsp_range(
+                        u32::try_from(c.line).unwrap_or(u32::MAX),
+                        lines.get(c.line)?,
+                        &c.byte_range,
+                    ),
+                    new_text: new_name.to_owned(),
+                })
+            })
+            .collect();
         if !edits.is_empty() {
             changes.entry(uri).or_default().extend(edits);
         }

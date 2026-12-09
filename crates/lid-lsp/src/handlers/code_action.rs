@@ -26,7 +26,7 @@ use lid_core::model::{SpecFile, SpecStatus};
 use lid_core::parse::markdown::{
     append_spec_line_edit, render_spec_line, spec_line_matches, status_marker,
 };
-use lid_core::parse::source::find_citations_in_source_line;
+use lid_core::parse::source::find_citations_in_text;
 use lid_core::{DocStore, LidRepo, SpecId};
 use tower_lsp::lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, NumberOrString, Position, Range,
@@ -57,7 +57,10 @@ pub fn code_actions(
             continue;
         };
         let line_idx = diag.range.start.line;
-        let Some(line) = usize::try_from(line_idx).ok().and_then(|i| lines.get(i)) else {
+        let Some((idx, line)) = usize::try_from(line_idx)
+            .ok()
+            .and_then(|i| lines.get(i).map(|l| (i, *l)))
+        else {
             continue;
         };
         let byte = utf16_to_byte(line, diag.range.start.character);
@@ -66,8 +69,8 @@ pub fn code_actions(
                 repo,
                 store,
                 Path::new(uri.path()),
-                line,
-                byte,
+                text,
+                (idx, byte),
                 diag,
             )),
             "spec-status-counts" => out.extend(mark_action(
@@ -109,18 +112,19 @@ fn cited_from_source(repo: &LidRepo, text: &str, line_idx: u32) -> bool {
 }
 
 /// "Add ID to <file>" for each file that owns the unknown ID cited at
-/// `byte`. None when the ID is now defined or no file owns it.
+/// `(line, byte)` of `text`. None when the ID is now defined or no file
+/// owns it.
 fn add_spec_actions(
     repo: &LidRepo,
     store: &DocStore,
     path: &Path,
-    line: &str,
-    byte: usize,
+    text: &str,
+    (line, byte): (usize, usize),
     diag: &Diagnostic,
 ) -> Vec<CodeActionOrCommand> {
-    let Some(cited) = find_citations_in_source_line(path, line)
+    let Some(cited) = find_citations_in_text(path, text)
         .into_iter()
-        .find(|c| c.byte_range.contains(&byte))
+        .find(|c| c.line == line && c.byte_range.contains(&byte))
     else {
         return Vec::new();
     };

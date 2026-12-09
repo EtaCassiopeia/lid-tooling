@@ -15,6 +15,11 @@
 //! string literal is not a citation. [`find_citations_in_line`] is the
 //! keyword-only rule, which still applies to prose files.
 //!
+//! JSON has no comments, so a `.json` file cites through data instead: each
+//! string in a `"spec_ids": [...]` array is a citation
+//! ([`find_spec_ids_citations`]), and `@spec` text there is not.
+//! [`find_citations_in_text`] applies the right rule for a file's path.
+//!
 //! Because the regex engine in `regex` has no negative lookahead, we
 //! anchor each candidate ID with `\b…\b` word boundaries and post-
 //! filter by requiring at least one digit. That excludes both `A-Z`
@@ -40,6 +45,25 @@ static CITATION_LIST_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"@spec\b\s+(?P<list>[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b(?:(?:\s*,\s*|\s+)[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b)*)",
     )
     .expect("CITATION_LIST_RE compiles")
+});
+
+/// A `"spec_ids"` key and the run of JSON strings in the array after it.
+///
+/// Whitespace, newlines included, may separate the key, `:`, `[` and the
+/// elements; elements are separated by commas and/or whitespace. The run
+/// ends at the first token that is not a complete string (`]`, a number,
+/// `{`, an unterminated string, end of input). Whether the key's opening
+/// quote is escaped is checked by the caller.
+#[allow(clippy::expect_used)] // constant pattern; compilation is infallible
+static SPEC_IDS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""spec_ids"\s*:\s*\[(?P<list>(?:\s*"(?:[^"\\\n]|\\.)*"\s*,?)*)"#)
+        .expect("SPEC_IDS_RE compiles")
+});
+
+/// One JSON string literal: the text between the quotes.
+#[allow(clippy::expect_used)] // constant pattern; compilation is infallible
+static JSON_STRING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""(?P<body>(?:[^"\\\n]|\\.)*)""#).expect("JSON_STRING_RE compiles")
 });
 
 /// Unanchored counterpart to the spec-ID pattern in `SpecId::parse`.
@@ -181,21 +205,109 @@ fn scan_content_classified(
     kind: CitationKind,
     out: &mut Vec<SpecCitation>,
 ) {
-    let syntax = comment_syntax_for(syntax_from);
-    for (idx, line) in content.lines().enumerate() {
-        let line_no = idx + 1;
-        for citation in citation_lists_with(line, syntax)
+    out.extend(
+        find_citations_in_text(syntax_from, content)
             .into_iter()
-            .flat_map(|l| l.ids)
-        {
-            out.push(SpecCitation {
-                id: citation.id,
+            .map(|c| SpecCitation {
+                id: c.id,
                 file: file.to_path_buf(),
-                line: line_no,
+                line: c.line + 1,
                 kind,
+            }),
+    );
+}
+
+/// One citation in a whole text. Returned by [`find_citations_in_text`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextCitation {
+    /// 0-based index into `text.lines()`.
+    pub line: usize,
+    pub id: SpecId,
+    /// Byte offsets of the ID within that line (without quotes in JSON).
+    pub byte_range: std::ops::Range<usize>,
+}
+
+/// Every citation in `text`, the content of the file at `path`, sorted by
+/// line and then column.
+///
+/// For a `.json` file (extension compared case-sensitively, as for the
+/// comment syntaxes) that is exactly [`find_spec_ids_citations`]. For any
+/// other file it is [`find_citations_in_source_line`] on each line. Only
+/// the extension of `path` is used.
+#[must_use]
+pub fn find_citations_in_text(path: &Path, text: &str) -> Vec<TextCitation> {
+    if is_json(path) {
+        return find_spec_ids_citations(text);
+    }
+    let syntax = comment_syntax_for(path);
+    text.lines()
+        .enumerate()
+        .flat_map(|(line, l)| {
+            citation_lists_with(l, syntax)
+                .into_iter()
+                .flat_map(|list| list.ids)
+                .map(move |c| TextCitation {
+                    line,
+                    id: c.id,
+                    byte_range: c.byte_range,
+                })
+        })
+        .collect()
+}
+
+/// Every spec ID cited by a `"spec_ids"` array in the JSON `text`, in
+/// order.
+///
+/// The key is matched at any depth. Each element that is a string holding
+/// a valid spec ID is a citation; other strings are skipped, and the first
+/// element that is not a string ends the array. A `"spec_ids"` whose
+/// opening quote is escaped (`\"spec_ids"`) is the tail of a longer key or
+/// string and cites nothing. The text need not parse
+/// as JSON: a truncated file keeps the citations before the cut. An array
+/// may span lines; each citation's `line` and `byte_range` locate the ID
+/// itself, without its quotes.
+#[must_use]
+pub fn find_spec_ids_citations(text: &str) -> Vec<TextCitation> {
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let mut out = Vec::new();
+    for caps in SPEC_IDS_RE.captures_iter(text) {
+        // Both groups are mandatory in the pattern, so a match always has them.
+        let (Some(key), Some(list)) = (caps.get(0), caps.name("list")) else {
+            continue;
+        };
+        if text[..key.start()].ends_with('\\') {
+            continue;
+        }
+        for element in JSON_STRING_RE.captures_iter(list.as_str()) {
+            // `body` is mandatory in the pattern.
+            let Some(body) = element.name("body") else {
+                continue;
+            };
+            // A string that is not a spec ID is skipped, not reported.
+            let Ok(id) = SpecId::parse(body.as_str()) else {
+                continue;
+            };
+            let start = list.start() + body.start();
+            // `line_starts[0]` is 0, so at least one start is <= `start`.
+            let line = line_starts.partition_point(|&s| s <= start) - 1;
+            let offset = line_starts[line];
+            out.push(TextCitation {
+                line,
+                id,
+                byte_range: start - offset..start - offset + body.len(),
             });
         }
     }
+    out
+}
+
+/// Whether the file at `path` is JSON, which cites with `spec_ids` rather
+/// than `@spec`. The extension is compared case-sensitively.
+#[must_use]
+pub fn is_json(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("json")
 }
 
 /// One spec-id reference within a single line, with the byte range of
@@ -278,8 +390,15 @@ pub fn find_citations_in_line(line: &str) -> Vec<LineCitation> {
 ///
 /// The check is line-local: a line inside a multi-line string or a block
 /// comment is judged on its own.
+///
+/// A `.json` file has no comments, so every `@spec` in it is inside a
+/// string: it cites nothing, and the result is always empty. JSON cites
+/// through `spec_ids` instead ([`find_citations_in_text`]).
 #[must_use]
 pub fn find_citation_lists_in_source_line(path: &Path, line: &str) -> Vec<CitationList> {
+    if is_json(path) {
+        return Vec::new();
+    }
     citation_lists_with(line, comment_syntax_for(path))
 }
 
@@ -925,7 +1044,12 @@ fn three() {}
             "Makefile",
             "x.toml",
         ] {
-            let out = scan("@spec A-001\n", path);
+            let content = if path == "x.json" {
+                r#"{"spec_ids": ["A-001"]}"#
+            } else {
+                "@spec A-001\n"
+            };
+            let out = scan(content, path);
             assert_eq!(out.len(), 1, "{path}");
             assert_eq!(out[0].kind, CitationKind::Other, "{path}");
         }
@@ -1009,7 +1133,12 @@ fn three() {}
             ("skills/x/evals/evals.json", ""),
             ("evals/run.py", "#"),
         ] {
-            let out = scan(&format!("{comment} @spec AUTH-001\n"), path);
+            let content = if comment.is_empty() {
+                r#"{"spec_ids": ["AUTH-001"]}"#.to_owned()
+            } else {
+                format!("{comment} @spec AUTH-001\n")
+            };
+            let out = scan(&content, path);
             assert_eq!(out[0].kind, CitationKind::Test, "{path}");
         }
     }
@@ -1464,5 +1593,163 @@ fn three() {}
         assert_eq!(kinds, vec![CitationKind::Test]);
         let kinds: Vec<CitationKind> = scan_path(root).iter().map(|c| c.kind).collect();
         assert_eq!(kinds, vec![CitationKind::Code]);
+    }
+
+    fn assert_none<T: std::fmt::Debug>(found: &[T]) {
+        assert_eq!(found.len(), 0, "{found:?}");
+    }
+
+    /// `(line, id, text sliced by the range)` for each citation.
+    fn json_ids(text: &str) -> Vec<(usize, String, String)> {
+        let lines: Vec<&str> = text.lines().collect();
+        find_spec_ids_citations(text)
+            .into_iter()
+            .map(|c| {
+                (
+                    c.line,
+                    c.id.to_string(),
+                    lines[c.line][c.byte_range.clone()].to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn t(line: usize, id: &str) -> (usize, String, String) {
+        (line, id.to_owned(), id.to_owned())
+    }
+
+    #[test]
+    fn spec_ids_on_one_line_slice_to_the_ids() {
+        assert_eq!(
+            json_ids(r#"{"text": "x", "spec_ids": ["AUTH-001", "AUTH-002"]}"#),
+            vec![t(0, "AUTH-001"), t(0, "AUTH-002")]
+        );
+    }
+
+    #[test]
+    fn spec_ids_spread_over_lines_get_their_own_lines() {
+        let text = "{\n  \"spec_ids\": [\n    \"A-1\",\n    \"A-2\"\n  ]\n}\n";
+        assert_eq!(json_ids(text), vec![t(2, "A-1"), t(3, "A-2")]);
+        let crlf = text.replace('\n', "\r\n");
+        assert_eq!(json_ids(&crlf), vec![t(2, "A-1"), t(3, "A-2")]);
+    }
+
+    #[test]
+    fn empty_spec_ids_cite_nothing() {
+        assert_none(&json_ids(r#"{"spec_ids" : [ ]}"#));
+        assert_none(&json_ids(r#"{"spec_ids":[]}"#));
+    }
+
+    #[test]
+    fn spec_ids_are_found_at_any_depth_and_twice_on_a_line() {
+        let text = r#"{"evals": [{"assertions": [{"spec_ids": ["A-1"]}], "follow_up": {"assertions": [{"spec_ids": ["B-2"]}, {"spec_ids": ["C-3"]}]}}]}"#;
+        assert_eq!(json_ids(text), vec![t(0, "A-1"), t(0, "B-2"), t(0, "C-3")]);
+    }
+
+    #[test]
+    fn invalid_entries_are_skipped_and_a_non_string_ends_the_list() {
+        assert_eq!(
+            json_ids(r#"{"spec_ids": ["A-1", "todo", "a-2", "SHA", 7, "B-2"]}"#),
+            vec![t(0, "A-1")]
+        );
+    }
+
+    #[test]
+    fn spec_ids_that_are_not_an_array_of_strings_cite_nothing() {
+        assert_none(&json_ids(r#"{"spec_ids": "A-1"}"#));
+        assert_none(&json_ids(r#"{"spec_ids": [{"id": "A-1"}]}"#));
+    }
+
+    #[test]
+    fn other_keys_cite_nothing() {
+        assert_none(&json_ids(r#"{"spec_id": ["A-1"]}"#));
+        assert_none(&json_ids(r#"{"my_spec_ids": ["A-1"]}"#));
+        assert_none(&json_ids(r#"{"spec_ids_old": ["A-1"]}"#));
+    }
+
+    #[test]
+    fn spec_ids_text_inside_a_string_cites_nothing() {
+        assert_none(&json_ids(r#"{"prompt": "write \"spec_ids\": [\"A-1\"]"}"#));
+    }
+
+    #[test]
+    fn a_truncated_file_keeps_the_complete_entries() {
+        assert_eq!(json_ids(r#"{"spec_ids": ["A-1", "A-"#), vec![t(0, "A-1")]);
+        assert_none(&json_ids(r#"{"spec_ids": ["#));
+        assert_none(&json_ids(r#"{"spec_ids""#));
+    }
+
+    #[test]
+    fn non_ascii_text_before_the_key_keeps_byte_ranges_right() {
+        assert_eq!(
+            json_ids(r#"{"text": "café — ✓", "spec_ids": ["A-1"]}"#),
+            vec![t(0, "A-1")]
+        );
+    }
+
+    #[test]
+    fn duplicate_entries_are_two_citations() {
+        assert_eq!(
+            json_ids(r#"{"spec_ids": ["A-1", "A-1"]}"#),
+            vec![t(0, "A-1"), t(0, "A-1")]
+        );
+    }
+
+    fn text_ids(path: &str, text: &str) -> Vec<(usize, String)> {
+        find_citations_in_text(Path::new(path), text)
+            .into_iter()
+            .map(|c| (c.line, c.id.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn in_json_only_spec_ids_cite() {
+        let text = "{\"note\": \"@spec A-1\",\n \"spec_ids\": [\"A-2\"]}\n";
+        assert_eq!(text_ids("x.json", text), vec![(1, "A-2".to_owned())]);
+        assert_none(&text_ids("x.json", r#"{"note": "@spec A-1"}"#));
+        assert_none(&find_citations_in_source_line(
+            Path::new("x.json"),
+            r#"{"note": "@spec A-1"}"#,
+        ));
+        assert_none(&find_citation_lists_in_source_line(
+            Path::new("dir/x.json"),
+            r#"{"note": "@spec A-1"}"#,
+        ));
+    }
+
+    #[test]
+    fn outside_json_spec_ids_are_not_read() {
+        let text = "{\"note\": \"@spec A-1\", \"spec_ids\": [\"A-2\"]}\n";
+        assert_eq!(text_ids("x.yaml", text), vec![(0, "A-1".to_owned())]);
+        assert_eq!(text_ids("x.md", text), vec![(0, "A-1".to_owned())]);
+        assert_none(&text_ids("x.rs", text));
+        assert_eq!(text_ids("x.JSON", text), vec![(0, "A-1".to_owned())]);
+    }
+
+    #[test]
+    fn text_citations_are_sorted_by_line_and_column() {
+        let text = "// @spec B-2 A-1\nfn x() {}\n// @spec C-3\n";
+        let got: Vec<(usize, usize, String)> = find_citations_in_text(Path::new("a.rs"), text)
+            .into_iter()
+            .map(|c| (c.line, c.byte_range.start, c.id.to_string()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 9, "B-2".to_owned()),
+                (0, 13, "A-1".to_owned()),
+                (2, 9, "C-3".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn scanning_a_json_file_records_spec_ids_with_their_lines() {
+        let text = "{\n  \"prompt\": \"@spec X-9\",\n  \"spec_ids\": [\n    \"A-1\"\n  ]\n}\n";
+        let got: Vec<(String, usize, CitationKind)> = scan(text, "evals/evals.json")
+            .into_iter()
+            .map(|c| (c.id.to_string(), c.line, c.kind))
+            .collect();
+        assert_eq!(got, vec![("A-1".to_owned(), 4, CitationKind::Test)]);
     }
 }

@@ -4,7 +4,11 @@
 //! - In every document, each `@spec` keyword is a `keyword` and each ID
 //!   cited after it a `type`, found with `find_citation_lists_in_source_line`
 //!   (as the source scanner does, so the editor shows exactly what the checks
-//!   count: in a source file only a mention inside a comment).
+//!   count: in a source file only a mention inside a comment, and in a JSON
+//!   file none).
+//! - In a `.json` buffer, each ID in a `spec_ids` array is a `type`, found
+//!   with `find_spec_ids_citations`. The `"spec_ids"` key itself gets no
+//!   token: it is an ordinary JSON key, which the editor already colours.
 //! - In `*-specs.md` buffers, each spec line's status marker is an
 //!   `enumMember` and its ID a `type` + `declaration`, found with
 //!   `spec_line_matches` (so lines in fences and HTML comments are skipped).
@@ -19,7 +23,9 @@ use std::path::Path;
 
 use super::position::byte_range_to_lsp_range;
 use lid_core::parse::markdown::spec_line_matches;
-use lid_core::parse::source::find_citation_lists_in_source_line;
+use lid_core::parse::source::{
+    find_citation_lists_in_source_line, find_spec_ids_citations, is_json,
+};
 use tower_lsp::lsp_types::{
     Range, SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens,
     SemanticTokensLegend,
@@ -85,6 +91,11 @@ fn tokens_for(path: &Path, text: &str, spec_buffer: bool) -> Vec<RawToken> {
             for c in &list.ids {
                 push(idx, &c.byte_range, TYPE, LID_SPEC);
             }
+        }
+    }
+    if is_json(path) {
+        for c in find_spec_ids_citations(text) {
+            push(c.line, &c.byte_range, TYPE, LID_SPEC);
         }
     }
     if spec_buffer {

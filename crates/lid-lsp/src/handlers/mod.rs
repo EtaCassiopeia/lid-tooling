@@ -20,6 +20,8 @@ pub mod diagnostics;
 pub mod document_link;
 pub mod document_symbol;
 pub mod hover;
+#[cfg(test)]
+mod json_citations;
 pub mod position;
 pub mod references;
 pub mod rename;

@@ -157,7 +157,31 @@ In Clojure only `"` starts a string; `'` and `` ` `` are quote forms.
 
 A trailing comment counts (`fn x() {} // @spec AUTH-001`, `SELECT 1; -- @spec AUTH-001`). A mention inside a string literal does not, so test fixtures such as `s = "# @spec AUTH-001"` are not citations. Each line is judged on its own: a line inside a multi-line string that starts with a comment opener still counts, a line inside a `/* … */` comment counts only if it starts with `*`, and other block forms (`--[[ ]]`, `{- -}`, `<# #>`) are not recognised. A bare `@spec` line inside a Python docstring is not a citation.
 
-Files of any other type (Markdown and YAML outside `docs/specs/`, JSON, TOML, `Makefile`, …) are not code: there is no comment rule, so any `@spec` in them is read. Outside test paths, `reverse-orphan` and `coverage` do not check them, unless an arrow doc lists them (see [below](#which-files-count-as-tests-and-code)).
+Files of any other type except JSON (Markdown and YAML outside `docs/specs/`, TOML, `Makefile`, …) are not code: there is no comment rule, so any `@spec` in them is read. Outside test paths, `reverse-orphan` and `coverage` do not check them, unless an arrow doc lists them (see [below](#which-files-count-as-tests-and-code)). JSON has no comments, so `@spec` text in a `.json` file is always inside a string and is not a citation; JSON cites with `spec_ids` instead.
+
+#### Citing from JSON files (`spec_ids`)
+
+Eval suites written as JSON cite specs per assertion, with a `spec_ids` array:
+
+```json
+{
+  "evals": [
+    {
+      "prompt": "Add a login form",
+      "assertions": [
+        { "text": "the form posts to /session", "spec_ids": ["AUTH-001", "AUTH-002"] }
+      ]
+    }
+  ]
+}
+```
+
+- Every `.json` file is read (the extension is case-sensitive, so `.JSON` is not). The `"spec_ids"` key is found at any depth, so arrays under `follow_up.assertions` count too.
+- Each string in the array that is a valid spec ID is a citation, on the line where the ID is, so a pretty-printed array spread over several lines works. Other strings are skipped, and the first element that is not a string ends the list.
+- As with `@spec`, a citation counts for `coverage` and `reverse-orphan` only when the file is a test or code. `evals/evals.json` is a test; `data/evals.json` is not, unless an arrow doc lists it.
+- `spec_ids` is the only citation syntax in JSON. `@spec` text inside a JSON string (a prompt or a fixture) cites nothing.
+
+YAML eval files have comments and cite with `# @spec AUTH-001`.
 
 A file is a test when a directory in its path inside the repo is named `tests`, `test` or `evals`, or its name follows a test convention (`*.test.ts`, `*.spec.ts`, `*_test.go`, `test_*.py`), unless it is Markdown or YAML, which stays prose. The exception is YAML under `evals/`, where eval cases are commonly written: `evals/c1/case.yaml` citing `# @spec AUTH-001` covers `AUTH-001`. Paths listed in `.gitignore` or `.ignore` (the convention ripgrep and fd share, and it works outside a git repository) are not scanned at all.
 

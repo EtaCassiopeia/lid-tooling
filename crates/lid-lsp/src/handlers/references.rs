@@ -1,9 +1,9 @@
 //! `textDocument/references` for spec IDs.
 //!
-//! When the cursor sits inside a spec ID — either a `@spec` citation
-//! in source or a `**SPEC-ID**` line in a spec file — return every
-//! known location of that spec across the workspace: the definition
-//! (when `include_declaration` is set) plus every cited site.
+//! When the cursor sits inside a spec ID — a citation in source (`@spec`,
+//! or a `spec_ids` entry in JSON) or a `**SPEC-ID**` line in a spec file
+//! — return every known location of that spec across the workspace: the
+//! definition (when `include_declaration` is set) plus every cited site.
 //!
 //! Each location covers the spec ID itself, read from the editor's
 //! buffer when the file is open and from disk otherwise. All references
@@ -15,12 +15,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::position::{byte_range_to_lsp_range, line_and_cursor};
+use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
 use super::rename::read_path;
 use lid_core::LidRepo;
 use lid_core::SpecId;
 use lid_core::parse::markdown::find_spec_line_match;
-use lid_core::parse::source::find_citations_in_source_line;
+use lid_core::parse::source::{TextCitation, find_citations_in_text};
 use lid_core::store::DocStore;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
@@ -60,36 +60,46 @@ pub fn references_at_position(
     Some(locations)
 }
 
-/// Reads each file at most once while building one reference list.
+/// A file's text and the citations in it.
+struct ScannedFile {
+    text: String,
+    citations: Vec<TextCitation>,
+}
+
+/// Reads and scans each file at most once while building one reference
+/// list.
 struct FileCache<'a> {
     store: &'a DocStore,
-    texts: HashMap<PathBuf, Option<String>>,
+    files: HashMap<PathBuf, Option<ScannedFile>>,
 }
 
 impl<'a> FileCache<'a> {
     fn new(store: &'a DocStore) -> Self {
         Self {
             store,
-            texts: HashMap::new(),
+            files: HashMap::new(),
         }
     }
 
-    /// The range of `id` on 1-based `line` of `path`: the ID in a `@spec`
-    /// citation or in a spec line's `**ID**`. The whole line when the
-    /// file can't be read or the line no longer holds the ID.
+    /// The range of `id` on 1-based `line` of `path`: the ID in a citation
+    /// or in a spec line's `**ID**`. The whole line when the file can't be
+    /// read or the line no longer holds the ID.
     fn id_location(&mut self, path: &Path, line: usize, id: &SpecId) -> Option<Location> {
         let store = self.store;
-        let text = self
-            .texts
-            .entry(path.to_path_buf())
-            .or_insert_with(|| read_path(store, path).map(|(_, t)| t));
+        let file = self.files.entry(path.to_path_buf()).or_insert_with(|| {
+            read_path(store, path).map(|(_, text)| ScannedFile {
+                citations: find_citations_in_text(path, &text),
+                text,
+            })
+        });
         let idx = line.checked_sub(1)?;
-        let found = text.as_deref().and_then(|t| {
-            let l = t.lines().nth(idx)?;
-            let bytes = find_citations_in_source_line(path, l)
-                .into_iter()
-                .find(|c| &c.id == id)
-                .map(|c| c.byte_range)
+        let found = file.as_ref().and_then(|f| {
+            let l = f.text.lines().nth(idx)?;
+            let bytes = f
+                .citations
+                .iter()
+                .find(|c| c.line == idx && &c.id == id)
+                .map(|c| c.byte_range.clone())
                 .or_else(|| {
                     find_spec_line_match(l)
                         .filter(|m| &m.id == id)
@@ -111,18 +121,14 @@ impl<'a> FileCache<'a> {
     }
 }
 
-/// Locate the spec ID at the cursor — either inside a `@spec` citation
-/// or inside the `**ID**` span of a spec-file line. Returns `None`
-/// when neither applies.
+/// Locate the spec ID at the cursor — either inside a citation or inside
+/// the `**ID**` span of a spec-file line. Returns `None` when neither
+/// applies.
 pub(crate) fn spec_id_at_cursor(path: &Path, text: &str, position: Position) -> Option<SpecId> {
-    let (line, cursor_byte) = line_and_cursor(text, position)?;
-
-    if let Some(c) = find_citations_in_source_line(path, line)
-        .into_iter()
-        .find(|c| c.byte_range.start <= cursor_byte && cursor_byte <= c.byte_range.end)
-    {
+    if let Some((_, c)) = citation_at(path, text, position) {
         return Some(c.id);
     }
+    let (line, cursor_byte) = line_and_cursor(text, position)?;
     if let Some(m) = find_spec_line_match(line) {
         if m.id_byte_range.start <= cursor_byte && cursor_byte <= m.id_byte_range.end {
             return Some(m.id);

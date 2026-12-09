@@ -1,9 +1,10 @@
-//! `@spec` citations — references to spec IDs found in source files.
+//! Citations — references to spec IDs found in source files: `@spec` in a
+//! comment, or a `spec_ids` entry in a JSON file.
 //!
 //! Produced by the scanner in `parse::source`. The coherence checks use
-//! these to detect *reverse orphans* (`@spec` references in code with no
-//! matching spec line) and *uncovered specs* (spec lines with no `@spec`
-//! reference in any test file).
+//! these to detect *reverse orphans* (citations in code or tests with no
+//! matching spec line) and *uncovered specs* (spec lines no test file
+//! cites).
 
 use std::path::PathBuf;
 
@@ -61,7 +62,8 @@ impl std::fmt::Display for CitationKind {
     }
 }
 
-/// One occurrence of `@spec SPEC-ID` in some file.
+/// One cited spec ID in some file: an ID after `@spec`, or a `spec_ids`
+/// entry in a JSON file.
 ///
 /// A single line in a source file may produce *multiple* citations when
 /// the author writes `@spec A-001, A-002`.
