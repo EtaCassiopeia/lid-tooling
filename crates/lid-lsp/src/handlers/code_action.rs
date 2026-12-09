@@ -263,6 +263,7 @@ mod tests {
                     implementing_artifacts: vec![],
                     lld: None,
                     prefix: prefix.map(str::to_owned),
+                    malformed: vec![],
                 }
             })
             .collect();

@@ -19,4 +19,6 @@ pub use citation::{CitationKind, SpecCitation};
 pub use decision_doc::{DecisionDoc, DecisionScope};
 pub use ids::{GitSha, SegmentId, SpecId};
 pub use lld::{DecisionRow, LldDoc};
-pub use spec::{SpecCounts, SpecFile, SpecLine, SpecStatus};
+pub use spec::{
+    MalformedSpecLine, MalformedSpecReason, SpecCounts, SpecFile, SpecLine, SpecStatus,
+};

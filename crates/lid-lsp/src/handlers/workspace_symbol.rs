@@ -96,6 +96,7 @@ mod tests {
                 implementing_artifacts: vec![],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             })
             .collect();
         LidRepo {

@@ -58,7 +58,6 @@ proptest! {
     /// Discovery fails only on I/O or YAML problems, never on what a
     /// specs file says; bad content becomes findings.
     #[test]
-    #[ignore = "#69: a spec line whose ID has no digit aborts discovery"]
     fn discovery_never_fails_on_spec_file_content(
         lines in prop::collection::vec(
             prop_oneof![

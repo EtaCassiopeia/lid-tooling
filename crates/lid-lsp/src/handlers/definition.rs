@@ -99,6 +99,7 @@ mod tests {
                 implementing_artifacts: vec![],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             }],
             llds: vec![],
             arrow_docs: vec![],

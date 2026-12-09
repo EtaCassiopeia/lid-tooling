@@ -27,7 +27,7 @@ use regex::Regex;
 use crate::error::{LidError, Result};
 use crate::model::{
     ArrowDoc, ArrowReferences, DecisionDoc, DecisionRow, DecisionScope, KNOWN_REFERENCE_SECTIONS,
-    LldDoc, SpecFile, SpecId, SpecLine, SpecStatus,
+    LldDoc, MalformedSpecLine, MalformedSpecReason, SpecFile, SpecId, SpecLine, SpecStatus,
 };
 
 /// Matches `- [x] **AUTH-001**: text` and its `[ ]`/`[D]` variants.
@@ -326,29 +326,30 @@ fn replace_definition_line(
 /// Load and parse an EARS spec file.
 ///
 /// # Errors
-/// Returns [`LidError::Io`] when the file cannot be read, or
-/// [`LidError::Markdown`] when a spec-shaped line carries an invalid ID.
+/// Returns [`LidError::Io`] when the file cannot be read. Problems in
+/// the content are recorded on the result (see [`parse_spec_file`]).
 pub fn load_spec_file(path: &Path) -> Result<SpecFile> {
     let content = fs::read_to_string(path).map_err(|source| LidError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    parse_spec_file(&content, path)
+    Ok(parse_spec_file(&content, path))
 }
 
-/// Parse an EARS spec file from an in-memory string.
+/// Parse an EARS spec file from an in-memory string. `source_path` is
+/// recorded on the result and need not exist on disk.
 ///
-/// # Errors
-/// Returns [`LidError::Markdown`] when a spec-shaped line carries an
-/// invalid ID; `source_path` is included in the error message for
-/// locatability and need not exist on disk.
-pub fn parse_spec_file(content: &str, source_path: &Path) -> Result<SpecFile> {
+/// Content never fails the parse: a spec-shaped line whose ID is invalid
+/// goes to [`SpecFile::malformed`] instead of [`SpecFile::specs`].
+#[must_use]
+pub fn parse_spec_file(content: &str, source_path: &Path) -> SpecFile {
     let content = super::strip_bom(content);
     let mut specs: Vec<SpecLine> = Vec::new();
     let mut implementing_artifacts: Vec<PathBuf> = Vec::new();
     let mut lld: Option<PathBuf> = None;
     let mut in_artifacts_section = false;
     let mut prefix: Option<String> = None;
+    let mut malformed: Vec<MalformedSpecLine> = Vec::new();
 
     // YAML frontmatter state: detect `---` on the very first line.
     let mut first_line = true;
@@ -394,11 +395,24 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> Result<SpecFile> {
             };
 
             let raw_id = &caps[2];
-            let id = SpecId::parse(raw_id).map_err(|source| LidError::Markdown {
-                path: source_path.to_path_buf(),
-                line: line_no,
-                source: Box::new(source),
-            })?;
+            let id = match SpecId::parse(raw_id) {
+                Ok(id) => id,
+                Err(e) => {
+                    let detail = match e {
+                        LidError::InvalidSpecId { reason, .. } => reason.to_owned(),
+                        other => other.to_string(),
+                    };
+                    malformed.push(MalformedSpecLine {
+                        line: line_no,
+                        text: raw_line.to_owned(),
+                        reason: MalformedSpecReason::InvalidId {
+                            id: raw_id.to_owned(),
+                            detail,
+                        },
+                    });
+                    continue;
+                }
+            };
 
             specs.push(SpecLine {
                 id,
@@ -432,13 +446,14 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> Result<SpecFile> {
         }
     }
 
-    Ok(SpecFile {
+    SpecFile {
         path: source_path.to_path_buf(),
         specs,
         implementing_artifacts,
         lld,
         prefix,
-    })
+        malformed,
+    }
 }
 
 /// Load and parse an arrow detail doc (`docs/arrows/{segment}.md`).
@@ -909,7 +924,7 @@ mod tests {
         );
     }
 
-    fn parse(content: &str) -> Result<SpecFile> {
+    fn parse(content: &str) -> SpecFile {
         parse_spec_file(content, Path::new("<inline>.md"))
     }
 
@@ -938,7 +953,7 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
 
     #[test]
     fn parses_status_markers() {
-        let f = parse(UPSTREAM_SHAPED).unwrap();
+        let f = parse(UPSTREAM_SHAPED);
         assert_eq!(f.specs.len(), 3);
         assert_eq!(f.specs[0].status, SpecStatus::Implemented);
         assert_eq!(f.specs[1].status, SpecStatus::Open);
@@ -947,14 +962,14 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
 
     #[test]
     fn captures_ids_and_text() {
-        let f = parse(UPSTREAM_SHAPED).unwrap();
+        let f = parse(UPSTREAM_SHAPED);
         assert_eq!(f.specs[0].id.as_str(), "ARROW-MAINT-001");
         assert!(f.specs[0].text.starts_with("When the user invokes"));
     }
 
     #[test]
     fn captures_line_numbers() {
-        let f = parse(UPSTREAM_SHAPED).unwrap();
+        let f = parse(UPSTREAM_SHAPED);
         // The first spec is at line 16 (1-indexed); the marker block lives above.
         assert_eq!(f.specs[0].line, 16);
         assert_eq!(f.specs[1].line, 17);
@@ -963,7 +978,7 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
 
     #[test]
     fn extracts_lld_header() {
-        let f = parse(UPSTREAM_SHAPED).unwrap();
+        let f = parse(UPSTREAM_SHAPED);
         assert_eq!(
             f.lld.as_deref(),
             Some(Path::new("docs/llds/arrow-maintenance.md"))
@@ -972,7 +987,7 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
 
     #[test]
     fn extracts_implementing_artifacts() {
-        let f = parse(UPSTREAM_SHAPED).unwrap();
+        let f = parse(UPSTREAM_SHAPED);
         assert_eq!(f.implementing_artifacts.len(), 2);
         assert_eq!(
             f.implementing_artifacts[0],
@@ -982,7 +997,7 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
 
     #[test]
     fn empty_file_returns_empty_spec_file() {
-        let f = parse("").unwrap();
+        let f = parse("");
         assert!(f.specs.is_empty(), "{:?}", f.specs);
         assert!(
             f.implementing_artifacts.is_empty(),
@@ -1000,7 +1015,7 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
 - [x] **AUTH-001**: text.
 - [ ] **AUTH-002**: more text.
 ";
-        let f = parse(content).unwrap();
+        let f = parse(content);
         assert_eq!(f.specs.len(), 2);
         assert!(f.lld.is_none());
         assert!(
@@ -1023,7 +1038,7 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
 
 - [x] **AUTH-001**: text.
 ";
-        let f = parse(content).unwrap();
+        let f = parse(content);
         assert_eq!(f.implementing_artifacts.len(), 2);
         assert_eq!(f.specs.len(), 1);
     }
@@ -1036,24 +1051,67 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
 some prose
 - not-an-artifact.md
 ";
-        let f = parse(content).unwrap();
+        let f = parse(content);
         assert_eq!(f.implementing_artifacts.len(), 1);
         assert_eq!(f.implementing_artifacts[0], PathBuf::from("a.md"));
     }
 
     #[test]
-    fn malformed_spec_id_returns_markdown_error_with_line() {
+    fn malformed_spec_id_is_recorded_not_fatal() {
         // `A-Z` matches the shape regex but fails the digit post-check.
         let content = "\
-# Title
+- [x] **AUTH-001**: before.
 
 - [x] **A-Z**: invalid because no digit.
+- [ ] **AUTH-002**: after.
 ";
-        let err = parse(content).unwrap_err();
-        match err {
-            LidError::Markdown { line, .. } => assert_eq!(line, 3),
-            other => panic!("expected Markdown error, got {other:?}"),
-        }
+        let f = parse(content);
+        let ids: Vec<(&str, usize)> = f.specs.iter().map(|s| (s.id.as_str(), s.line)).collect();
+        assert_eq!(ids, vec![("AUTH-001", 1), ("AUTH-002", 4)]);
+        assert_eq!(
+            f.malformed,
+            vec![MalformedSpecLine {
+                line: 3,
+                text: "- [x] **A-Z**: invalid because no digit.".into(),
+                reason: MalformedSpecReason::InvalidId {
+                    id: "A-Z".into(),
+                    detail: "must contain at least one digit".into(),
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn malformed_spec_line_ends_the_implementing_artifacts_list() {
+        let content = "\
+**Implementing artifacts**:
+- src/a.rs
+- [ ] **CORE-ABC**: bad id
+- src/b.rs
+";
+        let f = parse(content);
+        assert_eq!(f.implementing_artifacts, vec![PathBuf::from("src/a.rs")]);
+        assert_eq!(f.malformed.len(), 1);
+        assert_eq!(f.malformed[0].line, 3);
+    }
+
+    #[test]
+    fn malformed_lines_in_fences_are_not_recorded_and_others_keep_source_order() {
+        let content = "\
+- [ ] **A-A**: first
+```
+- [ ] **B-B**: fenced example
+```
+- [ ] **C-C**: second
+";
+        let lines: Vec<usize> = parse(content).malformed.iter().map(|m| m.line).collect();
+        assert_eq!(lines, vec![1, 5]);
+    }
+
+    #[test]
+    fn well_formed_files_have_no_malformed_lines() {
+        let f = parse("- [x] **AUTH-001**: fine.\n");
+        assert_eq!(f.malformed, vec![]);
     }
 
     #[test]
@@ -1063,7 +1121,7 @@ some prose
 - [x] Also not a spec (no bold id).
 - [x] **DONE**: still not a spec (id lacks a hyphen).
 ";
-        let f = parse(content).unwrap();
+        let f = parse(content);
         assert!(f.specs.is_empty(), "{:?}", f.specs);
     }
 
@@ -1152,7 +1210,7 @@ some prose
 - [x] **ARROW-MAINT-001**: When the user invokes `/arrow-maintenance` on a project where `docs/arrows/` is present, the system SHALL run an audit-and-update pass.
 - [x] **ARROW-MAINT-018**: When an audit detects a candidate split or merge, the system SHALL surface the candidate as a finding.
 ";
-        let f = parse(content).unwrap();
+        let f = parse(content);
         assert_eq!(f.specs.len(), 2);
         assert_eq!(f.specs[0].id.as_str(), "ARROW-MAINT-001");
         assert_eq!(f.specs[1].id.as_str(), "ARROW-MAINT-018");
@@ -1447,7 +1505,6 @@ See AUTH-001 for details, and **AUTH-002** too.
 
     fn loaded(content: &str) -> Vec<(String, usize)> {
         parse(content)
-            .unwrap()
             .specs
             .into_iter()
             .map(|s| (s.id.as_str().to_owned(), s.line))
@@ -1535,7 +1592,7 @@ note: |
 - [x] **A-2**: real
 ";
         assert_eq!(loaded(content), owned(&[("A-1", 7), ("A-2", 11)]));
-        assert_eq!(parse(content).unwrap().prefix.as_deref(), Some("A"));
+        assert_eq!(parse(content).prefix.as_deref(), Some("A"));
     }
 
     #[test]
@@ -1587,7 +1644,7 @@ Prose mentioning `<!--` mid-line.
 - src/example.rs
 ```
 ";
-        let sf = parse(content).unwrap();
+        let sf = parse(content);
         assert_eq!(sf.lld, None);
         assert!(sf.implementing_artifacts.is_empty(), "{sf:?}");
     }
@@ -1602,7 +1659,7 @@ Prose mentioning `<!--` mid-line.
 ```
 - src/b.rs
 ";
-        let sf = parse(content).unwrap();
+        let sf = parse(content);
         assert_eq!(
             sf.implementing_artifacts,
             vec![PathBuf::from("src/a.rs"), PathBuf::from("src/b.rs")]
@@ -1678,7 +1735,7 @@ Prose mentioning `<!--` mid-line.
     fn parse_spec_file_extracts_yaml_frontmatter_prefix() {
         let content = "---\nprefix: AUTH\n---\n- [ ] **AUTH-001**: text.\n";
         let path = std::path::Path::new("auth-specs.md");
-        let sf = parse_spec_file(content, path).unwrap();
+        let sf = parse_spec_file(content, path);
         assert_eq!(sf.prefix.as_deref(), Some("AUTH"));
         assert_eq!(sf.specs.len(), 1);
     }
@@ -1687,7 +1744,7 @@ Prose mentioning `<!--` mid-line.
     fn parse_spec_file_no_frontmatter_yields_none_prefix() {
         let content = "- [ ] **AUTH-001**: text.\n";
         let path = std::path::Path::new("auth-specs.md");
-        let sf = parse_spec_file(content, path).unwrap();
+        let sf = parse_spec_file(content, path);
         assert!(sf.prefix.is_none());
     }
 
@@ -1695,7 +1752,7 @@ Prose mentioning `<!--` mid-line.
     fn parse_spec_file_frontmatter_without_prefix_key_yields_none() {
         let content = "---\ntitle: Auth\n---\n- [ ] **AUTH-001**: text.\n";
         let path = std::path::Path::new("auth-specs.md");
-        let sf = parse_spec_file(content, path).unwrap();
+        let sf = parse_spec_file(content, path);
         assert!(sf.prefix.is_none());
     }
 
@@ -1776,7 +1833,7 @@ Prose mentioning `<!--` mid-line.
 
     #[test]
     fn bom_before_frontmatter_keeps_prefix_and_line_numbers() {
-        let sf = parse("\u{feff}---\nprefix: CORE\n---\n- [ ] **CORE-001**: x\n").unwrap();
+        let sf = parse("\u{feff}---\nprefix: CORE\n---\n- [ ] **CORE-001**: x\n");
         assert_eq!(sf.prefix.as_deref(), Some("CORE"));
         assert_eq!(sf.specs.len(), 1);
         assert_eq!(sf.specs[0].line, 4);
@@ -1784,7 +1841,7 @@ Prose mentioning `<!--` mid-line.
 
     #[test]
     fn bom_before_a_first_line_spec_still_loads_it() {
-        let sf = parse("\u{feff}- [x] **CORE-001**: x\n").unwrap();
+        let sf = parse("\u{feff}- [x] **CORE-001**: x\n");
         assert_eq!(sf.specs.len(), 1);
         assert_eq!(sf.specs[0].id.as_str(), "CORE-001");
         assert_eq!(sf.specs[0].line, 1);
@@ -1800,7 +1857,7 @@ Prose mentioning `<!--` mid-line.
 
     #[test]
     fn non_leading_zero_width_no_break_space_is_content() {
-        let sf = parse("- [x] **CORE-001**: a\u{feff}b\n").unwrap();
+        let sf = parse("- [x] **CORE-001**: a\u{feff}b\n");
         assert_eq!(sf.specs[0].text, "a\u{feff}b");
     }
 

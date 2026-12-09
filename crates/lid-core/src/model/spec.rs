@@ -81,6 +81,39 @@ pub struct SpecFile {
     /// (`prefix: LID-CORE`). Authoritative over ID heuristics when present.
     #[serde(default)]
     pub prefix: Option<String>,
+    /// Spec-shaped lines that define no spec, in source order. They are
+    /// reported by the `spec-id-format` check rather than failing the load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub malformed: Vec<MalformedSpecLine>,
+}
+
+/// A line that looks like a spec line but defines no spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MalformedSpecLine {
+    /// 1-based line number in the spec file.
+    pub line: usize,
+    /// The whole line as written.
+    pub text: String,
+    pub reason: MalformedSpecReason,
+}
+
+/// Why a spec-shaped line defines no spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MalformedSpecReason {
+    /// The ID matches the spec-line shape but fails [`SpecId::parse`],
+    /// e.g. it has no digit. `detail` is the parse error's reason.
+    ///
+    /// [`SpecId::parse`]: crate::model::SpecId::parse
+    InvalidId { id: String, detail: String },
+}
+
+impl std::fmt::Display for MalformedSpecReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId { id, detail } => write!(f, "invalid spec ID `{id}`: {detail}"),
+        }
+    }
 }
 
 /// How many specs of a file are in each status.
@@ -111,6 +144,27 @@ impl SpecFile {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_is_omitted_when_empty_and_defaults_when_absent() {
+        let old = r#"{"path":"a-specs.md","specs":[]}"#;
+        let file: SpecFile = serde_json::from_str(old).unwrap();
+        assert_eq!(file.malformed, vec![]);
+        let json = serde_json::to_string(&file).unwrap();
+        assert!(!json.contains("malformed"), "{json}");
+    }
+
+    #[test]
+    fn malformed_reason_display_names_the_id_and_the_detail() {
+        let reason = MalformedSpecReason::InvalidId {
+            id: "CORE-ABC".into(),
+            detail: "must contain at least one digit".into(),
+        };
+        assert_eq!(
+            reason.to_string(),
+            "invalid spec ID `CORE-ABC`: must contain at least one digit"
+        );
+    }
 
     #[test]
     fn spec_status_as_str_matches_serde() {

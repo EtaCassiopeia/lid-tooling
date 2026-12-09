@@ -34,6 +34,10 @@ pub enum LidError {
 
     /// Markdown parse error with file + line context.
     ///
+    /// Not produced by the current loaders: problems in spec-file content
+    /// are reported as findings. Kept because `LidError` is a public
+    /// `#[non_exhaustive]` enum that downstream code may match on.
+    ///
     /// Carries an opaque source so that any validation error
     /// (`InvalidSpecId`, future variants) can be wrapped with a locatable
     /// position without forcing every markdown caller to know which

@@ -39,7 +39,7 @@ lidc [--root <path>] [--json] <command>
 |------|---------|
 | `0` | Clean — no findings at or above the `--fail-on` threshold |
 | `1` | Findings at or above the `--fail-on` threshold |
-| `2` | Hard error — no repo found, unsupported schema version, or parse error |
+| `2` | Hard error — no repo found, unsupported schema version, or an unreadable file or invalid YAML |
 
 ---
 
@@ -52,7 +52,7 @@ Pass one or more IDs (comma-separated) to `--only` to run a subset:
 | `schema` | Required fields, valid statuses, known segment references |
 | `dag` | No cycles in the `blocks` graph |
 | `coverage` | Every `[x]` spec has at least one `@spec` citation in source |
-| `spec-id-format` | Spec IDs match the expected pattern; no duplicates |
+| `spec-id-format` | Spec IDs match the expected pattern (a spec line with an invalid ID, such as `CORE-ABC` with no digit, is an error here rather than stopping the run); no duplicates |
 | `spec-status-counts` | `[ ]` or `[D]` specs cited from code or tests (warning); mentions in docs do not count |
 | `orphan` | Every LLD and spec file is reachable from `index.yaml` |
 | `reverse-orphan` | Every `@spec` citation refers to a known spec ID |
