@@ -100,4 +100,6 @@ Pushing a `v*` tag (e.g. `v0.2.4`) triggers the full release workflow:
 | `PRIVATE_KEY_PASSWORD` | JetBrains plugin signing |
 | `HOMEBREW_TAP_TOKEN` | Homebrew tap update |
 
+Before pushing a release tag, run **Check release credentials** (`.github/workflows/release-credentials.yml`) from the Actions tab, or `gh workflow run release-credentials.yml`. Each job checks that one of these secrets still works, without publishing anything: the VS Code and Open VSX tokens can publish as `lid-tools`, the JetBrains token is accepted, the signing certificate has not expired and the key matches it, and the tap token can push to `EtaCassiopeia/homebrew-lid`. A failed job names the secret to renew.
+
 See [IntelliJ plugin signing]({{ site.baseurl }}/intellij#plugin-signing-for-maintainers) for instructions on generating the signing key pair.
