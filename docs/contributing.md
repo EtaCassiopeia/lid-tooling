@@ -98,8 +98,23 @@ Pushing a `v*` tag (e.g. `v0.2.4`) triggers the full release workflow:
 | `CERTIFICATE_CHAIN` | JetBrains plugin signing |
 | `PRIVATE_KEY` | JetBrains plugin signing |
 | `PRIVATE_KEY_PASSWORD` | JetBrains plugin signing |
-| `HOMEBREW_TAP_TOKEN` | Homebrew tap update |
+| `HOMEBREW_TAP_DEPLOY_KEY` | Homebrew tap update: the private half of a deploy key with write access on `EtaCassiopeia/homebrew-lid` |
 
-Before pushing a release tag, run **Check release credentials** (`.github/workflows/release-credentials.yml`) from the Actions tab, or `gh workflow run release-credentials.yml`. Each job checks that one of these secrets still works, without publishing anything: the VS Code and Open VSX tokens can publish as `lid-tools`, the JetBrains token is accepted, the signing certificate has not expired and the key matches it, and the tap token can push to `EtaCassiopeia/homebrew-lid`. A failed job names the secret to renew.
+**Check release credentials** (`.github/workflows/release-credentials.yml`) checks that each of these secrets still works, without publishing anything:
+- the VS Code and Open VSX tokens can publish as `lid-tools`;
+- the JetBrains token is accepted;
+- the signing certificate has not expired and the key matches it;
+- the deploy key can push to the tap.
+
+It runs every Monday, as the first step of every release (a failure stops the release before anything is published), and by hand with `gh workflow run release-credentials.yml`. A failed job names the secret to renew.
+
+The tap uses a deploy key rather than a personal access token, so it does not expire. To create or replace it:
+
+```sh
+ssh-keygen -t ed25519 -N "" -C "lid-tooling release workflow" -f tap_key
+gh repo deploy-key add tap_key.pub -R EtaCassiopeia/homebrew-lid --allow-write --title "lid-tooling release workflow"
+gh secret set HOMEBREW_TAP_DEPLOY_KEY -R EtaCassiopeia/lid-tooling < tap_key
+rm tap_key tap_key.pub
+```
 
 See [IntelliJ plugin signing]({{ site.baseurl }}/intellij#plugin-signing-for-maintainers) for instructions on generating the signing key pair.
