@@ -8,9 +8,8 @@
 
 use std::path::Path;
 
-use super::position::line_and_cursor;
+use super::position::citation_at;
 use lid_core::LidRepo;
-use lid_core::parse::source::find_citations_in_source_line;
 use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position, Range, Url};
 
 /// Compute the go-to-definition response for the given cursor position.
@@ -27,11 +26,7 @@ pub fn definition_at_position(
     text: &str,
     position: Position,
 ) -> Option<GotoDefinitionResponse> {
-    let (line, cursor_byte) = line_and_cursor(text, position)?;
-
-    let citation = find_citations_in_source_line(path, line)
-        .into_iter()
-        .find(|c| c.byte_range.start <= cursor_byte && cursor_byte <= c.byte_range.end)?;
+    let (_, citation) = citation_at(path, text, position)?;
 
     let (spec_file, spec_line) = repo
         .specs

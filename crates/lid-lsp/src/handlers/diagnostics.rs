@@ -3,11 +3,11 @@
 //! Two diagnostic producers:
 //!
 //! * `diagnostics_for_buffer` — source / test files. Flags reverse
-//!   orphans: `@spec SPEC-ID` citations whose ID isn't defined in any
-//!   spec file.
+//!   orphans: citations (`@spec SPEC-ID`, or a `spec_ids` entry in a JSON
+//!   file) whose ID isn't defined in any spec file.
 //!
 //! * `diagnostics_for_spec_buffer` — `*-specs.md` files. Flags coverage
-//!   gaps (`[x]` spec with no `@spec` citation in a test) and status
+//!   gaps (`[x]` spec with no citation in a test) and status
 //!   mismatches (`[ ]`/`[D]` spec that already has citations).
 //!
 //! Each mirrors a `lid-core` check (`reverse-orphan`, `coverage`,
@@ -22,13 +22,13 @@ use super::position::byte_range_to_lsp_range;
 use lid_core::checks::CheckId;
 use lid_core::model::{CitationKind, SpecStatus};
 use lid_core::parse::markdown::spec_line_matches;
-use lid_core::parse::source::find_citations_in_source_line;
+use lid_core::parse::source::find_citations_in_text;
 use lid_core::{LidRepo, SpecId};
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 
 /// Compute diagnostics for `text` against the repository's known spec IDs.
 ///
-/// Empty result when the buffer has no `@spec` citations or every
+/// Empty result when the buffer has no citations or every
 /// cited ID is defined.
 #[must_use]
 pub fn diagnostics_for_buffer(repo: &LidRepo, path: &Path, text: &str) -> Vec<Diagnostic> {
@@ -38,27 +38,29 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, path: &Path, text: &str) -> Vec<Di
         .flat_map(|f| f.specs.iter().map(|s| &s.id))
         .collect();
 
+    let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
-    for (line_idx, line) in text.lines().enumerate() {
-        let line_num = u32::try_from(line_idx).unwrap_or(u32::MAX);
-        for c in find_citations_in_source_line(path, line) {
-            if known.contains(&c.id) {
-                continue;
-            }
-            out.push(Diagnostic {
-                range: byte_range_to_lsp_range(line_num, line, &c.byte_range),
-                severity: Some(DiagnosticSeverity::ERROR),
-                code: Some(NumberOrString::String(
-                    CheckId::ReverseOrphan.as_str().into(),
-                )),
-                source: Some(env!("CARGO_PKG_NAME").to_owned()),
-                message: format!(
-                    "`@spec {}` references a spec ID that is not defined in any spec file",
-                    c.id
-                ),
-                ..Diagnostic::default()
-            });
+    for c in find_citations_in_text(path, text) {
+        if known.contains(&c.id) {
+            continue;
         }
+        let Some(line) = lines.get(c.line) else {
+            continue;
+        };
+        let line_num = u32::try_from(c.line).unwrap_or(u32::MAX);
+        out.push(Diagnostic {
+            range: byte_range_to_lsp_range(line_num, line, &c.byte_range),
+            severity: Some(DiagnosticSeverity::ERROR),
+            code: Some(NumberOrString::String(
+                CheckId::ReverseOrphan.as_str().into(),
+            )),
+            source: Some(env!("CARGO_PKG_NAME").to_owned()),
+            message: format!(
+                "`{}` is cited here but is not defined in any spec file",
+                c.id
+            ),
+            ..Diagnostic::default()
+        });
     }
     out
 }
@@ -67,7 +69,7 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, path: &Path, text: &str) -> Vec<Di
 ///
 /// Scans for spec lines (`- [x] **ID**: …`) and flags two mismatches, as
 /// `lid-core`'s checks do:
-/// * `[x]` (implemented) with no `@spec` citation in a test
+/// * `[x]` (implemented) with no citation in a test
 ///   → `Warning` / code `coverage`.
 /// * `[ ]` or `[D]` cited from code or tests (a `@spec` mention in
 ///   documentation is an example, not a reference)
@@ -106,8 +108,7 @@ pub fn diagnostics_for_spec_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic
                     code: Some(NumberOrString::String(CheckId::Coverage.as_str().into())),
                     source: Some(env!("CARGO_PKG_NAME").to_owned()),
                     message: format!(
-                        "spec `{}` is marked [x] (implemented) but has no `@spec` citation \
-                         in any test file",
+                        "spec `{}` is marked [x] (implemented) but no test file cites it",
                         m.id
                     ),
                     ..Diagnostic::default()
@@ -127,8 +128,8 @@ pub fn diagnostics_for_spec_buffer(repo: &LidRepo, text: &str) -> Vec<Diagnostic
                     )),
                     source: Some(env!("CARGO_PKG_NAME").to_owned()),
                     message: format!(
-                        "`{}` is marked `{marker}` but has {citation_count} `@spec` \
-                         citation{} — mark it `[x]` or remove the annotations",
+                        "`{}` is marked `{marker}` but has {citation_count} \
+                         citation{} in code or tests — mark it `[x]` or remove the citations",
                         m.id,
                         if citation_count == 1 { "" } else { "s" },
                     ),

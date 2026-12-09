@@ -8,6 +8,15 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- JSON files cite specs with a `spec_ids` array, the per-assertion field LID's
+  eval suites use: `{ "text": "…", "spec_ids": ["AUTH-001"] }`. The key is
+  read at any depth and an array may span lines. Entries in a test file such
+  as `evals/evals.json` cover their specs, and an undefined ID there is a
+  `reverse-orphan` error. `lid-lsp` handles the entries like `@spec`
+  citations: rename, references, diagnostics, hover, go to definition, the
+  add-spec quick fix and highlighting. `lid-core` gains
+  `parse::source::find_citations_in_text`, `find_spec_ids_citations` and
+  `TextCitation`.
 - An arrow doc's `### Tests` and `### Code` reference lists now decide which
   files count as tests and code, for layouts the built-in conventions miss
   (`checks/smoke.sh`, `scenarios/`, `deploy/k8s.yaml`). An entry covers the
@@ -144,6 +153,20 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- `@spec` text in a `.json` file is no longer a citation: JSON has no
+  comments, so it was always text inside a string, such as an eval prompt or
+  fixture. JSON cites with `spec_ids` instead. A project that cited from JSON
+  with `@spec` inside a string value should move those IDs to a `spec_ids`
+  array; until then a spec cited only that way is reported by `coverage` as
+  uncovered, and an undefined ID written that way is no longer reported by
+  `reverse-orphan`. `find_citation_lists_in_source_line` and
+  `find_citations_in_source_line` return nothing for a `.json` path.
+- The messages of `coverage`, `reverse-orphan` and `spec-status-counts` (and
+  their `lid-lsp` diagnostics) no longer assume the citation is an `@spec`
+  comment: `` `AUTH-999` is cited here but is not defined in any spec file ``,
+  `` spec `AUTH-001` is marked [x] (implemented) but no test file cites it ``,
+  and "is cited from code or tests". Codes, severities and locations are
+  unchanged.
 - Files listed under an arrow doc's `### Tests` or `### Code` are now read
   as tests or code, so `reverse-orphan` reports an undefined ID cited there,
   and a spec cited only from a listed test is covered.

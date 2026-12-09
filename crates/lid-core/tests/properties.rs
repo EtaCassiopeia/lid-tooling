@@ -19,7 +19,7 @@ use lid_core::LidRepo;
 use lid_core::checks::CheckId;
 use lid_core::model::{ArrowDoc, ArrowReferences, CitationKind, SpecStatus};
 use lid_core::parse::markdown::parse_arrow_doc;
-use lid_core::parse::source::{PathClassifier, find_citations_in_line};
+use lid_core::parse::source::{PathClassifier, find_citations_in_line, find_citations_in_text};
 use proptest::prelude::*;
 
 // ── Live properties: hold today, guard against regressions ────────────
@@ -368,6 +368,89 @@ proptest! {
                 kind_rank(declared) >= kind_rank(default),
                 "{path}: {default:?} became {declared:?}"
             );
+        }
+    }
+}
+
+// ── `spec_ids` in JSON ────────────────────────────────────────────────
+
+/// A JSON value with `spec_ids` arrays of IDs starting `A`–`M` at random
+/// depths, and strings holding `@spec` text for IDs starting `N`–`Z`.
+fn arb_eval_json() -> impl Strategy<Value = serde_json::Value> {
+    use serde_json::Value;
+    let cited = prop::collection::vec(r"[A-M][A-Z]{0,3}-[0-9]{1,3}", 0..4)
+        .prop_map(|ids| Value::Array(ids.into_iter().map(Value::String).collect()));
+    let mention =
+        r"[N-Z][A-Z]{0,3}-[0-9]{1,3}".prop_map(|id| Value::String(format!("// @spec {id}")));
+    // A string holding `spec_ids` text: serialised, its quotes are escaped.
+    let quoted = r"[N-Z][A-Z]{0,3}-[0-9]{1,3}"
+        .prop_map(|id| Value::String(format!(r#"{{"spec_ids": ["{id}"]}} \ x"#)));
+    let leaf = prop_oneof![
+        mention,
+        quoted,
+        any::<String>().prop_map(Value::String),
+        (0u32..100).prop_map(Value::from),
+        Just(Value::Null),
+        r"[a-z ]{0,8}".prop_map(Value::String),
+    ];
+    leaf.prop_recursive(4, 32, 4, move |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
+            (
+                prop::collection::btree_map(r"k[0-9]", inner, 0..4),
+                prop::option::of(cited.clone()),
+            )
+                .prop_map(|(fields, spec_ids)| {
+                    let mut map: serde_json::Map<String, Value> = fields.into_iter().collect();
+                    if let Some(ids) = spec_ids {
+                        map.insert("spec_ids".to_owned(), ids);
+                    }
+                    Value::Object(map)
+                }),
+        ]
+    })
+}
+
+/// Every `spec_ids` entry in `value`, in document order.
+fn walk_spec_ids(value: &serde_json::Value, out: &mut Vec<String>) {
+    use serde_json::Value;
+    match value {
+        Value::Array(items) => items.iter().for_each(|v| walk_spec_ids(v, out)),
+        Value::Object(map) => {
+            for (key, v) in map {
+                match (key.as_str(), v) {
+                    ("spec_ids", Value::Array(ids)) => {
+                        out.extend(ids.iter().filter_map(|i| i.as_str().map(str::to_owned)));
+                    }
+                    _ => walk_spec_ids(v, out),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// P-json. In a JSON file the citations are exactly the `spec_ids`
+    /// entries, in order, compact or pretty-printed; each range slices to
+    /// its ID, and `@spec` text inside strings cites nothing.
+    #[test]
+    fn json_citations_are_exactly_the_spec_ids_entries(value in arb_eval_json()) {
+        let mut expected = Vec::new();
+        walk_spec_ids(&value, &mut expected);
+        for text in [
+            serde_json::to_string(&value).unwrap(),
+            serde_json::to_string_pretty(&value).unwrap(),
+        ] {
+            let found = find_citations_in_text(Path::new("evals/evals.json"), &text);
+            let got: Vec<&str> = found.iter().map(|c| c.id.as_str()).collect();
+            prop_assert_eq!(&got, &expected.iter().map(String::as_str).collect::<Vec<_>>(), "{}", text);
+            let lines: Vec<&str> = text.lines().collect();
+            for c in &found {
+                prop_assert_eq!(&lines[c.line][c.byte_range.clone()], c.id.as_str());
+            }
         }
     }
 }

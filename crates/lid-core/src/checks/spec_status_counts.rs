@@ -55,7 +55,7 @@ impl Check for SpecStatusCountsCheck {
                             line.line,
                             line.id.clone(),
                             format!(
-                                "spec `{}` is marked [ ] (open) but is cited by `@spec` in source — looks implemented",
+                                "spec `{}` is marked [ ] (open) but is cited from code or tests — looks implemented",
                                 line.id
                             ),
                             "flip the marker to `[x]` if the work is done, or remove the stale citation".to_owned(),
@@ -67,7 +67,7 @@ impl Check for SpecStatusCountsCheck {
                             line.line,
                             line.id.clone(),
                             format!(
-                                "spec `{}` is marked [D] (deferred) but is cited by `@spec` in source",
+                                "spec `{}` is marked [D] (deferred) but is cited from code or tests",
                                 line.id
                             ),
                             "if the spec is actually implemented, flip the marker to `[x]`; otherwise remove the citation"

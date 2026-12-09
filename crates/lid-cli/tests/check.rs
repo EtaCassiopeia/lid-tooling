@@ -697,3 +697,160 @@ fn misplaced_ears_ignores_spec_lines_in_decision_docs() {
         report["findings"]
     );
 }
+
+/// Runs `lidc check --json` on a repo whose only test citation is the JSON
+/// file at `rel` with `content`. `specs` replaces the spec file's body.
+/// Finding paths in the returned report are made relative to the repo.
+fn check_with_json_file(rel: &str, content: &str, specs: &str) -> (Option<i32>, serde_json::Value) {
+    let dir = tempfile::tempdir().unwrap();
+    make_minimal_repo(dir.path(), "");
+    fs::remove_file(dir.path().join("tests/auth.test.ts")).unwrap();
+    fs::write(dir.path().join("docs/intent/auth/auth-specs.md"), specs).unwrap();
+    let path = dir.path().join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, content).unwrap();
+
+    let output = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--json", "--root"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let root = format!("{}/", dir.path().canonicalize().unwrap().display());
+    let stdout = String::from_utf8(output.stdout).unwrap().replace(&root, "");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    (output.status.code(), v)
+}
+
+/// `(check, spec, path:line)` for every finding.
+fn finding_summary(v: &serde_json::Value) -> Vec<(String, String, String)> {
+    v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["check"].as_str().unwrap().to_owned(),
+                f["spec"].as_str().unwrap_or_default().to_owned(),
+                format!(
+                    "{}:{}",
+                    f["location"]["path"].as_str().unwrap_or_default(),
+                    f["location"]["line"]
+                ),
+            )
+        })
+        .collect()
+}
+
+const EVAL_JSON: &str = r#"{
+  "evals": [
+    {
+      "assertions": [
+        { "text": "logs in", "spec_ids": ["AUTH-001", "AUTH-999"] }
+      ]
+    }
+  ]
+}
+"#;
+
+fn s(check: &str, spec: &str, at: &str) -> (String, String, String) {
+    (check.to_owned(), spec.to_owned(), at.to_owned())
+}
+
+#[test]
+fn spec_ids_in_a_test_json_file_are_test_citations() {
+    for rel in ["tests/evals.json", "evals/evals.json"] {
+        let (code, v) = check_with_json_file(rel, EVAL_JSON, "# auth\n\n- [x] **AUTH-001**: ok.\n");
+        assert_eq!(
+            finding_summary(&v),
+            vec![s("reverse-orphan", "AUTH-999", &format!("{rel}:5"))],
+            "{rel}: {v}"
+        );
+        assert_eq!(code, Some(1), "{rel}");
+    }
+}
+
+#[test]
+fn spec_ids_outside_test_paths_cover_nothing_and_are_not_orphans() {
+    let (code, v) = check_with_json_file(
+        "data/evals.json",
+        EVAL_JSON,
+        "# auth\n\n- [x] **AUTH-001**: ok.\n",
+    );
+    assert_eq!(
+        finding_summary(&v),
+        vec![s(
+            "coverage",
+            "AUTH-001",
+            "docs/intent/auth/auth-specs.md:3"
+        )],
+        "{v}"
+    );
+    assert_eq!(code, Some(0));
+}
+
+#[test]
+fn spec_mentions_inside_json_strings_are_not_citations() {
+    let json = r#"{
+  "prompt": "// @spec AUTH-999\n// @spec AUTH-002",
+  "assertions": [{ "spec_ids": ["AUTH-001"] }]
+}
+"#;
+    let (code, v) = check_with_json_file(
+        "tests/evals.json",
+        json,
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [x] **AUTH-002**: also.\n",
+    );
+    assert_eq!(
+        finding_summary(&v),
+        vec![s(
+            "coverage",
+            "AUTH-002",
+            "docs/intent/auth/auth-specs.md:4"
+        )],
+        "{v}"
+    );
+    assert_eq!(code, Some(0));
+}
+
+#[test]
+fn check_messages_name_citations_without_assuming_spec_comments() {
+    let (_, v) = check_with_json_file(
+        "tests/evals.json",
+        r#"{"spec_ids": ["AUTH-999", "AUTH-002"]}"#,
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [ ] **AUTH-002**: open.\n",
+    );
+    let messages: Vec<(&str, &str, &str)> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["check"].as_str().unwrap(),
+                f["message"].as_str().unwrap(),
+                f["remediation"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        messages.contains(&(
+            "coverage",
+            "spec `AUTH-001` is marked [x] (implemented) but no test file cites it",
+            "cite `AUTH-001` from a test that exercises this requirement: `@spec AUTH-001` in a comment, or `spec_ids` in an eval JSON file",
+        )),
+        "{v}"
+    );
+    assert!(
+        messages.contains(&(
+            "reverse-orphan",
+            "`AUTH-999` is cited here but is not defined in any spec file",
+            "either add `AUTH-999` to a spec file, delete the citation, or alias it to an existing spec",
+        )),
+        "{v}"
+    );
+    assert!(
+        messages.iter().any(|(c, m, _)| *c == "spec-status-counts"
+            && *m == "spec `AUTH-002` is marked [ ] (open) but is cited from code or tests — looks implemented"),
+        "{v}"
+    );
+}

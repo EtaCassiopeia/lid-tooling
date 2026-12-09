@@ -13,10 +13,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::position::{byte_range_to_lsp_range, line_and_cursor};
+use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
 use lid_core::model::SpecStatus;
 use lid_core::parse::markdown::{SpecLineMatch, find_spec_line_match};
-use lid_core::parse::source::find_citations_in_source_line;
 use lid_core::{LidRepo, SpecId};
 use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
 
@@ -35,11 +34,7 @@ pub fn hover_at_position(
 
 /// Hover when the cursor sits on `@spec SPEC-ID` in source.
 fn citation_hover(repo: &LidRepo, path: &Path, text: &str, position: Position) -> Option<Hover> {
-    let (line, cursor_byte) = line_and_cursor(text, position)?;
-
-    let citation = find_citations_in_source_line(path, line)
-        .into_iter()
-        .find(|c| c.byte_range.start <= cursor_byte && cursor_byte <= c.byte_range.end)?;
+    let (line, citation) = citation_at(path, text, position)?;
 
     let (spec_file, spec_line) = repo
         .specs

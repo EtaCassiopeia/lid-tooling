@@ -48,7 +48,7 @@ impl Check for ReverseOrphanCheck {
                 severity: Severity::Error,
                 category: Category::Orphans,
                 message: format!(
-                    "`@spec {}` references a spec ID that is not defined in any spec file",
+                    "`{}` is cited here but is not defined in any spec file",
                     c.id
                 ),
                 location: Some(Location {
@@ -57,7 +57,7 @@ impl Check for ReverseOrphanCheck {
                 }),
                 spec: Some(c.id.clone()),
                 remediation: Some(format!(
-                    "either add `{}` to a spec file, delete the annotation, or alias it to an existing spec",
+                    "either add `{}` to a spec file, delete the citation, or alias it to an existing spec",
                     c.id
                 )),
             });
