@@ -167,6 +167,12 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- A citation's kind (test, code, spec) no longer depends on where the
+  repo is checked out. Directories above the repo root counted, so in a
+  checkout under a `test` or `tests` directory (`~/test/project`, a CI
+  workspace such as `/builds/tests/…`) every citation was a test citation
+  and `coverage` passed `[x]` specs that no test cites. Markdown under a
+  `docs/specs` parent was likewise read as a spec file.
 - MCP: `lid_add_segment` with `children` keeps the comments and layout of
   `index.yaml` when it back-fills `parent:` on the children; it rewrote the
   whole file. It also no longer overwrites an existing `*-specs.md` or

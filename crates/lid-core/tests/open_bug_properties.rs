@@ -19,7 +19,7 @@ use lid_core::LidRepo;
 use lid_core::checks::CheckId;
 use proptest::prelude::*;
 
-// ── #68: citation kind is decided on the absolute path ────────────────
+// ── #68 (fixed): citation kind was decided on the absolute path ───────
 
 /// Parent directories that must not change any finding: `test` and
 /// `tests` change how citations are classified; `docs/specs` changes
@@ -40,7 +40,6 @@ proptest! {
     /// Where a repo sits on disk changes no finding: citation kinds are
     /// decided from the path relative to the repo root.
     #[test]
-    #[ignore = "#68: a repo under a `test/` directory makes every citation a Test citation"]
     fn findings_do_not_depend_on_repo_location(model in arb_repo(), parent in arb_parent()) {
         let dir = tempfile::tempdir().unwrap();
         let baseline = dir.path().join("base").join("repo");
