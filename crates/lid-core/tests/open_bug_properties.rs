@@ -80,7 +80,7 @@ proptest! {
     }
 }
 
-// ── #70: near-miss spec lines are silently ignored ────────────────────
+// ── #70 (fixed): near-miss spec lines were silently ignored ───────────
 
 /// A way to bend a well-formed spec line into a near miss.
 #[derive(Debug, Clone, Copy)]
@@ -132,7 +132,6 @@ proptest! {
     /// A spec-shaped line in a specs file is either loaded as a spec or
     /// reported by `spec-id-format` at that line, never silently dropped.
     #[test]
-    #[ignore = "#70: near-miss spec lines are neither loaded nor reported"]
     fn spec_shaped_lines_parse_or_are_reported(
         model in arb_repo(),
         kind in arb_near_miss(),

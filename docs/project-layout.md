@@ -88,6 +88,8 @@ prefix: AUTH
 - [D] **AUTH-003**: biometric login is deferred to v2.
 ```
 
+A spec line must have exactly this form: `-`, a space, the marker, a space, the bold ID, then a colon and the text, starting at column 1. A line that is clearly meant as a spec but misses the form, such as `  - [x] **AUTH-004**: …` (indented), `- [X] …` or `- [x] **AUTH-004:** …`, is not loaded; `lidc check` reports it as a `spec-id-format` error.
+
 The `prefix:` field is optional. When present, `lidc check` (`spec-id-format` check) warns on any spec ID in that file whose prefix does not match.
 
 | Marker | Status |

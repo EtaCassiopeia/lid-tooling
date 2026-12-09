@@ -52,7 +52,7 @@ Pass one or more IDs (comma-separated) to `--only` to run a subset:
 | `schema` | Required fields, valid statuses, known segment references |
 | `dag` | No cycles in the `blocks` graph |
 | `coverage` | Every `[x]` spec has at least one `@spec` citation in source |
-| `spec-id-format` | Spec IDs match the expected pattern (a spec line with an invalid ID, such as `CORE-ABC` with no digit, is an error here rather than stopping the run); no duplicates |
+| `spec-id-format` | Spec IDs match the expected pattern (a spec line with an invalid ID, such as `CORE-ABC` with no digit, is an error here rather than stopping the run); a line meant as a spec that misses the `- [x] **ID**: text` form (indented, a `*` or `+` bullet, `[X]` or another unknown marker, a lower-case ID, `**ID:**`, text before the colon) is an error rather than silently skipped; no duplicates |
 | `spec-status-counts` | `[ ]` or `[D]` specs cited from code or tests (warning); mentions in docs do not count |
 | `orphan` | Every LLD and spec file is reachable from `index.yaml` |
 | `reverse-orphan` | Every `@spec` citation refers to a known spec ID |

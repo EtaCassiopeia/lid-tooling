@@ -129,6 +129,41 @@ fn malformed_spec_id_is_a_finding_not_a_load_error() {
 }
 
 #[test]
+fn near_miss_spec_line_is_an_error_at_its_line_and_not_a_duplicate() {
+    let dir = tempfile::tempdir().unwrap();
+    make_minimal_repo(dir.path(), "");
+    let specs = dir.path().join("docs/intent/auth/auth-specs.md");
+    let mut content = fs::read_to_string(&specs).unwrap();
+    content.push_str("  - [x] **AUTH-001**: indented copy of an existing spec\n");
+    fs::write(&specs, content).unwrap();
+
+    let output = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--json", "--root"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "stdout={:?}", output.stdout);
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(v["summary"]["findings"], 1, "{v}");
+    let f = &v["findings"][0];
+    assert_eq!(f["check"], "spec-id-format");
+    assert_eq!(f["severity"], "error");
+    assert_eq!(
+        f["message"],
+        "malformed spec line: the line is indented; it is not loaded as a spec"
+    );
+    assert_eq!(f["location"]["line"], 4);
+    assert!(
+        f["location"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("auth-specs.md"),
+        "{f}"
+    );
+}
+
+#[test]
 fn check_reports_reverse_orphan_with_exit_one() {
     let dir = tempfile::tempdir().unwrap();
     make_minimal_repo(dir.path(), "");
