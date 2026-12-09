@@ -188,6 +188,7 @@ mod tests {
                 implementing_artifacts: vec![],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             }]
         };
         LidRepo {
@@ -250,6 +251,7 @@ mod tests {
             implementing_artifacts: vec![],
             lld: None,
             prefix: None,
+            malformed: vec![],
         }];
         repo.citations = vec![
             SpecCitation {

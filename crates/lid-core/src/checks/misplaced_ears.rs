@@ -205,6 +205,7 @@ mod tests {
             implementing_artifacts: vec![],
             lld: None,
             prefix: None,
+            malformed: vec![],
         }];
         let r = repo(
             vec![doc(

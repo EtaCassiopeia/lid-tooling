@@ -133,6 +133,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- `lid-core`: `SpecFile` has a new public `malformed` field, so struct
+  literals need `malformed: vec![]`, and `parse_spec_file` now returns
+  `SpecFile` rather than `Result<SpecFile>`.
 - Editor diagnostics now match `lidc check` exactly. `coverage` on a spec
   line is a warning (was an error) and counts only test citations (was code
   or test), with the check's own message; the status-drift code is
@@ -167,6 +170,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- A spec line whose ID is invalid (`- [ ] **CORE-ABC**: …`, no digit) no
+  longer stops `lidc check` with exit 2, or leaves the language server and
+  MCP server without a repo. The line is not loaded as a spec; the
+  `spec-id-format` check reports it as an error at its file and line, and
+  every other check still runs.
 - `@spec` citations in shell scripts, ES modules, SQL, Terraform/HCL,
   Protocol Buffers, PHP, Elixir, Haskell, Dart, Lua, Scala scripts and
   sbt, Kotlin scripts, Groovy/Gradle, Clojure and Zig are now checked.

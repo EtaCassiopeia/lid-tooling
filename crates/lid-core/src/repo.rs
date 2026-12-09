@@ -77,8 +77,13 @@ impl LidRepo {
     /// - [`LidError::NotALidRepo`] when no `docs/arrows/index.yaml` is
     ///   reachable above `start`.
     /// - [`LidError::Io`] when a discovered file cannot be read.
-    /// - [`LidError::Yaml`] or [`LidError::Markdown`] when a discovered
-    ///   file is malformed.
+    /// - [`LidError::Yaml`] when a discovered YAML file is malformed.
+    ///
+    /// The content of Markdown files never fails discovery: a spec line
+    /// with an invalid ID is recorded in [`SpecFile::malformed`] and
+    /// reported by the `spec-id-format` check.
+    ///
+    /// [`SpecFile::malformed`]: crate::model::SpecFile::malformed
     pub fn discover(start: &Path) -> Result<Self> {
         let root = find_root(start)?;
         let index_path = root.join("docs").join("arrows").join("index.yaml");
@@ -631,7 +636,7 @@ arrows:
     }
 
     #[test]
-    fn discover_propagates_markdown_errors() {
+    fn discover_records_malformed_spec_lines_instead_of_failing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("docs/arrows")).unwrap();
@@ -641,14 +646,17 @@ arrows:
             "schema_version: 2\narrows: {}\n",
         )
         .unwrap();
-        // Spec line with a no-digit ID — must fail parsing.
+        // Spec line with a no-digit ID: recorded on the file, not fatal.
         fs::write(
             root.join("docs/intent/bad/bad-specs.md"),
             "- [x] **A-Z**: missing digit\n",
         )
         .unwrap();
-        let err = LidRepo::discover(root).unwrap_err();
-        assert!(matches!(err, LidError::Markdown { .. }), "got {err:?}");
+        let repo = LidRepo::discover(root).unwrap();
+        assert_eq!(repo.specs.len(), 1);
+        assert_eq!(repo.specs[0].specs, vec![]);
+        assert_eq!(repo.specs[0].malformed.len(), 1);
+        assert_eq!(repo.specs[0].malformed[0].line, 1);
     }
 
     mod owning {
@@ -666,6 +674,7 @@ arrows:
                 implementing_artifacts: vec![],
                 lld: None,
                 prefix: prefix.map(str::to_owned),
+                malformed: vec![],
             }
         }
 

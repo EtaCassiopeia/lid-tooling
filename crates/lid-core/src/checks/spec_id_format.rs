@@ -1,10 +1,12 @@
 //! Spec-ID format compliance / uniqueness check.
 //!
-//! Format validity is already enforced upstream — every `SpecId` in
-//! `repo.specs` passed `SpecId::parse` at load time. What remains for
-//! this check is the *uniqueness* clause from the methodology: spec
-//! IDs are stable and globally unique across the project. Two spec
-//! lines sharing an ID is a hard error.
+//! Format: a spec-shaped line whose ID fails `SpecId::parse` (no digit,
+//! say) is not loaded as a spec. The parser records it in
+//! `SpecFile::malformed`, and this check reports each one as an error,
+//! so one bad line never stops the other checks.
+//!
+//! Uniqueness: spec IDs are stable and globally unique across the
+//! project. Two spec lines sharing an ID is a hard error.
 //!
 //! Reuse-after-deletion detection (the same ID resurrected after a
 //! previous deletion) needs git history and lands with the Wave 3
@@ -37,8 +39,28 @@ impl Check for SpecIdFormatCheck {
             }
         }
 
-        // Prefix-consistency: if a spec file declares `prefix: P`, every ID must start with `{P}-`.
         let mut findings = Vec::new();
+        for spec_file in &repo.specs {
+            for bad in &spec_file.malformed {
+                findings.push(Finding {
+                    check: CheckId::SpecIdFormat,
+                    severity: Severity::Error,
+                    category: Category::Schema,
+                    message: format!("malformed spec line: {}", bad.reason),
+                    location: Some(Location {
+                        path: spec_file.path.clone(),
+                        line: Some(bad.line),
+                    }),
+                    spec: None,
+                    remediation: Some(
+                        "fix the spec ID so it matches `^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$` and contains a digit"
+                            .into(),
+                    ),
+                });
+            }
+        }
+
+        // Prefix-consistency: if a spec file declares `prefix: P`, every ID must start with `{P}-`.
         for spec_file in &repo.specs {
             if let Some(prefix) = &spec_file.prefix {
                 let expected = format!("{prefix}-");
@@ -111,7 +133,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::model::{ArrowIndex, SpecFile, SpecLine, SpecStatus, Unmapped};
+    use crate::model::{
+        ArrowIndex, MalformedSpecLine, MalformedSpecReason, SpecFile, SpecLine, SpecStatus,
+        Unmapped,
+    };
 
     fn spec_line(id: &str, line: usize) -> SpecLine {
         SpecLine {
@@ -132,6 +157,7 @@ mod tests {
                 implementing_artifacts: vec![],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             })
             .collect();
         LidRepo {
@@ -150,6 +176,68 @@ mod tests {
             citations: vec![],
             decision_docs: vec![],
         }
+    }
+
+    fn malformed(line: usize, id: &str) -> MalformedSpecLine {
+        MalformedSpecLine {
+            line,
+            text: format!("- [ ] **{id}**: x"),
+            reason: MalformedSpecReason::InvalidId {
+                id: id.into(),
+                detail: "must contain at least one digit".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn malformed_spec_line_is_an_error_at_its_location() {
+        let mut repo = make_repo(vec![("auth-specs.md", vec![spec_line("AUTH-001", 5)])]);
+        repo.specs[0].malformed.push(malformed(7, "AUTH-ABC"));
+        let findings = SpecIdFormatCheck.run(&repo);
+        assert_eq!(findings.len(), 1, "got {findings:?}");
+        let f = &findings[0];
+        assert_eq!(f.check, CheckId::SpecIdFormat);
+        assert_eq!(f.severity, Severity::Error);
+        assert_eq!(f.category, Category::Schema);
+        assert_eq!(f.spec, None);
+        assert_eq!(
+            f.location,
+            Some(Location {
+                path: PathBuf::from("/fake/root/docs/specs/auth-specs.md"),
+                line: Some(7),
+            })
+        );
+        assert!(f.message.contains("AUTH-ABC"), "{}", f.message);
+        assert!(f.message.contains("at least one digit"), "{}", f.message);
+        assert!(f.remediation.is_some());
+    }
+
+    #[test]
+    fn malformed_lines_in_each_file_are_reported_separately() {
+        let mut repo = make_repo(vec![
+            ("auth-specs.md", vec![spec_line("AUTH-001", 5)]),
+            ("billing-specs.md", vec![spec_line("BILL-001", 5)]),
+        ]);
+        repo.specs[0].malformed.push(malformed(6, "AUTH-ABC"));
+        repo.specs[1].malformed.push(malformed(6, "AUTH-ABC"));
+        let findings = SpecIdFormatCheck.run(&repo);
+        assert_eq!(findings.len(), 2, "got {findings:?}");
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.severity == Severity::Error && f.spec.is_none())
+        );
+        let paths: Vec<_> = findings
+            .iter()
+            .map(|f| f.location.as_ref().map(|l| l.path.clone()))
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                Some(PathBuf::from("/fake/root/docs/specs/auth-specs.md")),
+                Some(PathBuf::from("/fake/root/docs/specs/billing-specs.md")),
+            ]
+        );
     }
 
     #[test]
@@ -238,6 +326,7 @@ mod tests {
             implementing_artifacts: vec![],
             lld: None,
             prefix: Some("AUTH".to_owned()),
+            malformed: vec![],
         }];
         let repo = LidRepo {
             root_hld: None,
@@ -268,6 +357,7 @@ mod tests {
             implementing_artifacts: vec![],
             lld: None,
             prefix: Some("AUTH".to_owned()),
+            malformed: vec![],
         }];
         let repo = LidRepo {
             root_hld: None,

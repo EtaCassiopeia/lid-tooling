@@ -104,6 +104,7 @@ mod tests {
                 implementing_artifacts: vec![PathBuf::from("src/auth.rs")],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             }],
         );
 
@@ -133,6 +134,7 @@ mod tests {
                 implementing_artifacts: vec![PathBuf::from("src/auth.rs")],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             }],
         );
 
@@ -155,6 +157,7 @@ mod tests {
                 implementing_artifacts: vec![],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             }],
         );
 
@@ -176,6 +179,7 @@ mod tests {
                 implementing_artifacts: vec![abs_path.clone()],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             }],
         );
 
@@ -201,6 +205,7 @@ mod tests {
                 ],
                 lld: None,
                 prefix: None,
+                malformed: vec![],
             }],
         );
 

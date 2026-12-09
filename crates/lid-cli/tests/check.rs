@@ -109,6 +109,26 @@ fn check_reports_schema_error_with_exit_one() {
 }
 
 #[test]
+fn malformed_spec_id_is_a_finding_not_a_load_error() {
+    let dir = tempfile::tempdir().unwrap();
+    make_minimal_repo(dir.path(), "");
+    let specs = dir.path().join("docs/intent/auth/auth-specs.md");
+    let mut content = fs::read_to_string(&specs).unwrap();
+    content.push_str("- [ ] **CORE-ABC**: x\n");
+    fs::write(&specs, content).unwrap();
+
+    Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--root"])
+        .arg(dir.path())
+        .assert()
+        .code(1)
+        .stdout(contains("spec-id-format"))
+        .stdout(contains("CORE-ABC"))
+        .stdout(contains("at least one digit"));
+}
+
+#[test]
 fn check_reports_reverse_orphan_with_exit_one() {
     let dir = tempfile::tempdir().unwrap();
     make_minimal_repo(dir.path(), "");
