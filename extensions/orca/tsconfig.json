@@ -7,8 +7,8 @@
     "moduleResolution": "Bundler",
     "isolatedModules": true,
     "skipLibCheck": true,
-    "lib": ["ES2022"],
-    "typeRoots": ["./.orca/types", "../vscode/node_modules/@types"],
+    "lib": ["ES2023"],
+    "typeRoots": ["./.orca/types", "./node_modules/@types"],
     "types": ["orca", "orca-host", "orca-worker", "orca-testing", "node"]
   },
   "include": ["src"]

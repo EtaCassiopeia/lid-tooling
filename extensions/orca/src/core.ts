@@ -1,8 +1,21 @@
-// The plugin worker's behaviour, with everything that touches the disk or runs
-// lidc passed in as `Deps` so it can be tested against Orca's mock host.
+// The plugin worker's behaviour, with everything that touches the disk or starts lid-lsp
+// passed in as `Deps` so it can be tested against Orca's mock host.
+//
+// The Navigator page (extensions/navigator-ui) talks to the worker through one handled request,
+// `navigator.bridge`, carrying the page's bridge envelope; the worker answers it, forwarding
+// `lsp` messages to the lid-lsp it runs for the focused workspace. Only small messages go the
+// other way through `navigator.changed`, since Orca limits what a worker may post.
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { type CheckRun, statusItem } from './check'
+import { type StatusInput, statusItem } from './check'
+import { type Server, supportsNavigator } from './server'
+
+export type StartResult =
+  | { kind: 'started'; server: Server }
+  /** No `lid-lsp` on PATH. */
+  | { kind: 'missing' }
+  | { kind: 'failed'; message: string }
 
 export type Deps = {
   /** How long to wait for a burst of changes to settle before acting on it. */
@@ -11,11 +24,10 @@ export type Deps = {
   hasIndex(root: string): boolean
   /** Is this an existing regular file? */
   isFile(file: string): boolean
-  /** The navigator's GraphPayload for a LID project (JSON). May throw. */
-  buildGraph(root: string): unknown
-  /** A segment's arrow doc, relative to `docs/arrows/`. */
-  detailFile(root: string, segmentId: string): string
-  runCheck(root: string): Promise<CheckRun>
+  /** The canonical path of an existing file or folder. Throws when it does not exist. */
+  realpath(file: string): string
+  /** Starts lid-lsp for `root` and runs the initialize handshake. */
+  startServer(root: string): Promise<StartResult>
   /** Calls `onChange` when index.yaml or anything under docs/intent/ changes, and `onLost` once
    *  if it can no longer watch (the folder went away). Throws when it cannot start. */
   watch(root: string, onChange: () => void, onLost: () => void): { dispose(): void }
@@ -23,15 +35,47 @@ export type Deps = {
 
 const STATUS_ID = 'lid-check'
 
+export const MISSING_MESSAGE =
+  'lid-lsp is not on PATH. Install it (brew install lid-tooling, or install.sh --lsp) and restart Orca.'
+export const UNSUPPORTED_MESSAGE = 'This lid-lsp does not support the Navigator; update lid-tooling.'
+
 type Workspace = { workspaceId: string; root: string }
 type Resolved = { ok: true; workspace: Workspace } | { ok: false; notice: string }
 
-function reason(error: unknown): string {
+/** What the page sends: the bridge envelope of extensions/navigator-ui/README.md. */
+type PageMessage = { type?: unknown; id?: unknown; method?: unknown; params?: unknown; path?: unknown }
+
+/** What the worker answers or posts to the page. */
+type HostMessage =
+  | { type: 'lspResult'; id: number; result: unknown }
+  | { type: 'lspError'; id: number; message: string }
+  | { type: 'graphChanged' }
+  | { type: 'serverUnavailable'; message: string }
+
+type Ensured = { ok: true; server: Server; root: string } | { ok: false; message: string }
+
+/** One lid-lsp, for one workspace root, from the moment it is asked for until it stops. */
+type Session = { root: string; ready: Promise<Ensured>; settled: Ensured | undefined; stopped: boolean }
+
+export function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
 function refuse(message: string): Error {
   return Object.assign(new Error(message), { code: 'invalid_params' })
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The requests the page may send to lid-lsp, with the parameter shapes it sends them with. */
+function allowed(method: string, params: unknown): boolean {
+  if (method === 'lid/graph') return isRecord(params)
+  if (method === 'workspace/executeCommand') {
+    return isRecord(params) && typeof params.command === 'string' && Array.isArray(params.arguments)
+  }
+  return false
 }
 
 /** `file` relative to `root` with `/` separators, or undefined when it is not inside it. */
@@ -45,8 +89,13 @@ export function insideWorkspace(root: string, file: string): string | undefined 
 /** Wires the worker up and returns the function that tears it down. */
 export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
   let watching: { root: string; dispose(): void } | undefined
+  let session: Session | undefined
+  // Follows focus: only the newest sync may act, since workspace.list can be slow.
+  let newestSync = 0
   let stopped = false
   const timers = new Set<ReturnType<typeof setTimeout>>()
+
+  const log = (error: unknown): void => orca.log(`LID: ${reason(error)}`)
 
   /** Runs `action` once, `debounceMs` after the last call. Failures are logged, never thrown. */
   function debounced(action: () => Promise<void>): () => void {
@@ -60,7 +109,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
       timer = setTimeout(() => {
         timers.delete(timer!)
         timer = undefined
-        action().catch((error: unknown) => orca.log(`LID: ${reason(error)}`))
+        action().catch(log)
       }, deps.debounceMs)
       timers.add(timer)
     }
@@ -104,40 +153,191 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
       orca.log(`LID: stopped watching ${root}; the view refreshes when it is next opened.`)
     }
     try {
-      watching = { root, dispose: deps.watch(root, onFilesChanged, onLost).dispose }
+      watching = { root, dispose: deps.watch(root, scheduleReload, onLost).dispose }
     } catch (error) {
       orca.log(`LID: cannot watch ${root}: ${reason(error)}`)
     }
   }
 
-  // Checks overlap (lidc can outlast the debounce); only the newest may write the status item.
-  let newestCheck = 0
-
-  async function check(): Promise<void> {
-    const mine = ++newestCheck
-    const superseded = (): boolean => stopped || mine !== newestCheck
-    const resolved = await resolve()
-    if (superseded()) return
-    watch(resolved.ok ? resolved.workspace.root : undefined)
-    if (!resolved.ok) {
-      await orca.host.call('statusBar.update', { id: STATUS_ID, visible: false })
-      return
-    }
-    let run: CheckRun
-    try {
-      run = await deps.runCheck(resolved.workspace.root)
-    } catch (error) {
-      run = { kind: 'failed', message: reason(error) }
-    }
-    if (superseded()) return
-    await orca.host.call('statusBar.update', { id: STATUS_ID, visible: true, ...statusItem(run) })
+  async function showStatus(input: StatusInput | undefined): Promise<void> {
+    if (stopped) return
+    const item = input === undefined ? undefined : statusItem(input)
+    await orca.host.call(
+      'statusBar.update',
+      item === undefined ? { id: STATUS_ID, visible: false } : { id: STATUS_ID, visible: true, ...item }
+    )
   }
 
-  const scheduleCheck = debounced(check)
-  const onFilesChanged = debounced(async () => {
-    orca.panels.post('navigator.changed', { type: 'refresh' })
-    await check()
+  function tellPage(message: HostMessage): void {
+    if (!stopped) orca.panels.post('navigator.changed', message)
+  }
+
+  function stopSession(): void {
+    const current = session
+    session = undefined
+    if (current === undefined) return
+    current.stopped = true
+    // A start still running is stopped when it arrives (see `start`).
+    if (current.settled?.ok === true) current.settled.server.dispose().catch(log)
+  }
+
+  async function start(mine: Session): Promise<Ensured> {
+    let result: StartResult
+    try {
+      result = await deps.startServer(mine.root)
+    } catch (error) {
+      result = { kind: 'failed', message: reason(error) }
+    }
+    if (mine.stopped || stopped) {
+      if (result.kind === 'started') result.server.dispose().catch(log)
+      return { ok: false, message: 'The focused workspace changed.' }
+    }
+    const fail = (message: string, status: StatusInput): Ensured => {
+      mine.settled = { ok: false, message }
+      showStatus(status).catch(log)
+      return mine.settled
+    }
+    if (result.kind === 'missing') return fail(MISSING_MESSAGE, { kind: 'missing' })
+    if (result.kind === 'failed') {
+      const message = `Could not start lid-lsp: ${result.message}`
+      return fail(message, { kind: 'failed', message })
+    }
+
+    const { server } = result
+    if (!supportsNavigator(server.capabilities)) {
+      server.dispose().catch(log)
+      return fail(UNSUPPORTED_MESSAGE, { kind: 'unsupported' })
+    }
+    server.onNotification((method, params) => {
+      if (session !== mine) return
+      if (method === 'lid/graphChanged') tellPage({ type: 'graphChanged' })
+      else if (method === 'lid/checkSummary') showStatus({ kind: 'summary', summary: params }).catch(log)
+    })
+    server.onClose((message) => {
+      // Ends its input too, so a process that is still running stops (closed on a bad frame).
+      server.dispose().catch(log)
+      if (session !== mine) return
+      session = undefined
+      mine.stopped = true
+      orca.log(`LID: ${message}`)
+      tellPage({ type: 'serverUnavailable', message })
+      showStatus({ kind: 'failed', message }).catch(log)
+    })
+    mine.settled = { ok: true, server, root: mine.root }
+    return mine.settled
+  }
+
+  /** The lid-lsp for `root`, started if need be. A failed start is tried again only with `retry`. */
+  function ensure(root: string, retry: boolean): Promise<Ensured> {
+    if (session !== undefined && session.root === root) {
+      const failed = session.settled !== undefined && !session.settled.ok
+      if (!(retry && failed)) return session.ready
+    }
+    stopSession()
+    const mine: Session = { root, ready: Promise.resolve({ ok: false, message: '' }), settled: undefined, stopped: false }
+    session = mine
+    mine.ready = start(mine)
+    return mine.ready
+  }
+
+  /** The server for the focused workspace, or why there is none. Arms the watcher on the way. */
+  async function serverForFocus(retry: boolean): Promise<Ensured> {
+    const generation = newestSync
+    const resolved = await resolve()
+    if (stopped) return { ok: false, message: 'The LID plugin stopped.' }
+    // A workspace change while resolving: that focus is stale, and sync() owns the switch.
+    if (generation !== newestSync) return { ok: false, message: 'The focused workspace changed.' }
+    if (!resolved.ok) return { ok: false, message: resolved.notice }
+    watch(resolved.workspace.root)
+    return ensure(resolved.workspace.root, retry)
+  }
+
+  async function sync(tell: boolean): Promise<void> {
+    const mine = ++newestSync
+    const resolved = await resolve()
+    if (stopped || mine !== newestSync) return
+    if (!resolved.ok) {
+      stopSession()
+      watch(undefined)
+      await showStatus(undefined)
+      if (tell) tellPage({ type: 'serverUnavailable', message: resolved.notice })
+      return
+    }
+    watch(resolved.workspace.root)
+    const ensured = await ensure(resolved.workspace.root, false)
+    if (!tell || stopped || mine !== newestSync) return
+    tellPage(ensured.ok ? { type: 'graphChanged' } : { type: 'serverUnavailable', message: ensured.message })
+  }
+
+  const scheduleSync = debounced(() => sync(true))
+
+  // lid-lsp does not watch files itself: it reloads on didChangeWatchedFiles, whatever it names.
+  const scheduleReload = debounced(async () => {
+    const ensured = await serverForFocus(false)
+    if (!ensured.ok) return
+    const uri = pathToFileURL(path.join(ensured.root, 'docs', 'arrows', 'index.yaml')).href
+    ensured.server.notify('workspace/didChangeWatchedFiles', { changes: [{ uri, type: 2 }] })
   })
+
+  /** `file` relative to `root`. lid-lsp reports canonical paths, and Orca's folder may not be
+   *  one (a symlink on the way, /tmp on macOS), so the canonical root is tried as well. */
+  function relativeToWorkspace(root: string, file: string): string | undefined {
+    const direct = insideWorkspace(root, file)
+    if (direct !== undefined) return direct
+    try {
+      return insideWorkspace(deps.realpath(root), file)
+    } catch {
+      // The folder is gone: nothing in it can be opened.
+      return undefined
+    }
+  }
+
+  async function answer(input: unknown): Promise<HostMessage | null> {
+    const message: PageMessage = isRecord(input) ? input : {}
+    switch (message.type) {
+      case 'ready': {
+        const ensured = await serverForFocus(true)
+        return ensured.ok ? { type: 'graphChanged' } : { type: 'serverUnavailable', message: ensured.message }
+      }
+      case 'lsp': {
+        const { id, method, params } = message
+        if (typeof id !== 'number' || typeof method !== 'string') {
+          throw refuse('An lsp message needs a numeric id and a method.')
+        }
+        if (!allowed(method, params)) {
+          return { type: 'lspError', id, message: `${method} is not allowed from the Navigator.` }
+        }
+        const ensured = await serverForFocus(false)
+        if (!ensured.ok) return { type: 'lspError', id, message: ensured.message }
+        try {
+          const result = await ensured.server.request(method, params)
+          // Through JSON: Orca's bridge refuses an answer with undefined fields.
+          return { type: 'lspResult', id, result: JSON.parse(JSON.stringify(result ?? null)) as unknown }
+        } catch (error) {
+          return { type: 'lspError', id, message: reason(error) }
+        }
+      }
+      case 'openFile': {
+        if (typeof message.path !== 'string') break
+        const resolved = await resolve()
+        if (!resolved.ok) throw refuse(resolved.notice)
+        const { workspaceId, root } = resolved.workspace
+        try {
+          const relative = relativeToWorkspace(root, message.path)
+          if (relative === undefined) throw refuse(`${message.path} is outside the workspace.`)
+          if (!deps.isFile(path.join(root, relative))) throw refuse(`${relative} does not exist.`)
+          // editor.open has no line parameter, so a spec opens at the top of its file.
+          await orca.host.call('editor.open', { workspaceId, path: relative })
+        } catch (error) {
+          // The page shows nothing for a file it could not open; the log says why.
+          orca.log(`LID: could not open ${message.path}: ${reason(error)}`)
+          throw error
+        }
+        return null
+      }
+    }
+    throw refuse('Unknown Navigator message.')
+  }
 
   // The lidc check terminal this worker last opened in each workspace, by id rather than by
   // title: titles are not unique, and Orca lets a plugin close any terminal of the focused
@@ -177,62 +377,23 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
   }
 
   const disposables = [
-    orca.panels.handle('navigator.state', async () => {
-      const resolved = await resolve()
-      watch(resolved.ok ? resolved.workspace.root : undefined)
-      if (!resolved.ok) return { type: 'notice', message: resolved.notice }
-      try {
-        // Through JSON: the builder leaves absent fields as `undefined`, which Orca's bridge refuses.
-        const payload: unknown = JSON.parse(JSON.stringify(deps.buildGraph(resolved.workspace.root)))
-        return { type: 'graph', payload }
-      } catch (error) {
-        return { type: 'notice', message: `LID: could not read the project: ${reason(error)}` }
-      }
-    }),
-
-    orca.panels.handle('navigator.open', async (input) => {
-      const message = (typeof input === 'object' && input !== null ? input : {}) as {
-        type?: unknown
-        path?: unknown
-        segmentId?: unknown
-      }
-      const resolved = await resolve()
-      if (!resolved.ok) throw refuse(resolved.notice)
-      const { workspaceId, root } = resolved.workspace
-
-      let file: string
-      if (message.type === 'openFile' && typeof message.path === 'string') {
-        file = message.path
-      } else if (message.type === 'open' && typeof message.segmentId === 'string') {
-        file = path.join(root, 'docs', 'arrows', deps.detailFile(root, message.segmentId))
-      } else {
-        throw refuse('The LID plugin for Orca cannot edit the project; use lidc or an agent with lid-mcp.')
-      }
-
-      const relative = insideWorkspace(root, file)
-      if (relative === undefined) throw refuse(`${file} is outside the workspace.`)
-      if (!deps.isFile(path.join(root, relative))) throw refuse(`${relative} does not exist.`)
-      // editor.open has no line parameter, so a spec opens at the top of its file.
-      await orca.host.call('editor.open', { workspaceId, path: relative })
-      return null
-    }),
+    orca.panels.handle('navigator.bridge', answer),
 
     orca.events.on('workspace.changed', () => {
-      orca.panels.post('navigator.changed', { type: 'refresh' })
-      scheduleCheck()
+      scheduleSync()
     }),
 
     // Observe only: returning nothing lets the save and the tool call go on untouched.
     orca.hooks.on('editor.save.before', () => {
-      scheduleCheck()
+      scheduleReload()
     }),
     orca.hooks.on('agent.tool.after', () => {
-      scheduleCheck()
+      scheduleReload()
     }),
-    // Chat agents fire no tool hooks; they only report status. Re-check when an agent
+    // Chat agents fire no tool hooks; they only report status. Reload when an agent
     // stops (done, blocked, waiting) rather than on every update while it works.
     orca.events.on('agent.status.changed', (event) => {
-      if (event.state !== 'working') scheduleCheck()
+      if (event.state !== 'working') scheduleReload()
     }),
 
     orca.commands.register('lid.check', () => {
@@ -242,7 +403,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
         const resolved = await resolve()
         if (!resolved.ok) return resolved.notice
         await openCheckTerminal(resolved.workspace.workspaceId)
-        scheduleCheck()
+        // Picks up changes the watcher and hooks did not see, such as source files edited elsewhere.
+        scheduleReload()
         return 'Running lidc check in a terminal.'
       })
       pressQueue = run.catch(() => undefined)
@@ -250,12 +412,13 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
     })
   ]
 
-  scheduleCheck()
+  sync(false).catch(log)
 
   return () => {
     stopped = true
     for (const timer of timers) clearTimeout(timer)
     timers.clear()
+    stopSession()
     watching?.dispose()
     watching = undefined
     for (const disposable of disposables) disposable.dispose()

@@ -70,17 +70,19 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: extensions/vscode/package-lock.json
+          cache-dependency-path: |
+            extensions/orca/package-lock.json
+            extensions/navigator-ui/package-lock.json
 
-      # The plugin builds with the VS Code extension's toolchain and shares its navigator sources.
       - name: Install the build toolchain
-        working-directory: extensions/vscode
+        working-directory: extensions/orca
         run: npm ci
 
+      # Builds the shared Navigator page in ../navigator-ui first.
       - name: dist/ is up to date
         working-directory: extensions/orca
         run: |
-          node build.mjs
+          npm run build
           git diff --exit-code -- dist || {
             echo "::error::extensions/orca/dist is stale: run 'npm run build' in extensions/orca and commit the result"
             exit 1
@@ -99,7 +101,7 @@ jobs:
         working-directory: extensions/orca
         run: |
           "$ORCA" plugin types .
-          ../vscode/node_modules/.bin/tsc -p .
+          ./node_modules/.bin/tsc -p .
 
       - name: Server command matches the lid-mcp binary
         run: |
