@@ -181,6 +181,17 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- An arrow doc's `## References` heading such as `### Tests / Evals`,
+  `### Tests / Build checks` or `### Code (owned artifacts)` (upstream LID
+  uses these in most of its arrow docs) had every bullet under it dropped and
+  an `arrow-doc-structure` info finding. A heading that starts with `HLD`,
+  `LLD`, `EARS`, `Tests` or `Code` now counts as that section, whatever
+  description follows; case still matters, and a heading that names two
+  sections (`### Tests / Code`) is still unrecognised. Files listed under
+  these headings are now checked by `reference-coherence`, so a listed path
+  that does not exist becomes an error, and the info findings for them go
+  away. `lid_core::model::reference_section` gives the section a heading
+  names.
 - A line in a `*-specs.md` file that is meant as a spec but misses the
   `- [x] **ID**: text` form (indented, a `*` or `+` bullet, `-[x]`, `[X]` or
   another unknown marker, a lower-case ID, the colon inside the bold, text

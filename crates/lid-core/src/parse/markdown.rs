@@ -26,8 +26,8 @@ use regex::Regex;
 
 use crate::error::{LidError, Result};
 use crate::model::{
-    ArrowDoc, ArrowReferences, DecisionDoc, DecisionRow, DecisionScope, KNOWN_REFERENCE_SECTIONS,
-    LldDoc, MalformedSpecLine, MalformedSpecReason, SpecFile, SpecId, SpecLine, SpecStatus,
+    ArrowDoc, ArrowReferences, DecisionDoc, DecisionRow, DecisionScope, LldDoc, MalformedSpecLine,
+    MalformedSpecReason, SpecFile, SpecId, SpecLine, SpecStatus, reference_section,
 };
 
 /// Matches `- [x] **AUTH-001**: text` and its `[ ]`/`[D]` variants.
@@ -543,9 +543,12 @@ pub fn load_arrow_doc(path: &Path) -> Result<ArrowDoc> {
 /// Parse an arrow detail doc from an in-memory string.
 ///
 /// Captures bullets under `## References` grouped by `### {Kind}`
-/// subheading (`HLD`, `LLD`, `EARS`, `Tests`, `Code`). Unknown subsection
-/// names are ignored so that future additions to the methodology don't
-/// fail parsing. Bullet text is collected from all inline events (plain
+/// subheading (`HLD`, `LLD`, `EARS`, `Tests`, `Code`). A heading that starts
+/// with one of these and goes on with a description, such as
+/// `### Tests / Evals`, counts as that section (see [`reference_section`]).
+/// Bullets under any other heading are dropped and the heading is recorded
+/// in `unrecognized_reference_sections`, so that future additions to the
+/// methodology don't fail parsing. Bullet text is collected from all inline events (plain
 /// text, inline code) so that both `` `path.md` `` and `path.md §Section`
 /// forms are preserved verbatim for later path resolution.
 #[must_use]
@@ -554,7 +557,7 @@ pub fn parse_arrow_doc(content: &str, source_path: &Path) -> ArrowDoc {
     let mut refs = ArrowReferences::default();
     let mut unrecognized: Vec<String> = Vec::new();
     let mut in_references = false;
-    let mut h3_name = String::new();
+    let mut section: Option<&'static str> = None;
     let mut collecting_heading: Option<HeadingLevel> = None;
     let mut heading_buf = String::new();
     let mut in_item = false;
@@ -573,15 +576,15 @@ pub fn parse_arrow_doc(content: &str, source_path: &Path) -> ArrowDoc {
                 match level {
                     HeadingLevel::H2 => {
                         in_references = text == "References";
-                        h3_name.clear();
+                        section = None;
                     }
                     HeadingLevel::H3 if in_references => {
-                        if !KNOWN_REFERENCE_SECTIONS.contains(&text.as_str()) {
-                            unrecognized.push(text.clone());
+                        section = reference_section(&text);
+                        if section.is_none() {
+                            unrecognized.push(text);
                         }
-                        h3_name = text;
                     }
-                    HeadingLevel::H3 => h3_name.clear(),
+                    HeadingLevel::H3 => section = None,
                     _ => {}
                 }
             }
@@ -595,12 +598,12 @@ pub fn parse_arrow_doc(content: &str, source_path: &Path) -> ArrowDoc {
             Event::End(TagEnd::Item) if in_item => {
                 let bullet = item_buf.trim().to_owned();
                 if !bullet.is_empty() {
-                    match h3_name.as_str() {
-                        "HLD" => refs.hld.push(bullet),
-                        "LLD" => refs.lld.push(bullet),
-                        "EARS" => refs.ears.push(bullet),
-                        "Tests" => refs.tests.push(bullet),
-                        "Code" => refs.code.push(bullet),
+                    match section {
+                        Some("HLD") => refs.hld.push(bullet),
+                        Some("LLD") => refs.lld.push(bullet),
+                        Some("EARS") => refs.ears.push(bullet),
+                        Some("Tests") => refs.tests.push(bullet),
+                        Some("Code") => refs.code.push(bullet),
                         _ => {}
                     }
                 }
@@ -673,7 +676,8 @@ fn looks_like_path(s: &str) -> bool {
 /// One path in an arrow doc's `## References`, with its position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArrowRefSpan {
-    /// The `###` subsection: `HLD`, `LLD`, `EARS`, `Tests` or `Code`.
+    /// The section its `###` heading names: `HLD`, `LLD`, `EARS`, `Tests`
+    /// or `Code`, never the heading's own wording.
     pub section: String,
     /// The bullet as [`parse_arrow_doc`] records it.
     pub raw: String,
@@ -685,12 +689,13 @@ pub struct ArrowRefSpan {
 
 /// The path of every reference bullet under `## References` in an arrow
 /// doc, with its byte range in `content`: the same bullets
-/// [`parse_arrow_doc`] records, in the known `###` subsections only.
+/// [`parse_arrow_doc`] records, in the `###` subsections that name a
+/// section only.
 #[must_use]
 pub fn arrow_reference_spans(content: &str) -> Vec<ArrowRefSpan> {
     let mut out = Vec::new();
     let mut in_references = false;
-    let mut h3_name = String::new();
+    let mut section: Option<&'static str> = None;
     let mut collecting_heading = false;
     let mut heading_buf = String::new();
     // The item's source range, its text as `parse_arrow_doc` builds it, and
@@ -714,10 +719,10 @@ pub fn arrow_reference_spans(content: &str) -> Vec<ArrowRefSpan> {
                 match level {
                     HeadingLevel::H2 => {
                         in_references = text == "References";
-                        h3_name.clear();
+                        section = None;
                     }
-                    HeadingLevel::H3 if in_references => h3_name = text,
-                    HeadingLevel::H3 => h3_name.clear(),
+                    HeadingLevel::H3 if in_references => section = reference_section(&text),
+                    HeadingLevel::H3 => section = None,
                     _ => {}
                 }
             }
@@ -727,9 +732,9 @@ pub fn arrow_reference_spans(content: &str) -> Vec<ArrowRefSpan> {
                 let Some((source, buf, code)) = item.take() else {
                     continue;
                 };
-                if !KNOWN_REFERENCE_SECTIONS.contains(&h3_name.as_str()) {
+                let Some(section) = section else {
                     continue;
-                }
+                };
                 let raw = buf.trim();
                 let Some(path) = arrow_ref_path(raw) else {
                     continue;
@@ -744,7 +749,7 @@ pub fn arrow_reference_spans(content: &str) -> Vec<ArrowRefSpan> {
                 };
                 let start = within.start + at;
                 out.push(ArrowRefSpan {
-                    section: h3_name.clone(),
+                    section: section.to_owned(),
                     raw: raw.to_owned(),
                     path: path.to_owned(),
                     byte_range: start..start + path.len(),
@@ -1577,6 +1582,82 @@ prefix: CORE
         assert_eq!(d.references.lld.len(), 1);
         // Unknown subsection's bullets are silently dropped.
         assert!(d.references.hld.is_empty(), "{:?}", d.references.hld);
+    }
+
+    #[test]
+    fn arrow_doc_reads_headings_with_a_description_as_their_section() {
+        let content = "\
+## References
+
+### Tests / Evals
+
+- evals/core.json
+
+### Code (site sources)
+
+- site/index.html
+";
+        let d = arrow(content);
+        assert_eq!(d.references.tests, vec!["evals/core.json".to_owned()]);
+        assert_eq!(d.references.code, vec!["site/index.html".to_owned()]);
+        assert_eq!(d.unrecognized_reference_sections, Vec::<String>::new());
+    }
+
+    #[test]
+    fn arrow_doc_appends_a_variant_section_to_the_exact_one() {
+        let content = "\
+## References
+
+### Tests
+- tests/a.rs
+
+### Tests / Evals
+- evals/b.json
+";
+        let d = arrow(content);
+        assert_eq!(
+            d.references.tests,
+            vec!["tests/a.rs".to_owned(), "evals/b.json".to_owned()]
+        );
+    }
+
+    #[test]
+    fn arrow_doc_drops_ambiguous_and_unknown_headings_and_records_them() {
+        let content = "\
+## References
+
+### Tests / Code
+- src/both.rs
+
+### Parent
+- docs/parent.md
+
+### tests
+- tests/lower.rs
+";
+        let d = arrow(content);
+        assert_eq!(d.references, ArrowReferences::default());
+        assert_eq!(
+            d.unrecognized_reference_sections,
+            vec![
+                "Tests / Code".to_owned(),
+                "Parent".to_owned(),
+                "tests".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn reference_spans_under_a_variant_heading_carry_the_canonical_section() {
+        let content = "## References\n\n### Tests / Evals\n- evals/core.json\n\n### Other\n- docs/other.md\n\n### Tests / Code\n- src/both.rs\n";
+        let spans = arrow_reference_spans(content);
+        let got: Vec<(&str, &str)> = spans
+            .iter()
+            .map(|s| (s.section.as_str(), s.path.as_str()))
+            .collect();
+        assert_eq!(got, vec![("Tests", "evals/core.json")]);
+        let at = content.find("evals/core.json").unwrap();
+        assert_eq!(spans[0].byte_range, at..at + "evals/core.json".len());
     }
 
     // ── LLD parser ─────────────────────────────────────────────────────
