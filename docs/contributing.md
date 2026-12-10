@@ -112,14 +112,15 @@ lid-tooling is versioned independently of the LID methodology.
 |---|---|
 | 0.4.x | 2 |
 
-Patch releases are tooling fixes with no schema change. All crates, the VS Code extension and the IntelliJ plugin share one version. The Orca plugin manifest keeps its own `version`.
+Patch releases are tooling fixes with no schema change. All crates, the VS Code extension, the IntelliJ plugin and the Orca plugin share one version. CI fails when the version in `orca-plugin.json`, `extensions/vscode/package.json` or `build.gradle.kts` differs from `Cargo.toml`.
 
 ## Releasing
 
 1. Bump the version in:
     - `Cargo.toml` (`[workspace.package]`) and `Cargo.lock` (run `cargo build` to update it);
     - `extensions/intellij/build.gradle.kts`;
-    - `extensions/vscode/package.json` and `extensions/vscode/package-lock.json`.
+    - `extensions/vscode/package.json` and `extensions/vscode/package-lock.json`;
+    - `extensions/orca/orca-plugin.json`.
 2. Add a section for the version to `CHANGELOG.md`.
 3. Merge that to `main`.
 4. Tag the merge commit and push the tag:
@@ -129,7 +130,7 @@ Patch releases are tooling fixes with no schema change. All crates, the VS Code 
     git push origin v0.4.1
     ```
 
-The tag drives everything else. The workflow also stamps the tag's version into `Cargo.toml`, `package.json` and `build.gradle.kts` before building, so the artifacts carry the tag's version even if a bump was missed; the committed files should still match.
+The tag drives everything else. The workflow also stamps the tag's version into `Cargo.toml`, `package.json` and `build.gradle.kts` before building, so the artifacts carry the tag's version even if a bump was missed; the committed files should still match. The Orca manifest is not stamped: the plugin is installed from the repository, not from a release artifact, so its committed version is the one Orca shows.
 
 ### Release pipeline
 
