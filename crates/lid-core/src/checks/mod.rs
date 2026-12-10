@@ -13,6 +13,7 @@ pub mod arrow_doc_structure;
 pub mod coverage;
 pub mod dag;
 pub mod decisions_structure;
+pub mod explain;
 pub mod implementing_artifacts;
 pub mod lld_decisions;
 pub mod misplaced_ears;

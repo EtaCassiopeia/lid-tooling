@@ -111,6 +111,15 @@ impl SpecId {
         }
         Ok(Self(value.to_owned()))
     }
+
+    /// The prefix of the ID: everything before its trailing numeric group,
+    /// so `TASK-TRACKER-001` has prefix `TASK-TRACKER`. `None` when the last
+    /// group is not all digits (`X1-A`).
+    #[must_use]
+    pub fn prefix(&self) -> Option<&str> {
+        let (prefix, number) = self.0.rsplit_once('-')?;
+        (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(prefix)
+    }
 }
 
 impl_id_boilerplate!(SpecId);
@@ -378,5 +387,22 @@ mod tests {
             let _ = GitSha::parse(&s);
             let _ = SegmentId::parse(&s);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod prefix_tests {
+    use super::SpecId;
+
+    #[test]
+    fn prefix_is_everything_before_the_numeric_tail() {
+        assert_eq!(SpecId::parse("TASK-001").unwrap().prefix(), Some("TASK"));
+        assert_eq!(
+            SpecId::parse("TASK-TRACKER-001").unwrap().prefix(),
+            Some("TASK-TRACKER")
+        );
+        assert_eq!(SpecId::parse("AUTH-1").unwrap().prefix(), Some("AUTH"));
+        assert_eq!(SpecId::parse("X1-A").unwrap().prefix(), None);
     }
 }

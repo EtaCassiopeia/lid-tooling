@@ -45,6 +45,22 @@ impl SpecStatus {
     }
 }
 
+impl std::str::FromStr for SpecStatus {
+    type Err = String;
+
+    /// Parse `open`, `implemented` or `deferred`, as `as_str` prints them.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "open" => Ok(Self::Open),
+            "implemented" => Ok(Self::Implemented),
+            "deferred" => Ok(Self::Deferred),
+            other => Err(format!(
+                "unknown status `{other}`: expected open, implemented or deferred"
+            )),
+        }
+    }
+}
+
 impl std::fmt::Display for SpecStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
