@@ -58,32 +58,36 @@ pub async fn lid_append_to_design_doc(
     input: AppendToDesignDocInput,
 ) -> Result<String, ErrorData> {
     let seg = input.segment_id.to_lowercase();
+    let id = SegmentId::parse(&seg)
+        .map_err(|e| McpToolError::InvalidSegmentId(format!("'{seg}': {e}")))
+        .map_err(ErrorData::from)?;
 
-    // Derive the design doc path: use the segment's parent (if any) so that
-    // child segments in a nested layout are found at
-    // docs/intent/{parent}/{seg}/{seg}-design.md instead of the flat path.
+    // Append to the segment's existing design doc wherever it sits; only when
+    // there is none, create it where the scaffold would, under its parent.
     let design_path: PathBuf = {
         let repo = registry
             .load(&input.project_root)
             .await
             .map_err(ErrorData::from)?;
-        let parent = SegmentId::parse(&seg)
-            .ok()
-            .and_then(|id| repo.index.arrows.get(&id))
-            .and_then(|s| s.parent.as_ref())
-            .map(|p| p.as_ref().to_owned());
-        match parent.as_deref() {
-            Some(p) => Path::new(&input.project_root)
-                .join("docs")
-                .join("intent")
-                .join(p)
-                .join(&seg)
-                .join(format!("{seg}-design.md")),
-            None => Path::new(&input.project_root)
-                .join("docs")
-                .join("intent")
-                .join(&seg)
-                .join(format!("{seg}-design.md")),
+        match repo.segment_design_docs(&seg).as_slice() {
+            [doc] => repo.root.join(&doc.path),
+            [] => {
+                let intent = repo.root.join("docs").join("intent");
+                let dir = match repo.index.arrows.get(&id).and_then(|s| s.parent.as_ref()) {
+                    Some(p) => intent.join(p.as_ref()).join(&seg),
+                    None => intent.join(&seg),
+                };
+                dir.join(format!("{seg}-design.md"))
+            }
+            docs => {
+                let mut paths: Vec<String> =
+                    docs.iter().map(|d| d.path.display().to_string()).collect();
+                paths.sort();
+                return Err(ErrorData::from(McpToolError::InvalidInput(format!(
+                    "segment '{seg}' has more than one design doc: {}",
+                    paths.join(", ")
+                ))));
+            }
         }
     };
 
