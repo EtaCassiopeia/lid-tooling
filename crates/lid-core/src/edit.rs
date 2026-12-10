@@ -31,6 +31,8 @@ pub enum EditError {
     InvalidStatus(String),
     #[error("invalid detail path: {0}")]
     InvalidDetail(String),
+    #[error("no section named {0:?} in the specs file")]
+    SectionNotFound(String),
     #[error("invalid spec text: {0}")]
     InvalidSpecText(String),
     #[error("invalid relation: {0}")]
@@ -281,6 +283,26 @@ pub fn add_spec(
     spec_id: &SpecId,
     text: &str,
 ) -> Result<String, EditError> {
+    add_spec_in(repo, segment, spec_id, text, None)
+}
+
+/// [`add_spec`], placing the line at the end of the `section` heading's specs
+/// when one is given rather than at the end of the file.
+///
+/// The segment must be registered in `index.yaml`, and the ID must start with
+/// the specs file's effective prefix: its declared `prefix:`, or the one its
+/// path implies when none is declared.
+///
+/// # Errors
+/// As [`add_spec`], plus [`EditError::SegmentNotFound`] for a segment not in
+/// the index and [`EditError::SectionNotFound`] for an unknown `section`.
+pub fn add_spec_in(
+    repo: &LidRepo,
+    segment: &SegmentId,
+    spec_id: &SpecId,
+    text: &str,
+    section: Option<&str>,
+) -> Result<String, EditError> {
     if text.trim().is_empty() {
         return Err(EditError::InvalidSpecText("text is empty".to_owned()));
     }
@@ -288,6 +310,9 @@ pub fn add_spec(
         return Err(EditError::InvalidSpecText(
             "text must be a single line".to_owned(),
         ));
+    }
+    if !repo.index.arrows.contains_key(segment) {
+        return Err(EditError::SegmentNotFound(segment.as_str().to_owned()));
     }
     if repo
         .specs
@@ -298,21 +323,41 @@ pub fn add_spec(
         return Err(EditError::DuplicateSpec(spec_id.as_str().to_owned()));
     }
 
-    let (path, declared_prefix) = match repo.segment_spec_file(segment.as_str()) {
-        Some(sf) => (repo.root.join(&sf.path), sf.prefix.clone()),
-        None => (new_spec_path(repo, segment), None),
+    // The prefix an existing file's IDs use, as editors infer it for
+    // completion: its declared `prefix:`, else the one its specs already use.
+    // A file with neither, or a new file, takes the ID's own prefix.
+    let (path, expected) = if let Some(sf) = repo.segment_spec_file(segment.as_str()) {
+        let ids: Vec<SpecId> = sf.specs.iter().map(|s| s.id.clone()).collect();
+        let declared = sf.prefix.as_deref().filter(|p| !p.trim().is_empty());
+        let expected = (declared.is_some() || !ids.is_empty())
+            .then(|| crate::spec_ids::infer_file_prefix(declared, &ids, &repo.root, &sf.path))
+            .flatten();
+        (repo.root.join(&sf.path), expected)
+    } else {
+        (new_spec_path(repo, segment), None)
     };
-    if let Some(prefix) = &declared_prefix {
-        if !spec_id.as_str().starts_with(&format!("{prefix}-")) {
-            return Err(EditError::PrefixMismatch {
-                id: spec_id.as_str().to_owned(),
-                prefix: prefix.clone(),
-            });
-        }
+    if let Some(prefix) = &expected
+        && !spec_id.as_str().starts_with(&format!("{prefix}-"))
+    {
+        return Err(EditError::PrefixMismatch {
+            id: spec_id.as_str().to_owned(),
+            prefix: prefix.clone(),
+        });
+    }
+    // `TASK-TRACKER-002` starts with `TASK-` but belongs to the file whose
+    // prefix is the longest match, `TASK-TRACKER`.
+    let owners = repo.spec_files_owning(spec_id);
+    if let Some(owner) = owners.first()
+        && !owners.iter().any(|f| repo.root.join(&f.path) == path)
+    {
+        return Err(EditError::PrefixMismatch {
+            id: spec_id.as_str().to_owned(),
+            prefix: repo.effective_prefix(owner).unwrap_or_default(),
+        });
     }
 
-    let prefix = declared_prefix.or_else(|| derive_prefix_from_id(spec_id.as_str()));
-    append_spec_line(&path, spec_id, text, prefix.as_deref())?;
+    let prefix = derive_prefix_from_id(spec_id.as_str());
+    append_spec_line(&path, spec_id, text, prefix.as_deref(), section)?;
     Ok(format!(
         "added spec {} to {}",
         spec_id.as_str(),
@@ -459,16 +504,25 @@ fn append_spec_line(
     spec_id: &SpecId,
     text: &str,
     prefix: Option<&str>,
-) -> Result<(), std::io::Error> {
+    section: Option<&str>,
+) -> Result<(), EditError> {
     let line = markdown::render_spec_line(spec_id, SpecStatus::Open, text) + "\n";
     if path.exists() {
         let mut existing = std::fs::read_to_string(path)?;
         if !existing.ends_with('\n') {
             existing.push('\n');
         }
-        existing.push_str(&line);
-        atomic_write(path, &existing)
+        let updated = match section {
+            None => existing + &line,
+            Some(name) => insert_in_section(&existing, name, &line)
+                .ok_or_else(|| EditError::SectionNotFound(name.to_owned()))?,
+        };
+        atomic_write(path, &updated)?;
+        Ok(())
     } else {
+        if let Some(name) = section {
+            return Err(EditError::SectionNotFound(name.to_owned()));
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -478,8 +532,42 @@ fn append_spec_line(
             .unwrap_or("segment")
             .trim_end_matches("-specs");
         let frontmatter = prefix.map_or(String::new(), |p| format!("---\nprefix: {p}\n---\n\n"));
-        atomic_write(path, &format!("{frontmatter}# {seg} specs\n\n{line}"))
+        atomic_write(path, &format!("{frontmatter}# {seg} specs\n\n{line}"))?;
+        Ok(())
     }
+}
+
+/// `text` with `line` inserted after the last spec line under the heading
+/// named `name`, or right after the heading when it has none. The section
+/// ends at the next heading of the same or a higher level.
+fn insert_in_section(text: &str, name: &str, line: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let level = |l: &str| {
+        let t = l.trim_end();
+        let hashes = t.len() - t.trim_start_matches('#').len();
+        (hashes > 0 && t[hashes..].starts_with(' ')).then_some(hashes)
+    };
+    let (start, depth) = lines.iter().enumerate().find_map(|(i, l)| {
+        let d = level(l)?;
+        (l.trim_end()[d..].trim() == name.trim()).then_some((i, d))
+    })?;
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, l)| level(l).is_some_and(|d| d <= depth))
+        .map_or(lines.len(), |(i, _)| i);
+    let at = (start + 1..end)
+        .rev()
+        .find(|&i| lines[i].starts_with("- ["))
+        .map_or(start + 1, |i| i + 1);
+    let mut out: String = lines[..at].concat();
+    if at == start + 1 {
+        out.push('\n');
+    }
+    out.push_str(line);
+    out.push_str(&lines[at..].concat());
+    Some(out)
 }
 
 /// `AUTH-UI-042` -> `AUTH-UI`: everything before a trailing numeric component.

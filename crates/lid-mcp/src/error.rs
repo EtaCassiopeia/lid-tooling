@@ -56,6 +56,7 @@ impl From<EditError> for McpToolError {
             EditError::SpecNotFound(s) => Self::SpecNotFound(s),
             e @ EditError::PrefixMismatch { .. } => Self::InvalidSpecId(e.to_string()),
             e @ (EditError::InvalidDetail(_)
+            | EditError::SectionNotFound(_)
             | EditError::InvalidSpecText(_)
             | EditError::InvalidIndex(_)
             | EditError::InvalidRelation(_)

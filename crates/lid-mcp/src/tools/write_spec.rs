@@ -107,6 +107,10 @@ pub struct AddSpecInput {
     pub spec_id: String,
     /// The requirement text (without the ID prefix).
     pub text: String,
+    /// Optional heading in the specs file (e.g. "Sessions") to add the spec
+    /// under, after its last spec. Without it the spec goes at the end.
+    #[serde(default)]
+    pub section: Option<String>,
 }
 
 pub async fn lid_add_spec(
@@ -120,9 +124,10 @@ pub async fn lid_add_spec(
         .map_err(|_| McpToolError::InvalidSegmentId(input.segment_id.clone()))
         .map_err(ErrorData::from)?;
     let text = input.text.clone();
+    let section = input.section.clone();
 
     let action = run_edit(registry, &input.project_root, move |repo| {
-        edit::add_spec(repo, &segment, &spec_id, &text)
+        edit::add_spec_in(repo, &segment, &spec_id, &text, section.as_deref())
     })
     .await?;
     write_result(action, registry, &input.project_root).await
