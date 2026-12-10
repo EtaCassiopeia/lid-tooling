@@ -11,6 +11,10 @@
 #   --lsp        Also install lid-lsp (language server, used by the Orca plugin)
 #   --dir DIR    Install to DIR instead of /usr/local/bin
 #   --version V  Install a specific version tag (e.g. v0.2.3)
+#
+# Each binary is checked against the .sha256 file published next to it in the
+# release. A missing or mismatched checksum stops the install before anything
+# is copied into the install directory.
 
 set -euo pipefail
 
@@ -42,6 +46,17 @@ case "${OS}-${ARCH}" in
   *) echo "Unsupported platform: ${OS}-${ARCH}" >&2; exit 1 ;;
 esac
 
+# ── Checksum tool ───────────────────────────────────────────────────────────
+
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA256=(sha256sum)
+elif command -v shasum >/dev/null 2>&1; then
+  SHA256=(shasum -a 256)
+else
+  echo "Neither sha256sum nor shasum was found; cannot verify the download." >&2
+  exit 1
+fi
+
 # ── Resolve version ──────────────────────────────────────────────────────────
 
 if [[ -z "$VERSION" ]]; then
@@ -55,10 +70,29 @@ BASE_URL="https://github.com/EtaCassiopeia/lid-tooling/releases/download/${VERSI
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Fail unless $1 matches the digest in $2, a sha256sum-style checksum file
+# ("<hex>  <name>", or "<hex> *<name>" from the Windows build).
+verify() {
+  local file="$1" sums="$2" asset="$3" expected actual
+  expected="$(awk 'NR == 1 { print tolower($1) }' "$sums")"
+  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Malformed checksum file for ${asset}" >&2
+    exit 1
+  fi
+  actual="$("${SHA256[@]}" "$file" | awk '{ print tolower($1) }')"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Checksum mismatch for ${asset}: expected ${expected}, got ${actual}" >&2
+    exit 1
+  fi
+}
+
 install_bin() {
   local name="$1"
+  local asset="${name}-${TARGET}"
   echo "  → ${name}"
-  curl -fsSL "${BASE_URL}/${name}-${TARGET}" -o "${TMP}/${name}"
+  curl -fsSL "${BASE_URL}/${asset}" -o "${TMP}/${name}"
+  curl -fsSL "${BASE_URL}/${asset}.sha256" -o "${TMP}/${name}.sha256"
+  verify "${TMP}/${name}" "${TMP}/${name}.sha256" "$asset"
   chmod +x "${TMP}/${name}"
   if [[ -w "$INSTALL_DIR" ]]; then
     mv "${TMP}/${name}" "${INSTALL_DIR}/${name}"

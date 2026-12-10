@@ -164,7 +164,9 @@ lidc --version
 
 ### Verifying downloads
 
-`install.sh` and `install.ps1` do not verify checksums. Every archive and standalone binary in a release has a `.sha256` file beside it; download both and check before installing:
+`install.sh` and `install.ps1` check every binary they download against the `.sha256` file published beside it, and stop without installing anything on a mismatch or a missing checksum file. `install.sh` uses `sha256sum`, or `shasum` on macOS, and stops if neither is installed.
+
+To check a file you downloaded yourself, fetch its `.sha256` too. Every archive and standalone binary in a release has one:
 
 === "macOS"
 

@@ -6,6 +6,14 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+### Changed
+
+- `install.sh` and `install.ps1` check each binary against the `.sha256` file
+  published beside it in the release, and stop before installing anything on a
+  mismatch, a missing checksum file, or (for `install.sh`) when neither
+  `sha256sum` nor `shasum` is available. `install.ps1` now downloads to a
+  temporary folder, so a failed download no longer replaces a working `lidc.exe`.
+
 ### Fixed
 
 - The Orca plugin manifest is at 0.4.0. It still said 0.2.3, so Orca showed
