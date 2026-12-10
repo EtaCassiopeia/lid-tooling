@@ -330,6 +330,35 @@ impl LidRepo {
         }
     }
 
+    /// The next spec ID for `file`: one past the highest number of its
+    /// effective prefix in use anywhere in the project, and never below the
+    /// file's `next:` frontmatter, which records the highest number ever
+    /// issued so a deleted ID is not offered again.
+    #[must_use]
+    pub fn next_spec_id(&self, file: &SpecFile) -> Option<crate::model::SpecId> {
+        let prefix = self.effective_prefix(file)?;
+        let ids: Vec<&crate::model::SpecId> = self
+            .specs
+            .iter()
+            .flat_map(|f| f.specs.iter().map(|s| &s.id))
+            .collect();
+        let from_ids = crate::spec_ids::next_spec_id(&prefix, ids.iter().copied())?;
+        let floor = std::fs::read_to_string(self.root.join(&file.path))
+            .ok()
+            .and_then(|c| crate::parse::markdown::frontmatter_value(&c, "next"))
+            .and_then(|v| v.parse::<u64>().ok());
+        let Some(floor) = floor else {
+            return Some(from_ids);
+        };
+        let (_, digits) = from_ids.as_str().rsplit_once('-')?;
+        let n: u64 = digits.parse().ok()?;
+        if n >= floor {
+            return Some(from_ids);
+        }
+        let width = digits.len();
+        crate::model::SpecId::parse(&format!("{prefix}-{floor:0width$}")).ok()
+    }
+
     /// The spec file of segment `segment`: the one named
     /// `<segment>-specs.md`, as the Intent Navigator does. Matching by file
     /// name rather than ID prefix keeps `auth` from counting `authz` specs.

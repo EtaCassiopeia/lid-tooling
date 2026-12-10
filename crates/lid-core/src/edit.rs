@@ -358,6 +358,7 @@ pub fn add_spec_in(
 
     let prefix = derive_prefix_from_id(spec_id.as_str());
     append_spec_line(&path, spec_id, text, prefix.as_deref(), section)?;
+    bump_next(&path, spec_id)?;
     Ok(format!(
         "added spec {} to {}",
         spec_id.as_str(),
@@ -568,6 +569,40 @@ fn insert_in_section(text: &str, name: &str, line: &str) -> Option<String> {
     out.push_str(line);
     out.push_str(&lines[at..].concat());
     Some(out)
+}
+
+/// Keep the specs file's `next:` frontmatter, when it has one, above the
+/// number just issued, so the ID is never offered again after a deletion.
+fn bump_next(path: &Path, spec_id: &SpecId) -> Result<(), std::io::Error> {
+    let Some((_, digits)) = spec_id.as_str().rsplit_once('-') else {
+        return Ok(());
+    };
+    let Ok(n) = digits.parse::<u64>() else {
+        return Ok(());
+    };
+    let text = std::fs::read_to_string(path)?;
+    let Some(current) = markdown::frontmatter_value(&text, "next") else {
+        return Ok(());
+    };
+    if current.parse::<u64>().is_ok_and(|c| c > n) {
+        return Ok(());
+    }
+    let mut in_frontmatter = false;
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        let bare = line.trim_end();
+        if bare == "---" {
+            in_frontmatter = i == 0;
+        } else if in_frontmatter && bare.starts_with("next:") {
+            let eol = &line[bare.len()..];
+            out.push_str("next: ");
+            out.push_str(&(n + 1).to_string());
+            out.push_str(eol);
+            continue;
+        }
+        out.push_str(line);
+    }
+    atomic_write(path, &out)
 }
 
 /// `AUTH-UI-042` -> `AUTH-UI`: everything before a trailing numeric component.

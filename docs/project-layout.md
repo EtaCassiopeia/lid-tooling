@@ -259,6 +259,10 @@ The file's effective prefix, which editors use to suggest the next free ID, is t
 
 `path-coherent-prefix` warns when the specs file's `prefix:` differs from the design doc's. When the design doc declares no prefix, it warns when the specs file's `prefix:` differs from the path-derived one.
 
+### Next ID
+
+The optional frontmatter `next: <n>` records the highest number issued so far plus one, so an ID that was deleted is not offered again: "Deleted IDs are not reused". `lid_next_spec_id` and editor completion never offer a number below it, and `lid_add_spec` moves it past the number it adds. Without it, the next ID is one past the highest number in use.
+
 ### LLD and implementing artifacts
 
 - `**LLD**: <path>` on its own line names the design doc the specs come from.
