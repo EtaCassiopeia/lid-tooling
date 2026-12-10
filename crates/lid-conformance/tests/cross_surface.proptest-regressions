@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 258caa051ce576f1820eff3222726f1b9f9bec5b1a27ca9dd30f21c9d649f159 # shrinks to project = GenProject { segs: [GenSeg { pool: 0, declared: Derived, decisions_table: false, specs: [] }], blocks: [], citations: [] }
+cc 213e546688d6c0be86871a69bad31fc0a89dec13f96ddc15b08d3c84222c9bd5 # shrinks to project = GenProject { segs: [GenSeg { pool: 2, declared: Derived, decisions_table: true, specs: [GenSpec { prefix_of: 2, number: 2, status: Implemented, section: 0, form: Proper }, GenSpec { prefix_of: 2, number: 3, status: Deferred, section: 1, form: LowercaseId }, GenSpec { prefix_of: 2, number: 2, status: Deferred, section: 0, form: Fenced }] }, GenSeg { pool: 5, declared: Absent, decisions_table: true, specs: [GenSpec { prefix_of: 5, number: 5, status: Open, section: 1, form: Proper }, GenSpec { prefix_of: 5, number: 5, status: Deferred, section: 1, form: Proper }, GenSpec { prefix_of: 1, number: 2, status: Deferred, section: 0, form: Indented }, GenSpec { prefix_of: 5, number: 5, status: Implemented, section: 2, form: Proper }] }, GenSeg { pool: 6, declared: Derived, decisions_table: true, specs: [GenSpec { prefix_of: 6, number: 4, status: Implemented, section: 1, form: Commented }, GenSpec { prefix_of: 6, number: 2, status: Open, section: 1, form: StarBullet }, GenSpec { prefix_of: 6, number: 5, status: Open, section: 1, form: Fenced }, GenSpec { prefix_of: 6, number: 4, status: Deferred, section: 0, form: Proper }] }], blocks: [(0, 2)], citations: [] }

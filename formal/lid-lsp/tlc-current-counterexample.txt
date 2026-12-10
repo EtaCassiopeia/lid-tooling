@@ -1,0 +1,128 @@
+TLC2 Version 2026.11.02.164701 (rev: dc6a944)
+Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
+(Use the -nowarning option to disable this warning.)
+Running breadth-first search Model-Checking with fp 29 and seed -6740953892179606103 with 2 workers on 10 cores with 3072MB heap and 64MB offheap memory [pid: 13923] (Mac OS X 26.7.3 aarch64, Amazon.com Inc. 25.0.4 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/dzm226/dev/code/lid-tooling/.claude/worktrees/specular/formal/lid-lsp/LspReload.tla
+Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/Naturals.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/FiniteSets.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/_TLCTrace.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/Sequences.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/TLC.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/TLCExt.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/Integers.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module LspReload
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module LspReload
+Starting... (2026-12-10 14:11:35)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-10 14:11:35.
+Error: Invariant NoOlderOverwrite is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ gen = 0
+/\ published = 0
+/\ maxStored = 0
+/\ events = 0
+/\ disk = 0
+/\ tasks = {}
+/\ repo = 0
+/\ repoGen = 0
+State 2: <NavigatorEdit line 54, col 18 to line 60, col 69 of module LspReload>
+/\ gen = 1
+/\ published = 0
+/\ maxStored = 0
+/\ events = 1
+/\ disk = 1
+/\ tasks = {[g |-> 1, phase |-> "toload", snap |-> 0, nav |-> TRUE]}
+/\ repo = 0
+/\ repoGen = 0
+State 3: <Next line 99, col 12 to line 99, col 96 of module LspReload>
+/\ gen = 1
+/\ published = 0
+/\ maxStored = 0
+/\ events = 1
+/\ disk = 1
+/\ tasks = {[g |-> 1, phase |-> "loaded", snap |-> 1, nav |-> TRUE]}
+/\ repo = 0
+/\ repoGen = 0
+State 4: <Next line 99, col 12 to line 99, col 96 of module LspReload>
+/\ gen = 1
+/\ published = 0
+/\ maxStored = 0
+/\ events = 1
+/\ disk = 1
+/\ tasks = {[g |-> 1, phase |-> "checked", snap |-> 1, nav |-> TRUE]}
+/\ repo = 0
+/\ repoGen = 0
+State 5: <FileEvent line 44, col 14 to line 49, col 65 of module LspReload>
+/\ gen = 2
+/\ published = 0
+/\ maxStored = 0
+/\ events = 2
+/\ disk = 2
+/\ tasks = { [g |-> 1, phase |-> "checked", snap |-> 1, nav |-> TRUE],
+  [g |-> 2, phase |-> "sleep", snap |-> 0, nav |-> FALSE] }
+/\ repo = 0
+/\ repoGen = 0
+State 6: <Next line 99, col 12 to line 99, col 96 of module LspReload>
+/\ gen = 2
+/\ published = 0
+/\ maxStored = 0
+/\ events = 2
+/\ disk = 2
+/\ tasks = { [g |-> 1, phase |-> "checked", snap |-> 1, nav |-> TRUE],
+  [g |-> 2, phase |-> "toload", snap |-> 0, nav |-> FALSE] }
+/\ repo = 0
+/\ repoGen = 0
+State 7: <Next line 99, col 12 to line 99, col 96 of module LspReload>
+/\ gen = 2
+/\ published = 0
+/\ maxStored = 0
+/\ events = 2
+/\ disk = 2
+/\ tasks = { [g |-> 1, phase |-> "checked", snap |-> 1, nav |-> TRUE],
+  [g |-> 2, phase |-> "loaded", snap |-> 2, nav |-> FALSE] }
+/\ repo = 0
+/\ repoGen = 0
+State 8: <Next line 99, col 12 to line 99, col 96 of module LspReload>
+/\ gen = 2
+/\ published = 0
+/\ maxStored = 0
+/\ events = 2
+/\ disk = 2
+/\ tasks = { [g |-> 1, phase |-> "checked", snap |-> 1, nav |-> TRUE],
+  [g |-> 2, phase |-> "checked", snap |-> 2, nav |-> FALSE] }
+/\ repo = 0
+/\ repoGen = 0
+State 9: <Next line 99, col 12 to line 99, col 96 of module LspReload>
+/\ gen = 2
+/\ published = 0
+/\ maxStored = 2
+/\ events = 2
+/\ disk = 2
+/\ tasks = { [g |-> 1, phase |-> "checked", snap |-> 1, nav |-> TRUE],
+  [g |-> 2, phase |-> "stored", snap |-> 2, nav |-> FALSE] }
+/\ repo = 2
+/\ repoGen = 2
+State 10: <Next line 99, col 12 to line 99, col 96 of module LspReload>
+/\ gen = 2
+/\ published = 0
+/\ maxStored = 2
+/\ events = 2
+/\ disk = 2
+/\ tasks = { [g |-> 1, phase |-> "stored", snap |-> 1, nav |-> TRUE],
+  [g |-> 2, phase |-> "stored", snap |-> 2, nav |-> FALSE] }
+/\ repo = 1
+/\ repoGen = 1
+1618 states generated, 793 distinct states found, 198 states left on queue.
+The depth of the complete state graph search is 11.
+Finished in 00s at (2026-12-10 14:11:35)
+Trace exploration spec path: ./LspReload_TTrace_1796929894.tla

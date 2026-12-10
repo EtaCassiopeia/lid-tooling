@@ -1,0 +1,470 @@
+//! Generators for whole LID projects.
+//!
+//! Wider than `lid-core/tests/common`: segment names that are prefixes of
+//! each other (`task` / `task-tracker`, `prior-src` / `prior-srch`), a nested
+//! segment, `blocks` edges that may form cycles, spec lines under several
+//! sections, in fences and comments, near-miss spec lines, declared prefixes
+//! that are right, wrong or absent, and citations from every kind of site.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use proptest::prelude::*;
+
+/// A segment the generator can include.
+#[derive(Debug, Clone, Copy)]
+pub struct SegDef {
+    pub id: &'static str,
+    /// Folder under `docs/intent/`.
+    pub folder: &'static str,
+    pub parent: Option<usize>,
+}
+
+impl SegDef {
+    /// The prefix the folder path implies: `payment/gateway` → `PAYMENT-GATEWAY`.
+    pub fn derived_prefix(&self) -> String {
+        self.folder.to_uppercase().replace('/', "-")
+    }
+
+    pub fn leaf(&self) -> &'static str {
+        self.folder.rsplit('/').next().unwrap_or(self.folder)
+    }
+
+    pub fn specs_rel(&self) -> String {
+        format!("docs/intent/{}/{}-specs.md", self.folder, self.leaf())
+    }
+
+    pub fn design_rel(&self) -> String {
+        format!("docs/intent/{}/{}-design.md", self.folder, self.leaf())
+    }
+}
+
+pub const POOL: [SegDef; 7] = [
+    SegDef {
+        id: "core",
+        folder: "core",
+        parent: None,
+    },
+    SegDef {
+        id: "task",
+        folder: "task",
+        parent: None,
+    },
+    SegDef {
+        id: "task-tracker",
+        folder: "task-tracker",
+        parent: None,
+    },
+    SegDef {
+        id: "prior-src",
+        folder: "prior-src",
+        parent: None,
+    },
+    SegDef {
+        id: "prior-srch",
+        folder: "prior-srch",
+        parent: None,
+    },
+    SegDef {
+        id: "payment",
+        folder: "payment",
+        parent: None,
+    },
+    SegDef {
+        id: "gateway",
+        folder: "payment/gateway",
+        parent: Some(5),
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Implemented,
+    Open,
+    Deferred,
+}
+
+impl Status {
+    pub fn marker(self) -> char {
+        match self {
+            Self::Implemented => 'x',
+            Self::Open => ' ',
+            Self::Deferred => 'D',
+        }
+    }
+}
+
+/// How a spec is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Proper,
+    /// Inside a closed code fence: not a spec.
+    Fenced,
+    /// Inside a closed `<!-- -->` comment: not a spec.
+    Commented,
+    /// Meant as a spec but malformed: a `spec-id-format` error.
+    Indented,
+    StarBullet,
+    UpperX,
+    ColonInBold,
+    LowercaseId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Declared {
+    /// `prefix:` equal to the path-derived prefix.
+    Derived,
+    /// `prefix:` that matches nothing.
+    Wrong,
+    /// No frontmatter.
+    Absent,
+}
+
+#[derive(Debug, Clone)]
+pub struct GenSpec {
+    /// Index into [`POOL`] of the segment whose prefix the ID uses. Usually
+    /// the owning segment; sometimes a foreign one.
+    pub prefix_of: usize,
+    pub number: u16,
+    pub status: Status,
+    pub section: u8,
+    pub form: Form,
+}
+
+impl GenSpec {
+    pub fn id(&self) -> String {
+        spec_id(self.prefix_of, self.number)
+    }
+}
+
+pub fn spec_id(prefix_of: usize, number: u16) -> String {
+    format!("{}-{number:03}", POOL[prefix_of].derived_prefix())
+}
+
+#[derive(Debug, Clone)]
+pub struct GenSeg {
+    pub pool: usize,
+    pub declared: Declared,
+    pub decisions_table: bool,
+    pub specs: Vec<GenSpec>,
+}
+
+/// Where a citation is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Site {
+    /// `src/cN.rs`, a code citation.
+    Code,
+    /// `tests/tN.rs`, a test by directory.
+    TestDir,
+    /// `src/gN_test.go`, a test by file name.
+    TestSuffix,
+    /// `pytests/test_pN.py`, a test by file-name prefix.
+    TestPrefix,
+    /// `evals/eN/case.yaml`, YAML under `evals`, a test.
+    EvalYaml,
+    /// `evals/eN.json` with `spec_ids`, a test.
+    EvalJson,
+    /// `tests/sN.rs`, the `@spec` inside a string literal: no citation.
+    StringLiteral,
+    /// `notes/nN.md`, Markdown outside the intent tree: ignored.
+    Markdown,
+    /// `src/cN.rs` with a trailing comment after code.
+    TrailingCode,
+}
+
+#[derive(Debug, Clone)]
+pub struct GenCitation {
+    pub prefix_of: usize,
+    pub number: u16,
+    pub site: Site,
+    /// A second ID on the same `@spec` line.
+    pub also: Option<(usize, u16)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GenProject {
+    pub segs: Vec<GenSeg>,
+    /// `blocks` edges between included segments, as indices into `segs`.
+    pub blocks: Vec<(usize, usize)>,
+    pub citations: Vec<GenCitation>,
+}
+
+impl GenProject {
+    pub fn seg_by_pool(&self, pool: usize) -> Option<&GenSeg> {
+        self.segs.iter().find(|s| s.pool == pool)
+    }
+}
+
+fn arb_status() -> impl Strategy<Value = Status> {
+    prop_oneof![
+        Just(Status::Implemented),
+        Just(Status::Open),
+        Just(Status::Deferred)
+    ]
+}
+
+fn arb_form() -> impl Strategy<Value = Form> {
+    prop_oneof![
+        8 => Just(Form::Proper),
+        1 => Just(Form::Fenced),
+        1 => Just(Form::Commented),
+        1 => Just(Form::Indented),
+        1 => Just(Form::StarBullet),
+        1 => Just(Form::UpperX),
+        1 => Just(Form::ColonInBold),
+        1 => Just(Form::LowercaseId),
+    ]
+}
+
+fn arb_declared() -> impl Strategy<Value = Declared> {
+    prop_oneof![4 => Just(Declared::Derived), 1 => Just(Declared::Wrong), 2 => Just(Declared::Absent)]
+}
+
+fn arb_site() -> impl Strategy<Value = Site> {
+    prop_oneof![
+        3 => Just(Site::Code),
+        3 => Just(Site::TestDir),
+        1 => Just(Site::TestSuffix),
+        1 => Just(Site::TestPrefix),
+        1 => Just(Site::EvalYaml),
+        1 => Just(Site::EvalJson),
+        1 => Just(Site::StringLiteral),
+        1 => Just(Site::Markdown),
+        1 => Just(Site::TrailingCode),
+    ]
+}
+
+/// The segments to include, as a sorted list of pool indices, with a nested
+/// segment always accompanied by its parent.
+fn arb_members() -> impl Strategy<Value = Vec<usize>> {
+    prop::collection::btree_set(0..POOL.len(), 1..=POOL.len()).prop_map(|set| {
+        let mut v: Vec<usize> = set.into_iter().collect();
+        for i in v.clone() {
+            if let Some(p) = POOL[i].parent
+                && !v.contains(&p)
+            {
+                v.push(p);
+            }
+        }
+        v.sort_unstable();
+        v
+    })
+}
+
+pub fn arb_project() -> impl Strategy<Value = GenProject> {
+    arb_members().prop_flat_map(|members| {
+        let n = members.len();
+        let segs = members
+            .iter()
+            .map(|&pool| {
+                let spec = (
+                    prop_oneof![6 => Just(pool), 1 => 0..POOL.len()],
+                    1u16..6,
+                    arb_status(),
+                    0u8..3,
+                    arb_form(),
+                )
+                    .prop_map(|(prefix_of, number, status, section, form)| GenSpec {
+                        prefix_of,
+                        number,
+                        status,
+                        section,
+                        form,
+                    });
+                (
+                    arb_declared(),
+                    any::<bool>(),
+                    prop::collection::vec(spec, 0..6),
+                )
+                    .prop_map(move |(declared, decisions_table, specs)| GenSeg {
+                        pool,
+                        declared,
+                        decisions_table,
+                        specs,
+                    })
+            })
+            .collect::<Vec<_>>();
+        let pick = prop::sample::select(members.clone());
+        let citation = (
+            pick.clone(),
+            1u16..7,
+            arb_site(),
+            prop::option::weighted(0.2, (pick, 1u16..7)),
+        )
+            .prop_map(|(prefix_of, number, site, also)| GenCitation {
+                prefix_of,
+                number,
+                site,
+                also,
+            });
+        (
+            segs,
+            prop::collection::vec((0..n, 0..n), 0..3),
+            prop::collection::vec(citation, 0..10),
+        )
+            .prop_map(|(segs, blocks, citations)| GenProject {
+                segs,
+                blocks,
+                citations,
+            })
+    })
+}
+
+// ── Writing ───────────────────────────────────────────────────────────
+
+pub fn write(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn spec_body(s: &GenSpec) -> String {
+    let id = s.id();
+    let m = s.status.marker();
+    let text = format!("The system shall do thing {}.", s.number);
+    match s.form {
+        Form::Proper => format!("- [{m}] **{id}**: {text}\n"),
+        Form::Fenced => format!("```markdown\n- [{m}] **{id}**: {text}\n```\n"),
+        Form::Commented => format!("<!--\n- [{m}] **{id}**: {text}\n-->\n"),
+        Form::Indented => format!("  - [{m}] **{id}**: {text}\n"),
+        Form::StarBullet => format!("* [{m}] **{id}**: {text}\n"),
+        Form::UpperX => format!("- [X] **{id}**: {text}\n"),
+        Form::ColonInBold => format!("- [{m}] **{id}:** {text}\n"),
+        Form::LowercaseId => format!("- [{m}] **{}**: {text}\n", id.to_lowercase()),
+    }
+}
+
+pub fn write_project(root: &Path, p: &GenProject) {
+    let mut index = String::from("schema_version: 2\narrows:\n");
+    for (i, seg) in p.segs.iter().enumerate() {
+        let def = POOL[seg.pool];
+        let blocks: Vec<&str> = p
+            .blocks
+            .iter()
+            .filter(|(a, _)| *a == i)
+            .map(|(_, b)| POOL[p.segs[*b].pool].id)
+            .collect();
+        let children: Vec<&str> = p
+            .segs
+            .iter()
+            .filter(|s| POOL[s.pool].parent == Some(seg.pool))
+            .map(|s| POOL[s.pool].id)
+            .collect();
+        writeln!(
+            index,
+            "  {}:\n    status: MAPPED\n    detail: {}/overview.md",
+            def.id, def.id
+        )
+        .unwrap();
+        if !blocks.is_empty() {
+            writeln!(index, "    blocks: [{}]", blocks.join(", ")).unwrap();
+        }
+        if !children.is_empty() {
+            writeln!(index, "    children: [{}]", children.join(", ")).unwrap();
+        }
+        if let Some(parent) = def.parent {
+            writeln!(index, "    parent: {}", POOL[parent].id).unwrap();
+        }
+        write(
+            root,
+            &format!("docs/arrows/{}/overview.md", def.id),
+            &format!(
+                "# {}\n\n## Overview\n\n## References\n\n### LLD\n- `{}`\n\n### EARS\n- `{}`\n",
+                def.id,
+                def.design_rel(),
+                def.specs_rel()
+            ),
+        );
+        let decisions = if seg.decisions_table {
+            "\n| Decision | Choice | Alternatives |\n|---|---|---|\n| Storage | Files | A database |\n"
+        } else {
+            ""
+        };
+        write(
+            root,
+            &def.design_rel(),
+            &format!(
+                "# {} design\n\n## Overview\n\n## Decisions & Alternatives\n{decisions}",
+                def.id
+            ),
+        );
+
+        let mut specs = match seg.declared {
+            Declared::Derived => format!("---\nprefix: {}\n---\n\n", def.derived_prefix()),
+            Declared::Wrong => "---\nprefix: ZZ\n---\n\n".to_owned(),
+            Declared::Absent => String::new(),
+        };
+        writeln!(specs, "# {} specs\n", def.id).unwrap();
+        for section in 0..3u8 {
+            let in_section: Vec<&GenSpec> =
+                seg.specs.iter().filter(|s| s.section == section).collect();
+            if in_section.is_empty() {
+                continue;
+            }
+            writeln!(specs, "## Section {section}\n").unwrap();
+            for s in in_section {
+                specs.push_str(&spec_body(s));
+            }
+            specs.push('\n');
+        }
+        write(root, &def.specs_rel(), &specs);
+    }
+    write(root, "docs/arrows/index.yaml", &index);
+
+    for (n, c) in p.citations.iter().enumerate() {
+        write_citation(root, n, c);
+    }
+}
+
+fn write_citation(root: &Path, n: usize, c: &GenCitation) {
+    let mut ids = spec_id(c.prefix_of, c.number);
+    if let Some((pre, num)) = c.also {
+        ids = format!("{ids}, {}", spec_id(pre, num));
+    }
+    let (rel, body) = match c.site {
+        Site::Code => (
+            format!("src/c{n}.rs"),
+            format!("// @spec {ids}\nfn f{n}() {{}}\n"),
+        ),
+        Site::TrailingCode => (
+            format!("src/c{n}.rs"),
+            format!("fn f{n}() {{}} // @spec {ids} — prose after the list\n"),
+        ),
+        Site::TestDir => (
+            format!("tests/t{n}.rs"),
+            format!("// @spec {ids}\n#[test]\nfn t{n}() {{}}\n"),
+        ),
+        Site::TestSuffix => (
+            format!("src/g{n}_test.go"),
+            format!("// @spec {ids}\nfunc TestG{n}() {{}}\n"),
+        ),
+        Site::TestPrefix => (
+            format!("pytests/test_p{n}.py"),
+            format!("# @spec {ids}\ndef test_p{n}():\n    pass\n"),
+        ),
+        Site::EvalYaml => (
+            format!("evals/e{n}/case.yaml"),
+            format!("# @spec {ids}\nprompt: do it\n"),
+        ),
+        Site::EvalJson => {
+            let arr = ids
+                .split(", ")
+                .map(|i| format!("\"{i}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (
+                format!("evals/e{n}.json"),
+                format!("{{\n  \"evals\": [\n    {{ \"spec_ids\": [{arr}] }}\n  ]\n}}\n"),
+            )
+        }
+        Site::StringLiteral => (
+            format!("tests/s{n}.rs"),
+            format!(
+                "#[test]\nfn s{n}() {{\n    let fixture = \"// @spec {ids}\";\n    assert!(!fixture.is_empty());\n}}\n"
+            ),
+        ),
+        Site::Markdown => (format!("notes/n{n}.md"), format!("See @spec {ids}.\n")),
+    };
+    write(root, &rel, &body);
+}

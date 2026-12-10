@@ -1,0 +1,46 @@
+---
+prefix: MCP
+---
+
+# mcp specs
+
+**LLD**: docs/intent/mcp/mcp-design.md
+
+## Protocol and errors
+
+- [x] **MCP-001**: The server shall list every tool with an object input schema.
+- [x] **MCP-010**: When a tool call fails, the server shall set isError to true.
+- [x] **MCP-011**: When a write tool fails, the server shall leave every file unchanged.
+- [x] **MCP-012**: When project_root is not in a LID project, the server shall fail the call.
+
+## lid_check
+
+- [x] **MCP-020**: When lid_check is given an unknown check ID, the server shall fail the call.
+- [x] **MCP-021**: The lid_check tool shall give every located finding its path and line.
+- [x] **MCP-022**: The lid_check tool shall count every finding, info included, in its total.
+- [x] **MCP-023**: The lid_check tool shall report the discovered project root.
+
+## File tools stay inside the project
+
+- [x] **MCP-030**: If a file tool is given an absolute path, then the server shall refuse it.
+- [x] **MCP-031**: If a file tool's path resolves through a symlink to a location outside the project, then the server shall refuse it.
+- [x] **MCP-032**: The file tools shall resolve paths against the discovered project root.
+- [x] **MCP-033**: If a file tool's project_root is not in a LID project, then the server shall refuse the call.
+
+## Lookups
+
+- [x] **MCP-040**: When lid_list_specs is filtered by segment, the server shall return exactly the specs that segment owns.
+- [x] **MCP-041**: The lid_get_segment tool shall return exactly the segment's own specs.
+- [x] **MCP-042**: Where a segment's specs file declares a prefix, lid_get_segment shall return the specs with that prefix.
+- [x] **MCP-043**: The lid_list_specs tool shall give each spec its line.
+
+## Writes
+
+- [x] **MCP-050**: If lid_add_spec names a segment that is not in index.yaml, then the server shall refuse it and create nothing.
+- [x] **MCP-051**: If lid_add_spec is given an ID outside the segment's effective prefix, then the server shall refuse it.
+- [x] **MCP-052**: Where lid_add_spec is given a section, the server shall place the spec under that section.
+- [x] **MCP-053**: When lid_append_to_design_doc creates a design doc, the server shall scaffold it so that lld-decisions does not warn.
+- [x] **MCP-055**: If lid_add_spec is given an ID that a longer prefix of another segment owns, then the server shall refuse it.
+- [x] **MCP-054**: When files change outside the server, the next call shall see the change.
+- [x] **MCP-060**: The server shall offer the next free spec ID for a segment.
+- [x] **MCP-061**: The server instructions shall describe the stateless project_root contract.

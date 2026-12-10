@@ -7,6 +7,12 @@ edit_uri: edit/main/docs/
 copyright: MIT OR Apache-2.0
 strict: true
 
+# lid-tooling's own LID project (agent-contract specs for the conformance
+# harness): source documents, not site pages.
+exclude_docs: |
+  intent/
+  arrows/
+
 # Under strict, these fail the build: a broken link or anchor is a bug in the docs.
 validation:
   omitted_files: warn
