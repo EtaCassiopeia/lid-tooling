@@ -52,64 +52,79 @@ impl LidMcpServer {
     #[tool(
         description = "Scaffold a new LID project at `path`. Creates docs/arrows/index.yaml (schema v2), a stub arrow document, docs/intent/, AGENTS.md and CLAUDE.md. Accepts an optional `segment` name (default: \"core\"). Fails if docs/arrows/index.yaml already exists there; any other scaffold file that already exists is kept. Returns the canonical root, `files_created`, and `files_kept`."
     )]
-    async fn lid_init(&self, Parameters(input): Parameters<InitInput>) -> String {
+    async fn lid_init(&self, Parameters(input): Parameters<InitInput>) -> Result<String, String> {
         crate::tools::init::lid_init(input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Find the LID project at or above `path` and return its canonical root, schema version and segment count. Use the returned root as `project_root` for the other tools."
     )]
-    async fn lid_discover(&self, Parameters(input): Parameters<DiscoverInput>) -> String {
+    async fn lid_discover(
+        &self,
+        Parameters(input): Parameters<DiscoverInput>,
+    ) -> Result<String, String> {
         crate::tools::discover::lid_discover(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Return an overview of a LID project: segments (with statuses) and spec counts (open / implemented / deferred)."
     )]
-    async fn lid_status(&self, Parameters(input): Parameters<StatusInput>) -> String {
+    async fn lid_status(
+        &self,
+        Parameters(input): Parameters<StatusInput>,
+    ) -> Result<String, String> {
         crate::tools::status::lid_status(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Run coherence checks on a LID project and return all findings. Optionally filter to specific check IDs."
     )]
-    async fn lid_check(&self, Parameters(input): Parameters<CheckInput>) -> String {
+    async fn lid_check(&self, Parameters(input): Parameters<CheckInput>) -> Result<String, String> {
         crate::tools::check::lid_check(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "List all segments in the project's arrow index, including status, blocks, and detail path."
     )]
-    async fn lid_list_segments(&self, Parameters(input): Parameters<ListSegmentsInput>) -> String {
+    async fn lid_list_segments(
+        &self,
+        Parameters(input): Parameters<ListSegmentsInput>,
+    ) -> Result<String, String> {
         crate::tools::list_segments::lid_list_segments(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Get full details for one segment, including all its associated spec lines."
     )]
-    async fn lid_get_segment(&self, Parameters(input): Parameters<GetSegmentInput>) -> String {
+    async fn lid_get_segment(
+        &self,
+        Parameters(input): Parameters<GetSegmentInput>,
+    ) -> Result<String, String> {
         crate::tools::get_segment::lid_get_segment(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "List all spec lines in the project. Optionally filter by segment ID prefix."
     )]
-    async fn lid_list_specs(&self, Parameters(input): Parameters<ListSpecsInput>) -> String {
+    async fn lid_list_specs(
+        &self,
+        Parameters(input): Parameters<ListSpecsInput>,
+    ) -> Result<String, String> {
         crate::tools::list_specs::lid_list_specs(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
@@ -118,28 +133,34 @@ impl LidMcpServer {
     async fn lid_find_spec_references(
         &self,
         Parameters(input): Parameters<FindRefsInput>,
-    ) -> String {
+    ) -> Result<String, String> {
         crate::tools::find_refs::lid_find_spec_references(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Case-insensitive substring search across segment IDs, spec IDs, and spec text."
     )]
-    async fn lid_search(&self, Parameters(input): Parameters<SearchInput>) -> String {
+    async fn lid_search(
+        &self,
+        Parameters(input): Parameters<SearchInput>,
+    ) -> Result<String, String> {
         crate::tools::search::lid_search(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Add a new segment to the project's arrow index. Fails if the segment already exists."
     )]
-    async fn lid_add_segment(&self, Parameters(input): Parameters<AddSegmentInput>) -> String {
+    async fn lid_add_segment(
+        &self,
+        Parameters(input): Parameters<AddSegmentInput>,
+    ) -> Result<String, String> {
         crate::tools::write_segment::lid_add_segment(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
@@ -148,10 +169,10 @@ impl LidMcpServer {
     async fn lid_update_segment(
         &self,
         Parameters(input): Parameters<UpdateSegmentInput>,
-    ) -> String {
+    ) -> Result<String, String> {
         crate::tools::write_segment::lid_update_segment(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
@@ -160,19 +181,22 @@ impl LidMcpServer {
     async fn lid_update_spec_status(
         &self,
         Parameters(input): Parameters<UpdateSpecStatusInput>,
-    ) -> String {
+    ) -> Result<String, String> {
         crate::tools::write_spec::lid_update_spec_status(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Append a new open spec line to a segment's spec file. Creates the file (with a header) if it does not exist. Fails if the spec ID already exists."
     )]
-    async fn lid_add_spec(&self, Parameters(input): Parameters<AddSpecInput>) -> String {
+    async fn lid_add_spec(
+        &self,
+        Parameters(input): Parameters<AddSpecInput>,
+    ) -> Result<String, String> {
         crate::tools::write_spec::lid_add_spec(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
@@ -181,19 +205,22 @@ impl LidMcpServer {
     async fn lid_update_spec_text(
         &self,
         Parameters(input): Parameters<UpdateSpecTextInput>,
-    ) -> String {
+    ) -> Result<String, String> {
         crate::tools::write_spec::lid_update_spec_text(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Read the full content of a file within the LID project (e.g. a design doc, arrow doc, or spec file). Path must be relative to project_root and must not contain '..'."
     )]
-    async fn lid_read_file(&self, Parameters(input): Parameters<ReadFileInput>) -> String {
+    async fn lid_read_file(
+        &self,
+        Parameters(input): Parameters<ReadFileInput>,
+    ) -> Result<String, String> {
         crate::tools::read_file::lid_read_file(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
@@ -202,19 +229,22 @@ impl LidMcpServer {
     async fn lid_list_decisions(
         &self,
         Parameters(input): Parameters<ListDecisionsInput>,
-    ) -> String {
+    ) -> Result<String, String> {
         crate::tools::list_decisions::lid_list_decisions(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
         description = "Read the full markdown content of a standalone decision document. Path must be relative to project_root (e.g. \"docs/decisions/arch.md\" or \"docs/intent/auth/decisions/token.md\"). Must not contain '..'."
     )]
-    async fn lid_get_decision(&self, Parameters(input): Parameters<GetDecisionInput>) -> String {
+    async fn lid_get_decision(
+        &self,
+        Parameters(input): Parameters<GetDecisionInput>,
+    ) -> Result<String, String> {
         crate::tools::list_decisions::lid_get_decision(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
@@ -223,10 +253,10 @@ impl LidMcpServer {
     async fn lid_append_to_design_doc(
         &self,
         Parameters(input): Parameters<AppendToDesignDocInput>,
-    ) -> String {
+    ) -> Result<String, String> {
         crate::tools::read_file::lid_append_to_design_doc(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 }
 
