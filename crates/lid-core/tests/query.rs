@@ -1,0 +1,259 @@
+//! `lid_core::query`: spec queries, references and impact on a small project
+//! with prefix-sharing segments (`task` / `task-tracker`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use lid_core::model::spec::SpecStatus;
+use lid_core::query::{QueryError, SpecQuery};
+use lid_core::{LidRepo, SpecId};
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// `task` blocks `report`; `task-tracker` has a child `tracker-ui`.
+fn project() -> (tempfile::TempDir, LidRepo) {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    write(
+        r,
+        "docs/arrows/index.yaml",
+        "schema_version: 2\narrows:\n  task:\n    status: MAPPED\n    detail: task/overview.md\n    blocks: [report]\n  task-tracker:\n    status: MAPPED\n    detail: task-tracker/overview.md\n    children: [tracker-ui]\n  tracker-ui:\n    status: MAPPED\n    detail: tracker-ui/overview.md\n    parent: task-tracker\n  report:\n    status: MAPPED\n    detail: report/overview.md\n    blocks: [archive]\n  archive:\n    status: MAPPED\n    detail: archive/overview.md\n",
+    );
+    for seg in ["task", "task-tracker", "tracker-ui", "report", "archive"] {
+        write(
+            r,
+            &format!("docs/arrows/{seg}/overview.md"),
+            &format!("# {seg}\n"),
+        );
+    }
+    write(
+        r,
+        "docs/intent/task/task-specs.md",
+        "# task\n\n- [x] **TASK-001**: a.\n- [ ] **TASK-002**: b.\n",
+    );
+    write(r, "docs/intent/task/task-design.md", "# task design\n");
+    write(
+        r,
+        "docs/intent/task-tracker/task-tracker-specs.md",
+        "# tt\n\n- [ ] **TASK-TRACKER-001**: c.\n- [D] **TASK-TRACKER-002**: d.\n",
+    );
+    write(
+        r,
+        "tests/t.rs",
+        "// @spec TASK-001\n// @spec TASK-TRACKER-001\n",
+    );
+    write(r, "src/a.rs", "// @spec TASK-001\n");
+    write(
+        r,
+        "src/raw.rs",
+        "let s = r#\"let x = \"// @spec TASK-002\";\"#;\n",
+    );
+    write(r, "src/ghost.rs", "// @spec TASK-404\n");
+    write(r, "README.md", "# readme\n");
+    let repo = LidRepo::discover(r).unwrap();
+    (dir, repo)
+}
+
+fn ids(q: &SpecQuery, repo: &LidRepo) -> Vec<String> {
+    repo.specs_matching(q)
+        .unwrap()
+        .iter()
+        .map(|h| h.spec.id.to_string())
+        .collect()
+}
+
+fn id(s: &str) -> SpecId {
+    SpecId::parse(s).unwrap()
+}
+
+#[test]
+fn prefix_matches_the_whole_prefix() {
+    let (_d, repo) = project();
+    let q = SpecQuery {
+        prefix: Some("TASK".into()),
+        ..Default::default()
+    };
+    assert_eq!(ids(&q, &repo), ["TASK-001", "TASK-002"]);
+    let q = SpecQuery {
+        prefix: Some("TASK-TRACKER".into()),
+        ..Default::default()
+    };
+    assert_eq!(ids(&q, &repo), ["TASK-TRACKER-001", "TASK-TRACKER-002"]);
+}
+
+#[test]
+fn segment_and_status_combine() {
+    let (_d, repo) = project();
+    let q = SpecQuery {
+        segment: Some("task".into()),
+        status: Some(SpecStatus::Open),
+        ..Default::default()
+    };
+    assert_eq!(ids(&q, &repo), ["TASK-002"]);
+    for (status, want) in [
+        (SpecStatus::Implemented, vec!["TASK-001"]),
+        (SpecStatus::Open, vec!["TASK-002", "TASK-TRACKER-001"]),
+        (SpecStatus::Deferred, vec!["TASK-TRACKER-002"]),
+    ] {
+        let q = SpecQuery {
+            status: Some(status),
+            ..Default::default()
+        };
+        assert_eq!(ids(&q, &repo), want, "{status}");
+    }
+}
+
+#[test]
+fn ids_select_and_must_be_defined() {
+    let (_d, repo) = project();
+    let q = SpecQuery {
+        ids: vec![id("TASK-TRACKER-002"), id("TASK-001")],
+        ..Default::default()
+    };
+    assert_eq!(ids(&q, &repo), ["TASK-001", "TASK-TRACKER-002"]);
+    let q = SpecQuery {
+        ids: vec![id("TASK-999")],
+        ..Default::default()
+    };
+    assert_eq!(
+        repo.specs_matching(&q).unwrap_err(),
+        QueryError::UnknownSpec("TASK-999".into())
+    );
+}
+
+#[test]
+fn unknown_segment_is_an_error() {
+    let (_d, repo) = project();
+    let q = SpecQuery {
+        segment: Some("tsak".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        repo.specs_matching(&q).unwrap_err(),
+        QueryError::UnknownSegment("tsak".into())
+    );
+}
+
+#[test]
+fn references_skip_raw_strings_and_report_both_kinds() {
+    let (_d, repo) = project();
+    let refs = repo.references(&[id("TASK-001")]);
+    let kinds: Vec<String> = refs.iter().map(|c| c.kind.to_string()).collect();
+    assert_eq!(refs.len(), 2, "{refs:?}");
+    assert!(
+        kinds.contains(&"code".into()) && kinds.contains(&"test".into()),
+        "{kinds:?}"
+    );
+    assert!(
+        repo.references(&[id("TASK-002")]).is_empty(),
+        "raw-string fixture was cited"
+    );
+    assert_eq!(repo.references(&[id("TASK-404")]).len(), 1);
+    assert!(!repo.is_defined(&id("TASK-404")));
+}
+
+#[test]
+fn next_id_is_read_only_and_checks_the_segment() {
+    let (_d, repo) = project();
+    let (next, file) = repo.next_spec_id_for("task").unwrap();
+    assert_eq!(next.as_str(), "TASK-003");
+    assert!(file.path.ends_with("task-specs.md"));
+    assert_eq!(
+        repo.next_spec_id_for("nope").unwrap_err(),
+        QueryError::UnknownSegment("nope".into())
+    );
+    assert_eq!(
+        repo.next_spec_id_for("report").unwrap_err(),
+        QueryError::NoSpecsFile("report".into())
+    );
+}
+
+#[test]
+fn impact_maps_files_to_specs_segments_and_dependents() {
+    let (_d, repo) = project();
+    let one = repo.impact(&[PathBuf::from("tests/t.rs")], false);
+    assert_eq!(one.files.len(), 1);
+    let specs: Vec<String> = one.specs.iter().map(ToString::to_string).collect();
+    assert_eq!(specs, ["TASK-001", "TASK-TRACKER-001"]);
+    let segs: Vec<&str> = one.segments.iter().map(AsRef::as_ref).collect();
+    assert_eq!(segs, ["task", "task-tracker"]);
+    let deps: Vec<&str> = one.dependents.iter().map(AsRef::as_ref).collect();
+    assert_eq!(
+        deps,
+        ["report", "tracker-ui"],
+        "one hop: blocks and children"
+    );
+
+    let all = repo.impact(&[PathBuf::from("tests/t.rs")], true);
+    let deps: Vec<&str> = all.dependents.iter().map(AsRef::as_ref).collect();
+    assert_eq!(deps, ["archive", "report", "tracker-ui"]);
+}
+
+#[test]
+fn impact_of_intent_and_arrow_docs_and_unmapped_files() {
+    let (dir, repo) = project();
+    let abs = dir.path().join("docs/intent/task/task-design.md");
+    let imp = repo.impact(
+        &[
+            abs,
+            PathBuf::from("./docs/intent/task-tracker/task-tracker-specs.md"),
+            PathBuf::from("docs/arrows/report/overview.md"),
+            PathBuf::from("README.md"),
+            PathBuf::from("no/such/file.rs"),
+        ],
+        false,
+    );
+    let per: Vec<(String, Vec<String>)> = imp
+        .files
+        .iter()
+        .map(|f| {
+            (
+                f.path.display().to_string(),
+                f.segments.iter().map(ToString::to_string).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        per,
+        [
+            (
+                "docs/intent/task/task-design.md".into(),
+                vec!["task".into()]
+            ),
+            (
+                "docs/intent/task-tracker/task-tracker-specs.md".into(),
+                vec!["task-tracker".into()]
+            ),
+            (
+                "docs/arrows/report/overview.md".into(),
+                vec!["report".into()]
+            ),
+        ]
+    );
+    assert_eq!(imp.files[1].specs.len(), 2);
+    assert_eq!(
+        imp.unmapped,
+        [PathBuf::from("README.md"), PathBuf::from("no/such/file.rs")]
+    );
+}
+
+#[test]
+fn impact_of_an_undefined_citation_lists_the_spec_without_a_segment() {
+    let (_d, repo) = project();
+    let imp = repo.impact(&[PathBuf::from("src/ghost.rs")], false);
+    assert_eq!(
+        imp.specs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["TASK-404"]
+    );
+    assert!(imp.segments.is_empty());
+    assert_eq!(imp.unmapped, Vec::<PathBuf>::new());
+}

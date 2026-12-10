@@ -13,6 +13,7 @@ pub mod error;
 pub mod model;
 pub mod navigator;
 pub mod parse;
+pub mod query;
 pub mod repo;
 pub mod scaffold;
 pub mod spec_ids;
