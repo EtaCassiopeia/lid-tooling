@@ -9,6 +9,7 @@
 //! * `lidc decisions` — list standalone decision documents; optionally filter
 //!   by scope (project-level or per-node).
 
+mod query;
 mod report;
 
 use std::collections::BTreeMap;
@@ -58,6 +59,16 @@ enum Cmd {
     /// Shows project-level docs (`docs/decisions/`) and per-node docs
     /// (`docs/intent/<node>/decisions/`). Use `--scope` to filter.
     Decisions(DecisionsArgs),
+    /// List specs, filtered by segment, prefix, status or ID, with file and line.
+    Specs(query::SpecsArgs),
+    /// Print the next free spec ID for a segment, without changing any file.
+    NextId(query::NextIdArgs),
+    /// List the citations of spec IDs, with file, line and kind.
+    Refs(query::RefsArgs),
+    /// Explain a check: what it guards, its severity and how to fix its findings.
+    Explain(query::ExplainArgs),
+    /// Map changed files to the specs, segments and dependent segments they touch.
+    Impact(query::ImpactArgs),
 }
 
 #[derive(Args)]
@@ -122,6 +133,11 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Cmd::Check(args) => cmd_check(cli.root.as_deref(), cli.json, args),
         Cmd::Status => cmd_status(cli.root.as_deref(), cli.json),
         Cmd::Decisions(args) => cmd_decisions(cli.root.as_deref(), cli.json, args),
+        Cmd::Specs(args) => query::cmd_specs(cli.root.as_deref(), cli.json, args),
+        Cmd::NextId(args) => query::cmd_next_id(cli.root.as_deref(), cli.json, args),
+        Cmd::Refs(args) => query::cmd_refs(cli.root.as_deref(), cli.json, args),
+        Cmd::Explain(args) => query::cmd_explain(cli.json, args),
+        Cmd::Impact(args) => query::cmd_impact(cli.root.as_deref(), cli.json, args),
     }
 }
 

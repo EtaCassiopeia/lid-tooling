@@ -11,7 +11,7 @@ lidc [--root <PATH>] [--json] <COMMAND> [OPTIONS]
 | Flag | Meaning |
 |---|---|
 | `--root <PATH>` | Where discovery starts. Defaults to the current directory. `lidc` walks upward to the nearest `docs/arrows/index.yaml`. For `init`, it is the directory to scaffold into. |
-| `--json` | Print JSON instead of text, from every command: `init` prints `{root, segment, files_created, files_kept}`. An error is printed to stdout as `{"error": {"message": …}}`, still with exit code 2. |
+| `--json` | Print JSON instead of text, from every command, with the field names of the matching MCP tool: `init` prints `{root, segment, files_created, files_kept}`. An error is printed to stdout as `{"error": {"message": …}}`, still with exit code 2. |
 | `--version`, `-V` | Print the version. |
 | `--help`, `-h` | Print help, for `lidc` or for one subcommand (`lidc check --help`). |
 
@@ -222,11 +222,70 @@ Project-level documents come first, then per-node documents grouped by segment. 
 ]
 ```
 
+## lidc specs
+
+```text
+lidc specs [ID…] [--segment S] [--prefix P] [--status open|implemented|deferred] [--no-text]
+```
+
+Lists spec lines with their file and line. Every filter given must match; with none, every spec is listed in file order.
+
+| Option | Meaning |
+|---|---|
+| `ID…` | Only these IDs. Each must be defined somewhere; an undefined ID is an error (exit 2). |
+| `--segment S` | Only the specs in the segment's `<S>-specs.md`. An unknown segment is an error. |
+| `--prefix P` | Only IDs whose whole prefix is `P`: `TASK` matches `TASK-001`, not `TASK-TRACKER-001`. |
+| `--status` | Only specs with this status. Any other value is an error. |
+| `--no-text` | Leave out each spec's text. |
+
+Text output is one row per spec, `ID  status  file:line  text`, with the text cut to the terminal width (`COLUMNS`, default 120). `--json` prints an array of `{id, status, file, line, prefix?, text?}`, the entries of the `lid_list_specs` MCP tool, with `file` relative to the root. An empty result is success.
+
+## lidc next-id
+
+```text
+lidc next-id <segment>
+```
+
+Prints the ID `lid_add_spec` would assign next in the segment, for example `TASK-004`, and nothing else, so it can be captured in a shell variable. It is one past the highest number of the specs file's prefix used anywhere in the project, and never below the file's `next:` frontmatter. No file is changed. `--json` prints `{spec_id, file}`. An unknown segment, a segment with no specs file, or one with no usable prefix is an error.
+
+## lidc refs
+
+```text
+lidc refs <ID>… [--kind code|test|spec|other]
+```
+
+Lists every citation of the given spec IDs: `@spec` comments and JSON `spec_ids` entries, with the same exclusions as `lidc check` (string literals, nested LID projects, ignored files). IDs are case-insensitive. Text output groups the citations by ID as `kind  file:line`. `--json` prints an array of `{id, file, line, kind, defined}`. `defined` is `false` for an ID that no spec file defines, whose citations are exactly what `reverse-orphan` reports. A string that is not a valid spec ID is an error.
+
+## lidc explain
+
+```text
+lidc explain [<check>]
+```
+
+With no argument, lists every check with its severity and a one-line summary. With a check ID, prints what the check guards and how to fix its findings: the text of its section on the [Checks](checks.md) page. `--json` prints `[{id, severity, summary}]` or `{id, severity, summary, details}`. An unknown check is an error, and the message lists the valid IDs. It needs no LID project. The same text is served by `lid-mcp` as the resources `lid://checks/<id>`.
+
+## lidc impact
+
+```text
+lidc impact <file>… [--transitive]
+git diff --name-only main | lidc impact -
+```
+
+Maps changed files to what they touch. Paths may be root-relative or absolute; `-` reads one path per line from stdin.
+
+- A code or test file touches the spec IDs it cites.
+- A specs file touches the specs it defines and its segment.
+- A design doc or arrow doc touches its segment.
+- A spec touches the segment whose specs file defines it.
+- The dependents are the segments reached from those through `blocks` and `children`, and the segments that list them in `blockedBy`: one hop, or every hop with `--transitive`.
+
+`--json` prints `{files: [{path, specs, segments}], specs, segments, dependents, unmapped}`, the same document as the `lid_impact` MCP tool. Files that map to nothing are listed under `unmapped`, never dropped. Any result is success.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| `0` | Success. For `check`, no finding at or above `--fail-on`. |
+| `0` | Success. For `check`, no finding at or above `--fail-on`. For the query commands (`specs`, `next-id`, `refs`, `explain`, `impact`), any result, including an empty one. |
 | `1` | `check` found at least one finding at or above `--fail-on`. |
 | `2` | The command could not run. See below. |
 
@@ -237,6 +296,7 @@ Exit 2 covers:
 - a file that cannot be read, or invalid YAML;
 - a value in `index.yaml` the model rejects, such as an unknown status or a segment ID that is not lowercase kebab-case (these fail the load; they are not `schema` findings);
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
+- for the query commands, an unknown segment, check or status, an invalid spec ID, or an undefined ID given to `specs`;
 - `init` in a directory that already has a LID project.
 
 The error is printed to stderr as `error: …`.
