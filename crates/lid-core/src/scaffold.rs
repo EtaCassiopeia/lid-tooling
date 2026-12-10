@@ -63,7 +63,7 @@ pub fn suggest_prefix(segment_id: &str, existing_prefixes: &[&str]) -> String {
 /// Creates, when missing:
 /// - `docs/intent/[{parent}/]{seg}/`
 /// - `…/{seg}-specs.md`  — empty spec list with `prefix:` frontmatter
-/// - `…/{seg}-design.md` — minimal design stub
+/// - `…/{seg}-design.md` — design stub with an empty `Decisions & Alternatives` table
 ///
 /// Existing files are never overwritten, so hand-written specs survive a
 /// re-scaffold. Returns only the paths it wrote (empty when both existed).
@@ -94,7 +94,9 @@ pub fn scaffold_intent_dir(
                 "# {segment_id} design\n\n\
                  ## Overview\n\n\
                  <!-- Describe the design for {segment_id} here. -->\n\n\
-                 ## Decisions\n"
+                 ## Decisions & Alternatives\n\n\
+                 | Decision | Chosen | Alternatives | Rationale |\n\
+                 | --- | --- | --- | --- |\n"
             ),
         ),
     ];
@@ -343,7 +345,35 @@ mod tests {
         let specs_content = std::fs::read_to_string(specs).unwrap();
         assert!(specs_content.contains("prefix: USH-AUTH"));
         let design_content = std::fs::read_to_string(design).unwrap();
-        assert!(design_content.contains("## Overview"));
+        assert_eq!(
+            design_content,
+            "# auth design\n\n\
+             ## Overview\n\n\
+             <!-- Describe the design for auth here. -->\n\n\
+             ## Decisions & Alternatives\n\n\
+             | Decision | Chosen | Alternatives | Rationale |\n\
+             | --- | --- | --- | --- |\n"
+        );
+    }
+
+    #[test]
+    fn scaffolded_decisions_table_takes_rows_appended_below_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = scaffold_intent_dir(dir.path(), None, "auth", "AUTH").unwrap();
+        let design = &written[1];
+        let scaffolded = std::fs::read_to_string(design).unwrap();
+        assert_eq!(
+            crate::parse::markdown::parse_lld(&scaffolded, design)
+                .decisions
+                .len(),
+            0
+        );
+
+        let filled = format!("{scaffolded}| Store | Redis | Postgres | latency |\n");
+        let lld = crate::parse::markdown::parse_lld(&filled, design);
+        assert_eq!(lld.decisions.len(), 1);
+        assert_eq!(lld.decisions[0].decision, "Store");
+        assert_eq!(lld.decisions[0].chosen, "Redis");
     }
 
     #[test]

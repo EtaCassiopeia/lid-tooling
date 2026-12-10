@@ -91,3 +91,53 @@ fn init_then_check_passes() {
         .assert()
         .success();
 }
+
+fn init_project(dir: &std::path::Path) {
+    Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["--root", dir.to_str().unwrap(), "init", "--segment", "demo"])
+        .assert()
+        .success();
+}
+
+fn check_json(dir: &std::path::Path) -> (Option<i32>, serde_json::Value) {
+    let output = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--json", "--root"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn rows_added_to_the_scaffolded_decisions_table_are_read_by_check() {
+    let dir = tempfile::tempdir().unwrap();
+    init_project(dir.path());
+    let design = dir.path().join("docs/intent/demo/demo-design.md");
+    let mut content = fs::read_to_string(&design).unwrap();
+    content.push_str("| Store | Redis | Postgres | latency |\n");
+    fs::write(&design, content).unwrap();
+
+    let (code, v) = check_json(dir.path());
+
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0, "{v}");
+}
+
+#[test]
+fn fresh_init_warns_only_about_missing_decision_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    init_project(dir.path());
+
+    let (code, v) = check_json(dir.path());
+
+    assert_eq!(code, Some(0), "{v}");
+    let findings = v["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{v}");
+    assert_eq!(findings[0]["check"], "lld-decisions", "{v}");
+    assert_eq!(findings[0]["severity"], "warning", "{v}");
+}
