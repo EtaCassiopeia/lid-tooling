@@ -11,7 +11,7 @@ lidc [--root <PATH>] [--json] <COMMAND> [OPTIONS]
 | Flag | Meaning |
 |---|---|
 | `--root <PATH>` | Where discovery starts. Defaults to the current directory. `lidc` walks upward to the nearest `docs/arrows/index.yaml`. For `init`, it is the directory to scaffold into. |
-| `--json` | Print JSON instead of text. Used by `check`, `status` and `decisions`; `init` ignores it. |
+| `--json` | Print JSON instead of text, from every command: `init` prints `{root, segment, files_created, files_kept}`. An error is printed to stdout as `{"error": {"message": …}}`, still with exit code 2. |
 | `--version`, `-V` | Print the version. |
 | `--help`, `-h` | Print help, for `lidc` or for one subcommand (`lidc check --help`). |
 
