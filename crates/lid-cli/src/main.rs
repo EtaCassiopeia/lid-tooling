@@ -148,32 +148,115 @@ fn cmd_init(root: Option<&Path>, args: &InitArgs) -> Result<ExitCode> {
     )
     .context("writing docs/arrows/index.yaml")?;
 
-    lid_core::scaffold::scaffold_arrow_doc(&dir, &detail, seg, None)
-        .with_context(|| format!("writing docs/arrows/{detail}"))?;
-    lid_core::scaffold::scaffold_intent_dir(&dir, None, seg, &spec_prefix)
+    let arrow_created = lid_core::scaffold::scaffold_arrow_doc(&dir, &detail, seg, None)
+        .with_context(|| format!("writing docs/arrows/{detail}"))?
+        .is_some();
+    let intent_written = lid_core::scaffold::scaffold_intent_dir(&dir, None, seg, &spec_prefix)
         .with_context(|| format!("scaffolding docs/intent/{seg}/"))?;
-    lid_core::scaffold::scaffold_instruction_files(&dir)
+    let instructions_written = lid_core::scaffold::scaffold_instruction_files(&dir)
         .context("writing AGENTS.md / CLAUDE.md")?;
 
+    let intent_dir = dir.join("docs").join("intent").join(seg);
+    let specs_created = intent_written.contains(&intent_dir.join(format!("{seg}-specs.md")));
+    let design_created = intent_written.contains(&intent_dir.join(format!("{seg}-design.md")));
+    let agents_created = instructions_written.contains(&dir.join("AGENTS.md"));
+    let claude_created = instructions_written.contains(&dir.join("CLAUDE.md"));
+
+    let claude_link = if cfg!(unix) {
+        "symlink → AGENTS.md"
+    } else {
+        "imports AGENTS.md"
+    };
+    let lid_block = format!("LID v{} instruction file", lid_core::scaffold::LID_VERSION);
+    let rows = [
+        InitRow::new(
+            "docs/arrows/index.yaml".to_owned(),
+            true,
+            format!("schema v2, segment '{seg}'"),
+            String::new(),
+        ),
+        InitRow::new(
+            format!("docs/arrows/{detail}"),
+            arrow_created,
+            "stub arrow document".to_owned(),
+            String::new(),
+        ),
+        InitRow::new(
+            format!("docs/intent/{seg}/{seg}-specs.md"),
+            specs_created,
+            String::new(),
+            String::new(),
+        ),
+        InitRow::new(
+            format!("docs/intent/{seg}/{seg}-design.md"),
+            design_created,
+            String::new(),
+            String::new(),
+        ),
+        InitRow::new(
+            "AGENTS.md".to_owned(),
+            agents_created,
+            lid_block,
+            "left unchanged; LID block not added".to_owned(),
+        ),
+        InitRow::new(
+            "CLAUDE.md".to_owned(),
+            claude_created,
+            claude_link.to_owned(),
+            String::new(),
+        ),
+    ];
+
+    print_init_summary(&dir, &rows, agents_created);
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_init_summary(dir: &Path, rows: &[InitRow], agents_created: bool) {
     println!("Initialized LID project at {}", dir.display());
     println!();
     println!("Created:");
-    println!("  docs/arrows/index.yaml               schema v2, segment '{seg}'");
-    println!("  docs/arrows/{detail:<28} stub arrow document");
-    println!("  docs/intent/{seg}/{seg}-specs.md");
-    println!("  docs/intent/{seg}/{seg}-design.md");
-    println!(
-        "  AGENTS.md                            LID v{} instruction file",
-        lid_core::scaffold::LID_VERSION
-    );
-    println!("  CLAUDE.md                            symlink → AGENTS.md");
+    for row in rows.iter().filter(|r| r.created) {
+        println!("{}", row.line());
+    }
+    if rows.iter().any(|r| !r.created) {
+        println!();
+        println!("Kept (already existed):");
+        for row in rows.iter().filter(|r| !r.created) {
+            println!("{}", row.line());
+        }
+    }
     println!();
     println!("Next:");
-    println!("  edit AGENTS.md                    add project context above the LID block");
+    if agents_created {
+        println!("  edit AGENTS.md                    add project context above the LID block");
+    }
     println!("  lidc check                        verify coherence");
     println!("  lidc status                       segment and spec summary");
+}
 
-    Ok(ExitCode::SUCCESS)
+/// One file in the `lidc init` summary.
+struct InitRow {
+    path: String,
+    created: bool,
+    note: String,
+}
+
+impl InitRow {
+    fn new(path: String, created: bool, created_note: String, kept_note: String) -> Self {
+        let note = if created { created_note } else { kept_note };
+        Self {
+            path,
+            created,
+            note,
+        }
+    }
+
+    fn line(&self) -> String {
+        format!("  {:<36} {}", self.path, self.note)
+            .trim_end()
+            .to_owned()
+    }
 }
 
 fn discover_repo(root: Option<&Path>) -> Result<LidRepo> {

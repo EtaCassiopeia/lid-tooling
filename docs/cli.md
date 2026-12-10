@@ -40,7 +40,7 @@ It creates:
 - `docs/intent/<segment>/<segment>-design.md`, with an empty `## Decisions & Alternatives` table. Until you add a row, `lidc check` reports it as an `lld-decisions` warning;
 - `AGENTS.md` with the LID instruction block (LID 1.4.7), and `CLAUDE.md`. On Unix `CLAUDE.md` is a symlink to `AGENTS.md`; elsewhere it is a one-line file containing `@AGENTS.md`. Either file is left alone if it already exists.
 
-`init` fails if `docs/arrows/index.yaml` already exists. It does not validate the segment name; a name that is not lowercase kebab-case gives an `index.yaml` that later commands reject.
+`init` fails if `docs/arrows/index.yaml` already exists. Any of the other files that already exist are left as they are, and the summary lists them under **Kept (already existed)** instead of **Created**. It does not validate the segment name; a name that is not lowercase kebab-case gives an `index.yaml` that later commands reject.
 
 ```text
 $ lidc init --segment auth
