@@ -6,6 +6,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+### Fixed
+
+- The design doc that `lidc init`, `lid_init`, `lid_add_segment` and the VS Code
+  "Initialize Project" command scaffold now ends in a `## Decisions & Alternatives`
+  table, the heading the `lld-decisions` check reads. Rows added under the old
+  `## Decisions` heading were never read, so the warning stayed after you filled it in.
+
 ## [0.4.0]
 
 ### Added

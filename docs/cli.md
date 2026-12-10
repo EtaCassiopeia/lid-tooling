@@ -37,7 +37,7 @@ It creates:
 - `docs/arrows/index.yaml` with `schema_version: 2` and the segment at `status: UNMAPPED`, `detail: <segment>/overview.md`;
 - `docs/arrows/<segment>/overview.md`, an arrow doc whose `## References` lists the two intent files;
 - `docs/intent/<segment>/<segment>-specs.md` with `prefix:` frontmatter;
-- `docs/intent/<segment>/<segment>-design.md`;
+- `docs/intent/<segment>/<segment>-design.md`, with an empty `## Decisions & Alternatives` table. Until you add a row, `lidc check` reports it as an `lld-decisions` warning;
 - `AGENTS.md` with the LID instruction block (LID 1.4.7), and `CLAUDE.md`. On Unix `CLAUDE.md` is a symlink to `AGENTS.md`; elsewhere it is a one-line file containing `@AGENTS.md`. Either file is left alone if it already exists.
 
 `init` fails if `docs/arrows/index.yaml` already exists. It does not validate the segment name; a name that is not lowercase kebab-case gives an `index.yaml` that later commands reject.
