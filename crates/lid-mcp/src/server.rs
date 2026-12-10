@@ -271,8 +271,10 @@ impl ServerHandler for LidMcpServer {
             .with_server_info(Implementation::new("lid-mcp", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "LID MCP server — navigate and modify LID (Linked-Intent Development) projects. \
-                 Call lid_discover first to register a project, then use the other tools. \
-                 All tools accept `project_root` as the canonical root returned by lid_discover.",
+                 Every tool takes `project_root`: any directory inside the project, from which the \
+                 project is discovered and read from disk on each call, so edits made with other \
+                 tools are seen at once. lid_discover returns the canonical root. Failed calls set \
+                 isError.",
             )
     }
 }
