@@ -31,7 +31,7 @@ stops the run with status 2. See [Exit codes](cli.md).
 | [`orphan`](#orphan) | warning | Every design doc and spec file is referenced from an arrow doc |
 | [`lld-decisions`](#lld-decisions) | warning, info | Every design doc records its decisions |
 | [`decisions-structure`](#decisions-structure) | warning | Decision docs have a title, belong to a segment and cite no specs |
-| [`path-coherent-prefix`](#path-coherent-prefix) | warning | A spec file's declared prefix matches its folder path |
+| [`path-coherent-prefix`](#path-coherent-prefix) | warning | A spec file's declared prefix matches its design doc's `prefix:`, or its folder path when the design doc declares none |
 | [`misplaced-ears`](#misplaced-ears) | warning | Spec lines live in spec files, not in design docs |
 | [`arrow-doc-structure`](#arrow-doc-structure) | info | `## References` subsections have names the tools recognise |
 

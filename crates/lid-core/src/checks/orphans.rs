@@ -182,6 +182,7 @@ mod tests {
         let llds = lld_files
             .iter()
             .map(|f| LldDoc {
+                prefix: None,
                 path: root.join("docs/intent/auth").join(f),
                 decisions: vec![DecisionRow {
                     decision: "x".into(),
@@ -331,6 +332,7 @@ mod tests {
         // The design doc is loaded as an LLD (matches *-design.md).
         let design_doc_path = root.join("docs/intent/storage/storage-design.md");
         let llds = vec![LldDoc {
+            prefix: None,
             path: design_doc_path,
             decisions: vec![],
             spec_lines: vec![],

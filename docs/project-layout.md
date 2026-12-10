@@ -248,7 +248,16 @@ Lines inside fenced code blocks (```` ``` ```` or `~~~`) and HTML comments (`<!-
 
 The optional frontmatter `prefix:` declares the prefix the file's IDs use. When it is present, an ID that does not start with `<prefix>-` is a `spec-id-format` warning.
 
-The path implies a prefix too: the folder names under `docs/intent/`, uppercased and joined with `-`. `docs/intent/payment/gateway/gateway-specs.md` implies `PAYMENT-GATEWAY`. `path-coherent-prefix` warns when the declared prefix differs from it. When `prefix:` is absent, the path-derived prefix is the file's effective prefix, which editors use to suggest the next free ID.
+The segment's design doc can declare `prefix:` in its frontmatter too, as LID 1.4's template does (`task-tracker/task-tracker-design.md` with `prefix: TASK`). That prefix need not match the folder name.
+
+The path implies a prefix as well: the folder names under `docs/intent/`, uppercased and joined with `-`. `docs/intent/payment/gateway/gateway-specs.md` implies `PAYMENT-GATEWAY`.
+
+The file's effective prefix, which editors use to suggest the next free ID, is the first of these that applies:
+1. the specs file's `prefix:`;
+2. the design doc's `prefix:`;
+3. the path-derived prefix.
+
+`path-coherent-prefix` warns when the specs file's `prefix:` differs from the design doc's. When the design doc declares no prefix, it warns when the specs file's `prefix:` differs from the path-derived one.
 
 ### LLD and implementing artifacts
 

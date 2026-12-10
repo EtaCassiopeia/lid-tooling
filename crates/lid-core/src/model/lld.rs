@@ -34,6 +34,10 @@ pub struct DecisionRow {
 pub struct LldDoc {
     /// Path on disk, repo-relative when produced by `LidRepo::discover`.
     pub path: PathBuf,
+    /// The frontmatter `prefix:`: in LID 1.4 the design doc names the spec
+    /// prefix of its segment, which need not match the folder name.
+    #[serde(default)]
+    pub prefix: Option<String>,
     /// Rows in the `Decisions & Alternatives` table, in source order.
     /// Empty when the section is absent.
     #[serde(default)]
@@ -67,6 +71,7 @@ mod tests {
     fn lld_doc_round_trips() {
         let lld = LldDoc {
             path: PathBuf::from("docs/llds/auth.md"),
+            prefix: None,
             decisions: vec![DecisionRow {
                 decision: "Session store".to_owned(),
                 chosen: "Redis".to_owned(),
