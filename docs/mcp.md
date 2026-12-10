@@ -105,8 +105,9 @@ Every call reads the project from disk, so edits made outside `lid-mcp` (by the 
 |---|---|---|
 | `lid_list_segments` | `project_root` | Every segment in `index.yaml`, with status, `blocks` and detail path. |
 | `lid_get_segment` | `project_root`, `segment_id` | One segment and its spec lines. |
-| `lid_list_specs` | `project_root`, `segment_id?` | All spec lines. `segment_id` filters by spec-ID prefix, case-insensitive. |
-| `lid_find_spec_references` | `project_root`, `spec_id` | Every citation of the spec: `@spec` comments and `spec_ids` entries in JSON files. |
+| `lid_list_specs` | `project_root`, `segment_id?`, `status?`, `prefix?`, `ids?`, `include_text?` | Spec lines with `{id, status, file, line, prefix?, text?}`. `segment_id` selects the segment's specs file; `prefix` matches the whole ID prefix (`TASK` is not `TASK-TRACKER`); `ids` must all be defined. The same query as `lidc specs`. |
+| `lid_impact` | `project_root`, `files`, `transitive?` | Maps changed files to the specs they cite or define, their segments and the dependent segments, as `lidc impact` does. Returns `{files, specs, segments, dependents, unmapped}`. |
+| `lid_find_spec_references` | `project_root`, `spec_id` | Every citation of the spec: `@spec` comments and `spec_ids` entries in JSON files. An invalid spec ID is an error. |
 | `lid_search` | `project_root`, `query` | Case-insensitive substring search over segment IDs, spec IDs and spec text. |
 | `lid_read_file` | `project_root`, `path` | Contents of a file in the project. `path` is relative to the root and must not contain `..`. |
 
@@ -134,6 +135,10 @@ Every call reads the project from disk, so edits made outside `lid-mcp` (by the 
 `lid_init` and `lid_add_segment` take an optional `spec_prefix`. Without it the prefix follows the path-coherent convention: a top-level segment `auth` gets `AUTH`, and a segment with a parent gets `PARENT-SEGMENT`, using the immediate parent only.
 
 For example, adding `gateway` with `parent: payment` (where `payment` is itself a child of `checkout`) creates `docs/intent/payment/gateway/` with `prefix: PAYMENT-GATEWAY`. The grandparent is not part of the prefix or the path.
+
+## Resources
+
+Each check's explanation (what it guards, its severity and how to fix its findings) is a resource, `lid://checks/<id>` (for example `lid://checks/reverse-orphan`), listed by `resources/list`. It is the text `lidc explain <id>` prints.
 
 ## Example agent workflow
 

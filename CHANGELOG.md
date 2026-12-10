@@ -6,6 +6,20 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+### Added
+
+- `lidc specs`: list specs by segment, whole ID prefix, status or ID, with file and line.
+- `lidc next-id <segment>`: print the next free spec ID, honouring the `next:` high-water mark, without changing any file.
+- `lidc refs <ID>…`: list the citations of spec IDs with file, line and kind, and whether each ID is defined.
+- `lidc explain [<check>]`: what each check guards and how to fix it, also served by `lid-mcp` as `lid://checks/<id>` resources.
+- `lidc impact` and the `lid_impact` MCP tool: map changed files to the specs, segments and dependent segments they touch.
+- `lid_list_specs` takes `prefix` and `ids`, matching `lidc specs`.
+
+### Changed
+
+- `lid_find_spec_references` rejects an invalid spec ID instead of returning no citations.
+- `lid_next_spec_id` requires the segment to be registered in `index.yaml`.
+
 ## [0.4.1]
 
 ### Changed
