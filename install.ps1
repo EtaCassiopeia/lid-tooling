@@ -2,14 +2,18 @@
 #
 # Usage (from PowerShell):
 #   irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1 | iex
-#   irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1 | iex; Install-Lid -Mcp
-#   irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1 | iex; Install-Lid -Mcp -Lsp
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1))) -Mcp
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.ps1))) -Mcp -Lsp
 #
 # Parameters:
 #   -Mcp        Also install lid-mcp
 #   -Lsp        Also install lid-lsp (language server, used by the Orca plugin)
 #   -Dir        Install directory (default: $env:LOCALAPPDATA\lid-tooling\bin)
 #   -Version    Specific version tag (e.g. v0.2.3)
+#
+# Each binary is checked against the .sha256 file published next to it in the
+# release. A missing or mismatched checksum stops the install before anything
+# is copied into the install directory.
 
 param(
     [switch]$Mcp,
@@ -50,17 +54,38 @@ if ($userPath -notlike "*$Dir*") {
 
 # ── Download helper ──────────────────────────────────────────────────────────
 
+$Tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
+New-Item -ItemType Directory -Path $Tmp | Out-Null
+
 function Install-Bin {
     param([string]$Name)
     Write-Host "  -> $Name"
-    $url  = "$BaseUrl/$Name-$Target.exe"
-    $dest = Join-Path $Dir "$Name.exe"
-    Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+    $asset   = "$Name-$Target.exe"
+    $exe     = Join-Path $Tmp $asset
+    $sumFile = "$exe.sha256"
+    Invoke-WebRequest -Uri "$BaseUrl/$asset" -OutFile $exe -UseBasicParsing
+    # Read from a file: Windows PowerShell 5.1 returns an octet-stream body as bytes.
+    Invoke-WebRequest -Uri "$BaseUrl/$asset.sha256" -OutFile $sumFile -UseBasicParsing
+
+    # sha256sum format: "<hex>  <name>", or "<hex> *<name>" in binary mode.
+    $expected = ((Get-Content -Raw $sumFile).Trim() -split '\s+')[0]
+    if ($expected -notmatch '^[0-9a-fA-F]{64}$') {
+        throw "Malformed checksum file for $asset"
+    }
+    $actual = (Get-FileHash -Algorithm SHA256 $exe).Hash
+    if ($actual -ne $expected) {
+        throw "Checksum mismatch for ${asset}: expected $expected, got $actual"
+    }
+    Move-Item -Force $exe (Join-Path $Dir "$Name.exe")
 }
 
-Install-Bin "lidc"
-if ($Mcp) { Install-Bin "lid-mcp" }
-if ($Lsp) { Install-Bin "lid-lsp" }
+try {
+    Install-Bin "lidc"
+    if ($Mcp) { Install-Bin "lid-mcp" }
+    if ($Lsp) { Install-Bin "lid-lsp" }
+} finally {
+    Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
+}
 
 Write-Host ""
 Write-Host "Done!  Try:  lidc --version"

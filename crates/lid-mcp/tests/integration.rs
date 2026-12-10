@@ -27,6 +27,19 @@ async fn init_creates_project_scaffold() {
     let index = fs::read_to_string(dir.path().join("docs/arrows/index.yaml")).unwrap();
     assert!(index.contains("schema_version: 2"));
     assert!(index.contains("core:"));
+
+    assert_eq!(
+        json["files_created"],
+        serde_json::json!([
+            "docs/arrows/index.yaml",
+            "docs/arrows/core/overview.md",
+            "docs/intent/core/core-specs.md",
+            "docs/intent/core/core-design.md",
+            "AGENTS.md",
+            "CLAUDE.md"
+        ])
+    );
+    assert_eq!(json["files_kept"], serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -88,6 +101,109 @@ async fn init_rejects_invalid_segment_name() {
     .await;
 
     assert!(result.is_err());
+}
+
+async fn init_core(dir: &Path) -> Result<serde_json::Value, rmcp::model::ErrorData> {
+    tools::init::lid_init(tools::init::InitInput {
+        path: dir.to_string_lossy().into_owned(),
+        segment: "core".to_owned(),
+        spec_prefix: None,
+    })
+    .await
+    .map(|out| serde_json::from_str(&out).unwrap())
+}
+
+#[tokio::test]
+async fn init_keeps_existing_arrow_doc() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs/arrows/core")).unwrap();
+    fs::write(dir.path().join("docs/arrows/core/overview.md"), "# mine\n").unwrap();
+
+    let json = init_core(dir.path()).await.unwrap();
+
+    let index = fs::read_to_string(dir.path().join("docs/arrows/index.yaml")).unwrap();
+    assert!(index.contains("core:"));
+    for file in [
+        "docs/intent/core/core-specs.md",
+        "docs/intent/core/core-design.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+    ] {
+        assert!(dir.path().join(file).exists(), "{file} missing");
+    }
+    assert_eq!(
+        fs::read_to_string(dir.path().join("docs/arrows/core/overview.md")).unwrap(),
+        "# mine\n"
+    );
+    assert_eq!(
+        json["files_kept"],
+        serde_json::json!(["docs/arrows/core/overview.md"])
+    );
+    assert_eq!(
+        json["files_created"],
+        serde_json::json!([
+            "docs/arrows/index.yaml",
+            "docs/intent/core/core-specs.md",
+            "docs/intent/core/core-design.md",
+            "AGENTS.md",
+            "CLAUDE.md"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn init_reports_existing_intent_and_agents_as_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs/intent/core")).unwrap();
+    fs::write(
+        dir.path().join("docs/intent/core/core-specs.md"),
+        "my specs\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("AGENTS.md"), "my agents\n").unwrap();
+
+    let json = init_core(dir.path()).await.unwrap();
+
+    assert_eq!(
+        json["files_kept"],
+        serde_json::json!(["docs/intent/core/core-specs.md", "AGENTS.md"])
+    );
+    assert_eq!(
+        json["files_created"],
+        serde_json::json!([
+            "docs/arrows/index.yaml",
+            "docs/arrows/core/overview.md",
+            "docs/intent/core/core-design.md",
+            "CLAUDE.md"
+        ])
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("docs/intent/core/core-specs.md")).unwrap(),
+        "my specs\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+        "my agents\n"
+    );
+}
+
+#[tokio::test]
+async fn init_leaves_no_index_when_a_step_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs")).unwrap();
+    fs::write(dir.path().join("docs/intent"), "not a directory").unwrap();
+
+    assert!(init_core(dir.path()).await.is_err());
+    assert!(!dir.path().join("docs/arrows/index.yaml").exists());
+
+    fs::remove_file(dir.path().join("docs/intent")).unwrap();
+    let json = init_core(dir.path()).await.unwrap();
+    assert!(dir.path().join("docs/arrows/index.yaml").exists());
+    assert!(dir.path().join("docs/intent/core/core-specs.md").exists());
+    assert_eq!(
+        json["files_kept"],
+        serde_json::json!(["docs/arrows/core/overview.md"])
+    );
 }
 
 fn make_repo(root: &Path) {
@@ -872,4 +988,139 @@ async fn add_nested_segment_derives_parent_prefix_from_path() {
         specs.contains("prefix: AUTH-TOKENS"),
         "nested segment should get path-derived prefix AUTH-TOKENS, got: {specs}"
     );
+}
+
+fn write_index(root: &Path, arrows: &str) {
+    fs::create_dir_all(root.join("docs/arrows")).unwrap();
+    fs::write(
+        root.join("docs/arrows/index.yaml"),
+        format!("schema_version: 2\narrows:\n{arrows}"),
+    )
+    .unwrap();
+}
+
+fn write_file(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+async fn append_design(
+    registry: &RepoRegistry,
+    root: &Path,
+    segment: &str,
+) -> Result<serde_json::Value, rmcp::model::ErrorData> {
+    tools::read_file::lid_append_to_design_doc(
+        registry,
+        tools::read_file::AppendToDesignDocInput {
+            project_root: root.to_string_lossy().into_owned(),
+            segment_id: segment.to_owned(),
+            content: "## Appended\n\nNew text.".to_owned(),
+        },
+    )
+    .await
+    .map(|out| serde_json::from_str(&out).unwrap())
+}
+
+const DESIGN: &str = "# core design\n\n## Overview\n";
+
+#[tokio::test]
+async fn append_to_design_doc_follows_the_doc_after_a_reparent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_index(
+        root,
+        "  api:\n    status: MAPPED\n    detail: api/overview.md\n  core:\n    status: MAPPED\n    detail: core/overview.md\n",
+    );
+    write_file(root, "docs/intent/core/core-design.md", DESIGN);
+    let registry = RepoRegistry::new();
+
+    tools::write_segment::lid_update_segment(
+        &registry,
+        tools::write_segment::UpdateSegmentInput {
+            project_root: root.to_string_lossy().into_owned(),
+            segment_id: "core".to_owned(),
+            status: None,
+            next: None,
+            drift: None,
+            blocks: None,
+            children: None,
+            parent: Some("api".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let json = append_design(&registry, root, "core").await.unwrap();
+
+    assert!(!root.join("docs/intent/api/core").exists());
+    let content = fs::read_to_string(root.join("docs/intent/core/core-design.md")).unwrap();
+    assert!(content.contains("New text."), "{content}");
+    let action = json["action"].as_str().unwrap();
+    assert!(
+        action.ends_with("docs/intent/core/core-design.md") && !action.contains("/api/"),
+        "{action}"
+    );
+}
+
+#[tokio::test]
+async fn append_to_design_doc_finds_a_deeply_nested_doc() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_index(
+        root,
+        "  a:\n    status: MAPPED\n    detail: a/overview.md\n  b:\n    status: MAPPED\n    parent: a\n    detail: a/b.md\n  c:\n    status: MAPPED\n    parent: b\n    detail: a/c.md\n",
+    );
+    write_file(root, "docs/intent/a/b/c/c-design.md", "# c design\n");
+    let registry = RepoRegistry::new();
+
+    append_design(&registry, root, "c").await.unwrap();
+
+    assert!(!root.join("docs/intent/b").exists());
+    let content = fs::read_to_string(root.join("docs/intent/a/b/c/c-design.md")).unwrap();
+    assert_eq!(content, "# c design\n\n## Appended\n\nNew text.\n");
+}
+
+#[tokio::test]
+async fn append_to_design_doc_refuses_an_ambiguous_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_index(
+        root,
+        "  core:\n    status: MAPPED\n    detail: core/overview.md\n",
+    );
+    write_file(root, "docs/intent/core/core-design.md", DESIGN);
+    write_file(root, "docs/intent/x/core/core-design.md", DESIGN);
+    let registry = RepoRegistry::new();
+
+    let err = append_design(&registry, root, "core").await.unwrap_err();
+
+    assert!(
+        err.message.contains("docs/intent/core/core-design.md")
+            && err.message.contains("docs/intent/x/core/core-design.md"),
+        "{}",
+        err.message
+    );
+    for rel in [
+        "docs/intent/core/core-design.md",
+        "docs/intent/x/core/core-design.md",
+    ] {
+        assert_eq!(fs::read_to_string(root.join(rel)).unwrap(), DESIGN);
+    }
+}
+
+#[tokio::test]
+async fn append_to_design_doc_rejects_an_invalid_segment_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_index(
+        root,
+        "  core:\n    status: MAPPED\n    detail: core/overview.md\n",
+    );
+    let registry = RepoRegistry::new();
+
+    let err = append_design(&registry, root, "../evil").await.unwrap_err();
+
+    assert!(err.message.contains("segment"), "{}", err.message);
+    assert!(!root.join("docs/evil").exists());
 }

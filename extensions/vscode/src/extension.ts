@@ -192,7 +192,7 @@ async function cmdInitProject(context: vscode.ExtensionContext): Promise<void> {
         );
         await write(
             vscode.Uri.joinPath(intentSegDir, `${seg}-design.md`),
-            `# ${seg} design\n\n## Overview\n\n<!-- Describe the design for ${seg} here. -->\n\n## Decisions\n`,
+            `# ${seg} design\n\n## Overview\n\n<!-- Describe the design for ${seg} here. -->\n\n## Decisions & Alternatives\n\n| Decision | Chosen | Alternatives | Rationale |\n| --- | --- | --- | --- |\n`,
         );
     } catch (err) {
         void vscode.window.showErrorMessage(`LID: failed to initialize project — ${formatError(err)}`);

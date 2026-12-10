@@ -108,6 +108,17 @@ jobs:
           test "$(jq -r '.contributes.mcpServers[0].command' extensions/orca/orca-plugin.json)" = "lid-mcp"
           grep -q '^name = "lid-mcp"' crates/lid-mcp/Cargo.toml
 
+      - name: Versions match Cargo.toml
+        run: |
+          want=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$want"
+          fail=0
+          check() { [ "$2" = "$want" ] || { echo "::error file=$1::version $2, Cargo.toml has $want"; fail=1; }; }
+          check extensions/orca/orca-plugin.json "$(jq -r .version extensions/orca/orca-plugin.json)"
+          check extensions/vscode/package.json "$(jq -r .version extensions/vscode/package.json)"
+          check extensions/intellij/build.gradle.kts "$(sed -n 's/^version = "\(.*\)"$/\1/p' extensions/intellij/build.gradle.kts)"
+          exit $fail
+
   vscode-extension:
     name: VS Code extension build
     runs-on: ubuntu-latest

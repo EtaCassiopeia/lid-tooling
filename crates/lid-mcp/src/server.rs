@@ -50,7 +50,7 @@ impl LidMcpServer {
 #[tool_router]
 impl LidMcpServer {
     #[tool(
-        description = "Scaffold a new LID project at `path`. Creates docs/arrows/index.yaml (schema v2), a stub arrow document, and docs/intent/. Accepts an optional `segment` name (default: \"core\"). Fails if a project already exists there. Returns the canonical root and list of created files."
+        description = "Scaffold a new LID project at `path`. Creates docs/arrows/index.yaml (schema v2), a stub arrow document, docs/intent/, AGENTS.md and CLAUDE.md. Accepts an optional `segment` name (default: \"core\"). Fails if docs/arrows/index.yaml already exists there; any other scaffold file that already exists is kept. Returns the canonical root, `files_created`, and `files_kept`."
     )]
     async fn lid_init(&self, Parameters(input): Parameters<InitInput>) -> String {
         crate::tools::init::lid_init(input)
@@ -59,7 +59,7 @@ impl LidMcpServer {
     }
 
     #[tool(
-        description = "Discover a LID project at or above `path`. Registers it in the server and returns the canonical root, schema version, and segment count. Call this first before using any other tool."
+        description = "Find the LID project at or above `path` and return its canonical root, schema version and segment count. Use the returned root as `project_root` for the other tools."
     )]
     async fn lid_discover(&self, Parameters(input): Parameters<DiscoverInput>) -> String {
         crate::tools::discover::lid_discover(&self.registry, input)
@@ -218,7 +218,7 @@ impl LidMcpServer {
     }
 
     #[tool(
-        description = "Append markdown content to a segment's design doc (docs/intent/{segment}/{segment}-design.md). Creates the file with a stub header if it does not exist."
+        description = "Append markdown content to the segment's existing design doc, the {segment}-design.md file wherever it sits under docs/intent/. When there is none, creates it with a stub header at docs/intent/[{parent}/]{segment}/{segment}-design.md. Fails if the segment has more than one design doc."
     )]
     async fn lid_append_to_design_doc(
         &self,

@@ -21,12 +21,7 @@ pub async fn lid_discover(
     registry: &RepoRegistry,
     input: DiscoverInput,
 ) -> Result<String, ErrorData> {
-    let handle = registry
-        .get_or_discover(&input.path)
-        .await
-        .map_err(ErrorData::from)?;
-
-    let repo = handle.read().await;
+    let repo = registry.load(&input.path).await.map_err(ErrorData::from)?;
     let out = DiscoverOutput {
         root: repo.root.to_string_lossy().into_owned(),
         schema_version: repo.index.schema_version,

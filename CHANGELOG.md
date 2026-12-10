@@ -6,6 +6,49 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+### Changed
+
+- `install.sh` and `install.ps1` check each binary against the `.sha256` file
+  published beside it in the release, and stop before installing anything on a
+  mismatch, a missing checksum file, or (for `install.sh`) when neither
+  `sha256sum` nor `shasum` is available. `install.ps1` now downloads to a
+  temporary folder, so a failed download no longer replaces a working `lidc.exe`.
+
+### Fixed
+
+- MCP `lid_append_to_design_doc` appends to the segment's existing
+  `<segment>-design.md` wherever it sits under `docs/intent/`. It used to work
+  the path out from `index.yaml`, so after a segment was re-parented, or with
+  deeper nesting, it created a second design doc. It now fails instead of
+  guessing when a segment has more than one design doc, and rejects a
+  `segment_id` that is not a valid segment name, which could write outside
+  `docs/intent/`.
+- MCP `lid_init` keeps an existing arrow doc instead of failing with "arrow
+  doc already exists" after it had already written `index.yaml`, which left a
+  project that could be neither used nor initialised again. It now writes
+  `index.yaml` last, so a failed init can be retried, and lists the scaffold
+  files it left untouched in a new `files_kept` field.
+- The Orca plugin manifest is at 0.4.0. It still said 0.2.3, so Orca showed
+  the wrong version. CI now fails when the Orca, VS Code or IntelliJ version
+  differs from `Cargo.toml`.
+- `lidc init` lists only the files it wrote under **Created**. Files that already
+  existed, which it leaves untouched, go under **Kept (already existed)**; it
+  used to list all six as created. `CLAUDE.md` is described as importing
+  `AGENTS.md` on systems where it is not a symlink, the "edit AGENTS.md" hint is
+  shown only when `AGENTS.md` was created, and the arrow doc row lines up with
+  the others.
+- The design doc that `lidc init`, `lid_init`, `lid_add_segment` and the VS Code
+  "Initialize Project" command scaffold now ends in a `## Decisions & Alternatives`
+  table, the heading the `lld-decisions` check reads. Rows added under the old
+  `## Decisions` heading were never read, so the warning stayed after you filled it in.
+- `lid-mcp` reads the project from disk on every tool call. It used to load a
+  project once and reload it only after its own write tools, so after an agent
+  edited specs, design docs or code with its own file tools, `lid_check`,
+  `lid_status` and the other read tools answered from the old files until the
+  server restarted, and the write tools could not find specs added by hand. A
+  project that no longer loads is now reported as an error, not answered from
+  the last good copy.
+
 ## [0.4.0]
 
 ### Added

@@ -43,7 +43,7 @@ Initialized LID project at /home/you/demo
 
 Created:
   docs/arrows/index.yaml               schema v2, segment 'auth'
-  docs/arrows/auth/overview.md             stub arrow document
+  docs/arrows/auth/overview.md         stub arrow document
   docs/intent/auth/auth-specs.md
   docs/intent/auth/auth-design.md
   AGENTS.md                            LID v1.4.7 instruction file

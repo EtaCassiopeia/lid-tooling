@@ -91,3 +91,193 @@ fn init_then_check_passes() {
         .assert()
         .success();
 }
+
+fn init_project(dir: &std::path::Path) {
+    Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["--root", dir.to_str().unwrap(), "init", "--segment", "demo"])
+        .assert()
+        .success();
+}
+
+fn check_json(dir: &std::path::Path) -> (Option<i32>, serde_json::Value) {
+    let output = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["check", "--json", "--root"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn rows_added_to_the_scaffolded_decisions_table_are_read_by_check() {
+    let dir = tempfile::tempdir().unwrap();
+    init_project(dir.path());
+    let design = dir.path().join("docs/intent/demo/demo-design.md");
+    let mut content = fs::read_to_string(&design).unwrap();
+    content.push_str("| Store | Redis | Postgres | latency |\n");
+    fs::write(&design, content).unwrap();
+
+    let (code, v) = check_json(dir.path());
+
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0, "{v}");
+}
+
+#[test]
+fn fresh_init_warns_only_about_missing_decision_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    init_project(dir.path());
+
+    let (code, v) = check_json(dir.path());
+
+    assert_eq!(code, Some(0), "{v}");
+    let findings = v["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{v}");
+    assert_eq!(findings[0]["check"], "lld-decisions", "{v}");
+    assert_eq!(findings[0]["severity"], "warning", "{v}");
+}
+
+fn init_stdout(dir: &std::path::Path) -> String {
+    let out = Command::cargo_bin("lidc")
+        .unwrap()
+        .args(["--root", dir.to_str().unwrap(), "init"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Split `lidc init` output into its "Created:" and "Kept (already existed):"
+/// sections, so an assertion cannot pass by matching the wrong one.
+fn sections(stdout: &str) -> (String, String) {
+    let created_start = stdout.find("Created:").unwrap();
+    let next_start = stdout.find("Next:").unwrap();
+    let body = &stdout[created_start..next_start];
+    match body.find("Kept (already existed):") {
+        Some(k) => (body[..k].to_owned(), body[k..].to_owned()),
+        None => (body.to_owned(), String::new()),
+    }
+}
+
+#[test]
+fn init_reports_an_existing_agents_md_as_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("AGENTS.md"), "my agents\n").unwrap();
+
+    let stdout = init_stdout(dir.path());
+    let (created, kept) = sections(&stdout);
+
+    let row = |section: &str, path: &str| {
+        section
+            .lines()
+            .find(|l| l.trim_start().starts_with(path))
+            .map(str::to_owned)
+    };
+    assert_eq!(row(&created, "AGENTS.md"), None, "{stdout}");
+    assert!(
+        row(&kept, "AGENTS.md")
+            .unwrap()
+            .ends_with("left unchanged; LID block not added"),
+        "{stdout}"
+    );
+    assert!(row(&created, "CLAUDE.md").is_some(), "{stdout}");
+    assert!(
+        !stdout.contains("add project context above the LID block"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+        "my agents\n"
+    );
+}
+
+#[test]
+fn init_reports_existing_intent_files_as_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let intent = dir.path().join("docs/intent/core");
+    fs::create_dir_all(&intent).unwrap();
+    fs::write(intent.join("core-specs.md"), "mine\n").unwrap();
+
+    let stdout = init_stdout(dir.path());
+    let (created, kept) = sections(&stdout);
+
+    assert!(kept.contains("docs/intent/core/core-specs.md"), "{stdout}");
+    assert!(!created.contains("core-specs.md"), "{stdout}");
+    assert!(
+        created.contains("docs/intent/core/core-design.md"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(intent.join("core-specs.md")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[test]
+fn init_reports_an_existing_arrow_doc_as_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let arrows = dir.path().join("docs/arrows/core");
+    fs::create_dir_all(&arrows).unwrap();
+    fs::write(arrows.join("overview.md"), "# Arrow: core\n").unwrap();
+
+    let stdout = init_stdout(dir.path());
+    let (created, kept) = sections(&stdout);
+
+    assert!(kept.contains("docs/arrows/core/overview.md"), "{stdout}");
+    assert!(!created.contains("overview.md"), "{stdout}");
+    assert!(created.contains("docs/arrows/index.yaml"), "{stdout}");
+}
+
+#[test]
+fn fresh_init_lists_all_six_files_as_created() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let stdout = init_stdout(dir.path());
+    let (created, kept) = sections(&stdout);
+
+    assert_eq!(kept, "", "{stdout}");
+    for path in [
+        "docs/arrows/index.yaml",
+        "docs/arrows/core/overview.md",
+        "docs/intent/core/core-specs.md",
+        "docs/intent/core/core-design.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+    ] {
+        assert!(created.contains(path), "{path} missing from:\n{stdout}");
+    }
+    #[cfg(unix)]
+    assert!(created.contains("symlink → AGENTS.md"), "{stdout}");
+    #[cfg(not(unix))]
+    assert!(created.contains("imports AGENTS.md"), "{stdout}");
+    assert!(
+        stdout.contains("add project context above the LID block"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn init_output_aligns_every_description_in_one_column() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let stdout = init_stdout(dir.path());
+    let (created, _) = sections(&stdout);
+    let index_col = created
+        .lines()
+        .find(|l| l.contains("docs/arrows/index.yaml"))
+        .and_then(|l| l.find("schema v2"))
+        .unwrap();
+    let arrow_col = created
+        .lines()
+        .find(|l| l.contains("overview.md"))
+        .and_then(|l| l.find("stub arrow document"))
+        .unwrap();
+
+    assert_eq!(index_col, 39, "{stdout}");
+    assert_eq!(arrow_col, 39, "{stdout}");
+}
