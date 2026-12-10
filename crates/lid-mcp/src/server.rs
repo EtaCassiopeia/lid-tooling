@@ -17,6 +17,7 @@ use crate::tools::{
     list_decisions::{GetDecisionInput, ListDecisionsInput},
     list_segments::ListSegmentsInput,
     list_specs::ListSpecsInput,
+    next_id::NextSpecIdInput,
     read_file::{AppendToDesignDocInput, ReadFileInput},
     search::SearchInput,
     status::StatusInput,
@@ -80,6 +81,15 @@ impl LidMcpServer {
         crate::tools::status::lid_status(&self.registry, input)
             .await
             .map_err(|e| format!("error: {}", e.message))
+    }
+
+    #[tool(
+        description = "Return the next free spec ID for a segment and the specs file it belongs in: one past the highest number of the file's prefix used anywhere in the project, and never below the file's `next:` frontmatter, so a deleted ID is not offered again. Use it before lid_add_spec."
+    )]
+    async fn lid_next_spec_id(&self, Parameters(input): Parameters<NextSpecIdInput>) -> String {
+        crate::tools::next_id::lid_next_spec_id(&self.registry, input)
+            .await
+            .unwrap_or_else(|e| format!("error: {}", e.message))
     }
 
     #[tool(

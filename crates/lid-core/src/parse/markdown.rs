@@ -161,13 +161,21 @@ pub fn find_spec_line_match(line: &str) -> Option<SpecLineMatch> {
 /// `prefix:` keys the last wins, as in [`parse_spec_file`].
 #[must_use]
 pub fn frontmatter_prefix(content: &str) -> Option<String> {
+    frontmatter_value(content, "prefix")
+}
+
+/// The value of `key:` in `content`'s leading `---` frontmatter block, under
+/// the same rules as [`frontmatter_prefix`].
+#[must_use]
+pub fn frontmatter_value(content: &str, key: &str) -> Option<String> {
     let mut lines = super::strip_bom(content).lines();
     if lines.next()?.trim() != "---" {
         return None;
     }
+    let tag = format!("{key}:");
     lines
         .take_while(|l| l.trim() != "---")
-        .filter_map(|l| l.strip_prefix("prefix:"))
+        .filter_map(|l| l.strip_prefix(tag.as_str()))
         .last()
         .map(str::trim)
         .filter(|v| !v.is_empty())

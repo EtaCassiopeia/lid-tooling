@@ -6,6 +6,7 @@ pub mod init;
 pub mod list_decisions;
 pub mod list_segments;
 pub mod list_specs;
+pub mod next_id;
 pub mod read_file;
 pub mod search;
 pub mod status;

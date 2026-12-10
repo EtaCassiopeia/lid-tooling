@@ -77,6 +77,7 @@ async fn tools_list_returns_every_tool() {
             "lid_list_decisions",
             "lid_list_segments",
             "lid_list_specs",
+            "lid_next_spec_id",
             "lid_read_file",
             "lid_search",
             "lid_status",

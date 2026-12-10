@@ -1215,3 +1215,54 @@ async fn file_tools_resolve_paths_against_the_discovered_root() {
         assert!(r.unwrap().contains("AUTH-001"));
     }
 }
+
+async fn next_auth_id(registry: &RepoRegistry, root: &str) -> String {
+    let out = tools::next_id::lid_next_spec_id(
+        registry,
+        tools::next_id::NextSpecIdInput {
+            project_root: root.to_owned(),
+            segment_id: "auth".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    serde_json::from_str::<serde_json::Value>(&out).unwrap()["spec_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn next_spec_id_respects_and_bumps_the_recorded_high_water_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    make_repo(dir.path());
+    let root = dir.path().to_string_lossy().into_owned();
+    let specs = dir.path().join("docs/intent/auth/auth-specs.md");
+    let text = std::fs::read_to_string(&specs).unwrap();
+    let text = if text.starts_with("---\n") {
+        text.replacen("---\n", "---\nnext: 40\n", 1)
+    } else {
+        format!("---\nnext: 40\n---\n{text}")
+    };
+    std::fs::write(&specs, text).unwrap();
+    let registry = RepoRegistry::new();
+    assert_eq!(next_auth_id(&registry, &root).await, "AUTH-040");
+    tools::write_spec::lid_add_spec(
+        &registry,
+        tools::write_spec::AddSpecInput {
+            project_root: root.clone(),
+            segment_id: "auth".to_owned(),
+            spec_id: "AUTH-040".to_owned(),
+            text: "The system shall do forty.".to_owned(),
+            section: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        std::fs::read_to_string(&specs)
+            .unwrap()
+            .contains("next: 41\n")
+    );
+    assert_eq!(next_auth_id(&registry, &root).await, "AUTH-041");
+}
