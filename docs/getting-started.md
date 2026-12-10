@@ -48,6 +48,11 @@ Created:
   docs/intent/auth/auth-design.md
   AGENTS.md                            LID v1.4.7 instruction file
   CLAUDE.md                            symlink → AGENTS.md
+
+Next:
+  edit AGENTS.md                    add project context above the LID block
+  lidc check                        verify coherence
+  lidc status                       segment and spec summary
 ```
 
 | File | What it is for |
@@ -105,22 +110,41 @@ ERRORS (1)
     `AUTH-009` is cited here but is not defined in any spec file
     → either add `AUTH-009` to a spec file, delete the citation, or alias it to an existing spec
 
-WARNINGS (1)
+WARNINGS (2)
   docs/intent/auth/auth-specs.md:8  [coverage]
     spec `AUTH-002` is marked [x] (implemented) but no test file cites it
     → cite `AUTH-002` from a test that exercises this requirement: `@spec AUTH-002` in a comment, or `spec_ids` in an eval JSON file
+  docs/intent/auth/auth-design.md  [lld-decisions]
+    LLD `docs/intent/auth/auth-design.md` has no `## Decisions & Alternatives` rows
+    → add a `## Decisions & Alternatives` table with rows recording the key design choices
 
-2 finding(s)
+3 finding(s)
 ```
 
-Two links are broken:
+Three things need fixing:
 
 - The test cites `AUTH-009`, which no spec defines. That is an **error**, and `lidc check` exits with status 1.
 - `AUTH-002` says it is implemented, but no test proves it. That is a **warning**. On its own it would not fail the
   build, unless you run `lidc check --fail-on warning`.
+- The design doc records no decisions yet. Also a **warning**.
 
-Delete `AUTH-009` from the test and add a test that cites `AUTH-002`, and `lidc check` passes. Every check and what it
-verifies is listed in [Checks](checks.md).
+To fix them, delete `AUTH-009` from the test, add a test that cites `AUTH-002`, and add a row to the decisions table
+`lidc init` put at the end of the design doc:
+
+```markdown title="docs/intent/auth/auth-design.md"
+## Decisions & Alternatives
+
+| Decision | Chosen | Alternatives | Rationale |
+| --- | --- | --- | --- |
+| Session storage | Server-side, keyed by an opaque token | Signed cookies | Sessions can be revoked at once |
+```
+
+```text
+$ lidc check
+no findings
+```
+
+Every check and what it verifies is listed in [Checks](checks.md).
 
 ## 6. See the summary
 
@@ -129,12 +153,22 @@ lidc status
 ```
 
 ```text
+LID repo: /home/you/demo   schema v2
+
 Segments   1 total
   UNMAPPED     1
 
 Specs      3 total
   [x] 2 implemented   [ ] 1 open   [D] 0 deferred   (66 % covered)
+
+Drift       0 segments have drift notes
+Next        0 segments have active next-work entries
+
+Run `lidc check` for full coherence findings.
 ```
+
+The segment is still `UNMAPPED`. Set its `status` in `docs/arrows/index.yaml` as the work moves on;
+[Segment statuses](project-layout.md#segment-statuses) lists them all.
 
 ## Next steps
 
