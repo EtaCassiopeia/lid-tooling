@@ -128,21 +128,16 @@ Three things need fixing:
   build, unless you run `lidc check --fail-on warning`.
 - The design doc records no decisions yet. Also a **warning**.
 
-To fix them, delete `AUTH-009` from the test, add a test that cites `AUTH-002`, and give the design doc a decisions
-table:
+To fix them, delete `AUTH-009` from the test, add a test that cites `AUTH-002`, and add a row to the decisions table
+`lidc init` put at the end of the design doc:
 
 ```markdown title="docs/intent/auth/auth-design.md"
 ## Decisions & Alternatives
 
-| Decision | Chosen | Alternatives | Why |
-|----------|--------|--------------|-----|
+| Decision | Chosen | Alternatives | Rationale |
+| --- | --- | --- | --- |
 | Session storage | Server-side, keyed by an opaque token | Signed cookies | Sessions can be revoked at once |
 ```
-
-!!! note
-    `lidc init` writes the heading as `## Decisions`, but the check reads `## Decisions & Alternatives`, so rename it
-    when you add the table
-    ([#166](https://github.com/EtaCassiopeia/lid-tooling/issues/166)).
 
 ```text
 $ lidc check
