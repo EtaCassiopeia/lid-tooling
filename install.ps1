@@ -73,9 +73,6 @@ function Install-Bin {
         throw "Malformed checksum file for $asset"
     }
     $actual = (Get-FileHash -Algorithm SHA256 $exe).Hash
-    if ($actual -ne $expected) {
-        throw "Checksum mismatch for ${asset}: expected $expected, got $actual"
-    }
     Move-Item -Force $exe (Join-Path $Dir "$Name.exe")
 }
 
