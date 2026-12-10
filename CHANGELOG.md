@@ -16,6 +16,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- MCP `lid_init` keeps an existing arrow doc instead of failing with "arrow
+  doc already exists" after it had already written `index.yaml`, which left a
+  project that could be neither used nor initialised again. It now writes
+  `index.yaml` last, so a failed init can be retried, and lists the scaffold
+  files it left untouched in a new `files_kept` field.
 - The Orca plugin manifest is at 0.4.0. It still said 0.2.3, so Orca showed
   the wrong version. CI now fails when the Orca, VS Code or IntelliJ version
   differs from `Cargo.toml`.

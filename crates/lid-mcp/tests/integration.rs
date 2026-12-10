@@ -27,6 +27,19 @@ async fn init_creates_project_scaffold() {
     let index = fs::read_to_string(dir.path().join("docs/arrows/index.yaml")).unwrap();
     assert!(index.contains("schema_version: 2"));
     assert!(index.contains("core:"));
+
+    assert_eq!(
+        json["files_created"],
+        serde_json::json!([
+            "docs/arrows/index.yaml",
+            "docs/arrows/core/overview.md",
+            "docs/intent/core/core-specs.md",
+            "docs/intent/core/core-design.md",
+            "AGENTS.md",
+            "CLAUDE.md"
+        ])
+    );
+    assert_eq!(json["files_kept"], serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -88,6 +101,109 @@ async fn init_rejects_invalid_segment_name() {
     .await;
 
     assert!(result.is_err());
+}
+
+async fn init_core(dir: &Path) -> Result<serde_json::Value, rmcp::model::ErrorData> {
+    tools::init::lid_init(tools::init::InitInput {
+        path: dir.to_string_lossy().into_owned(),
+        segment: "core".to_owned(),
+        spec_prefix: None,
+    })
+    .await
+    .map(|out| serde_json::from_str(&out).unwrap())
+}
+
+#[tokio::test]
+async fn init_keeps_existing_arrow_doc() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs/arrows/core")).unwrap();
+    fs::write(dir.path().join("docs/arrows/core/overview.md"), "# mine\n").unwrap();
+
+    let json = init_core(dir.path()).await.unwrap();
+
+    let index = fs::read_to_string(dir.path().join("docs/arrows/index.yaml")).unwrap();
+    assert!(index.contains("core:"));
+    for file in [
+        "docs/intent/core/core-specs.md",
+        "docs/intent/core/core-design.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+    ] {
+        assert!(dir.path().join(file).exists(), "{file} missing");
+    }
+    assert_eq!(
+        fs::read_to_string(dir.path().join("docs/arrows/core/overview.md")).unwrap(),
+        "# mine\n"
+    );
+    assert_eq!(
+        json["files_kept"],
+        serde_json::json!(["docs/arrows/core/overview.md"])
+    );
+    assert_eq!(
+        json["files_created"],
+        serde_json::json!([
+            "docs/arrows/index.yaml",
+            "docs/intent/core/core-specs.md",
+            "docs/intent/core/core-design.md",
+            "AGENTS.md",
+            "CLAUDE.md"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn init_reports_existing_intent_and_agents_as_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs/intent/core")).unwrap();
+    fs::write(
+        dir.path().join("docs/intent/core/core-specs.md"),
+        "my specs\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("AGENTS.md"), "my agents\n").unwrap();
+
+    let json = init_core(dir.path()).await.unwrap();
+
+    assert_eq!(
+        json["files_kept"],
+        serde_json::json!(["docs/intent/core/core-specs.md", "AGENTS.md"])
+    );
+    assert_eq!(
+        json["files_created"],
+        serde_json::json!([
+            "docs/arrows/index.yaml",
+            "docs/arrows/core/overview.md",
+            "docs/intent/core/core-design.md",
+            "CLAUDE.md"
+        ])
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("docs/intent/core/core-specs.md")).unwrap(),
+        "my specs\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+        "my agents\n"
+    );
+}
+
+#[tokio::test]
+async fn init_leaves_no_index_when_a_step_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs")).unwrap();
+    fs::write(dir.path().join("docs/intent"), "not a directory").unwrap();
+
+    assert!(init_core(dir.path()).await.is_err());
+    assert!(!dir.path().join("docs/arrows/index.yaml").exists());
+
+    fs::remove_file(dir.path().join("docs/intent")).unwrap();
+    let json = init_core(dir.path()).await.unwrap();
+    assert!(dir.path().join("docs/arrows/index.yaml").exists());
+    assert!(dir.path().join("docs/intent/core/core-specs.md").exists());
+    assert_eq!(
+        json["files_kept"],
+        serde_json::json!(["docs/arrows/core/overview.md"])
+    );
 }
 
 fn make_repo(root: &Path) {
