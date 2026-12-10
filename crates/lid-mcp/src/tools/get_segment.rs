@@ -61,13 +61,12 @@ pub async fn lid_get_segment(
         .ok_or_else(|| McpToolError::SegmentNotFound(seg_id.clone()))
         .map_err(ErrorData::from)?;
 
-    // Collect specs whose ID starts with the segment prefix (e.g. "auth" → "AUTH-*").
-    let prefix = seg_id.to_uppercase();
+    // The segment's specs are the ones in its own `<segment>-specs.md`, so
+    // `task` does not claim `task-tracker`'s TASK-TRACKER-* specs.
     let specs: Vec<SpecSummary> = repo
-        .specs
-        .iter()
+        .segment_spec_file(seg_id)
+        .into_iter()
         .flat_map(|sf| sf.specs.iter())
-        .filter(|sl| sl.id.as_ref().starts_with(&prefix))
         .map(|sl| SpecSummary {
             id: sl.id.to_string(),
             status: sl.status.to_string(),
