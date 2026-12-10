@@ -397,6 +397,7 @@ Citations are found by walking the whole project with the same rules as ripgrep 
 - `.ignore` files apply anywhere, in or out of git.
 - Hidden files and directories (names starting with `.`, such as `.github/`) are never scanned.
 - Files that are not valid UTF-8 are skipped.
+- A directory below the root that has its own `docs/arrows/index.yaml` is a separate LID project (a test fixture, for example) and is not scanned.
 
 ## Decision docs
 

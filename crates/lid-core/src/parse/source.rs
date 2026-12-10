@@ -151,7 +151,8 @@ pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
 /// Walk `root` and collect every `@spec` citation in source files, with
 /// `classifier` deciding each citation's kind.
 ///
-/// Honours `.gitignore` and `.ignore`, and skips files that aren't valid
+/// Skips nested LID projects (directories with their own
+/// `docs/arrows/index.yaml`). Honours `.gitignore` and `.ignore`, and skips files that aren't valid
 /// UTF-8 (binaries, byte-sequences). Errors during walking are silently
 /// ignored — this is best-effort discovery, not validation.
 ///
@@ -160,7 +161,17 @@ pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
 #[must_use]
 pub fn scan_path_with(root: &Path, classifier: &PathClassifier) -> Vec<SpecCitation> {
     let mut out = Vec::new();
-    for result in WalkBuilder::new(root).build() {
+    // A directory with its own `docs/arrows/index.yaml` is another LID
+    // project (a test fixture, a vendored example): its citations are its own.
+    let root_buf = root.to_path_buf();
+    let walk = WalkBuilder::new(root)
+        .filter_entry(move |e| {
+            e.path() == root_buf
+                || !e.file_type().is_some_and(|t| t.is_dir())
+                || !e.path().join("docs/arrows/index.yaml").is_file()
+        })
+        .build();
+    for result in walk {
         let Ok(entry) = result else { continue };
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
