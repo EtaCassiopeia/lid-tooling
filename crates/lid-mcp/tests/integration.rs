@@ -322,6 +322,7 @@ async fn add_spec_appends_and_creates_file() {
             segment_id: "auth".to_owned(),
             spec_id: "AUTH-099".to_owned(),
             text: "passwords shall be hashed.".to_owned(),
+            section: None,
         },
     )
     .await
@@ -844,6 +845,7 @@ async fn add_spec_to_child_segment_finds_nested_path() {
             segment_id: "checkout".to_owned(),
             spec_id: "PAY-CHECKOUT-001".to_owned(),
             text: "The system shall complete checkout within 3 seconds.".to_owned(),
+            section: None,
         },
     )
     .await
