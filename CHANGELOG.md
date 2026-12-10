@@ -19,6 +19,12 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - The Orca plugin manifest is at 0.4.0. It still said 0.2.3, so Orca showed
   the wrong version. CI now fails when the Orca, VS Code or IntelliJ version
   differs from `Cargo.toml`.
+- `lidc init` lists only the files it wrote under **Created**. Files that already
+  existed, which it leaves untouched, go under **Kept (already existed)**; it
+  used to list all six as created. `CLAUDE.md` is described as importing
+  `AGENTS.md` on systems where it is not a symlink, the "edit AGENTS.md" hint is
+  shown only when `AGENTS.md` was created, and the arrow doc row lines up with
+  the others.
 - The design doc that `lidc init`, `lid_init`, `lid_add_segment` and the VS Code
   "Initialize Project" command scaffold now ends in a `## Decisions & Alternatives`
   table, the heading the `lld-decisions` check reads. Rows added under the old
