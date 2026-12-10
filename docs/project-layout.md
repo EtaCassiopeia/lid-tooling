@@ -372,6 +372,23 @@ When a project's layout does not match the conventions (`src/uiTest/`, `Foo.Test
 - The order is: listed under `### Tests`, then a test by convention, then listed under `### Code`, then the other conventions. So a directory listed under `### Code` (`crates/core/`) keeps the tests inside it, and a path listed under both is a test.
 - A bullet counts only when it reads as a path (it contains a `/` or has a known extension). A bare `Makefile` is not read; write `./Makefile`, or list the directory that holds it.
 
+Put together, each file is classified like this:
+
+```mermaid
+flowchart TD
+    F["A file that cites a spec"] --> Q1["1. Listed under ### Tests?"]
+    Q1 -- no --> Q2["2. A test by convention?<br/><small>tests, test or evals directory, or a test file name;<br/>for .md and .yaml, only YAML under evals</small>"]
+    Q2 -- no --> Q3["3. Listed under ### Code?"]
+    Q3 -- no --> Q4["4. Markdown or YAML?"]
+    Q4 -- no --> Q5["5. Extension in the comment-syntax table?"]
+    Q1 -- yes --> TEST(["test"])
+    Q2 -- yes --> TEST
+    Q3 -- yes --> CODE(["code"])
+    Q5 -- yes --> CODE
+    Q4 -- yes --> NONE(["neither: ignored by the checks"])
+    Q5 -- no --> NONE
+```
+
 ### Ignore rules
 
 Citations are found by walking the whole project with the same rules as ripgrep and fd:

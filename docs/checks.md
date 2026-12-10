@@ -37,6 +37,43 @@ stops the run with status 2. See [Exit codes](cli.md).
 
 Run a subset with `lidc check --only coverage,reverse-orphan`, or pass `checks` to the `lid_check` MCP tool.
 
+## What each check guards
+
+Each check watches one part of the project. Intent flows down from `index.yaml` to the spec files, and tests and code
+point back at the specs they cite.
+
+```mermaid
+flowchart TB
+    subgraph IDX["index.yaml: segments and their edges"]
+        direction LR
+        schema:::err ~~~ dag:::err
+    end
+    subgraph ARW["arrow docs: each segment's references"]
+        direction LR
+        reference-coherence:::err ~~~ orphan:::warn ~~~ arrow-doc-structure:::info
+    end
+    subgraph LLD["design docs and decision docs"]
+        direction LR
+        lld-decisions:::warn ~~~ decisions-structure:::warn ~~~ misplaced-ears:::warn
+    end
+    subgraph SPC["spec files"]
+        direction LR
+        spec-id-format:::err ~~~ implementing-artifacts:::err ~~~ path-coherent-prefix:::warn
+    end
+    subgraph CIT["tests and code"]
+        direction LR
+        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn
+    end
+    IDX --> ARW --> LLD --> SPC
+    CIT -- "cite with @spec" --> SPC
+
+    classDef err stroke:#d32f2f,stroke-width:2px
+    classDef warn stroke:#f59e0b,stroke-width:2px
+    classDef info stroke:#94a3b8,stroke-width:2px,stroke-dasharray:4 3
+```
+
+A red outline is a check whose most severe finding is an error, amber a warning, and dashed grey an info.
+
 ## The segment graph
 
 ### `schema`
