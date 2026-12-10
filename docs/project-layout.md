@@ -314,7 +314,7 @@ In code files, the `@spec` must be inside a comment, using the comment syntax of
 In Clojure only `"` starts a string; `'` and `` ` `` are quote forms.
 
 - A trailing comment counts (`fn x() {} // @spec AUTH-001`).
-- A mention inside a string literal does not, so a test fixture such as `s = "# @spec AUTH-001"` is not a citation.
+- A mention inside a string literal does not, so a test fixture such as `s = "# @spec AUTH-001"` is not a citation. In Rust, raw strings (`r"…"`, `r#"…"#`) count as string literals too.
 - Each line is judged on its own. A line inside a multi-line string that starts with a comment opener still counts. A line inside a `/* … */` comment counts only if it starts with `*`. Other block forms (`--[[ ]]`, `{- -}`, `<# #>`) are not recognised, and a bare `@spec` line inside a Python docstring is not a citation.
 
 Files of any other type except JSON (Markdown, YAML, TOML, `Makefile`, …) have no comment rule, so any `@spec` in them is read. Whether such a citation counts depends on whether the file is a test or code; see [below](#which-files-count-as-tests-and-code).

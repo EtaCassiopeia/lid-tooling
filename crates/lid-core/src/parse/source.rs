@@ -450,54 +450,72 @@ struct CommentSyntax {
     /// is `*` (not `*/`) continues one.
     block_comments: bool,
     single_quote: SingleQuote,
+    /// Rust raw strings (`r"…"`, `r#"…"#`, `br#"…"#`): no escapes, and
+    /// closed only by a `"` followed by as many `#` as opened them.
+    raw_strings: bool,
 }
 
 static C_LIKE: CommentSyntax = CommentSyntax {
     line_openers: &["//"],
     block_comments: true,
     single_quote: SingleQuote::CharLiteral,
+    raw_strings: false,
+};
+
+static RUST: CommentSyntax = CommentSyntax {
+    line_openers: &["//"],
+    block_comments: true,
+    single_quote: SingleQuote::CharLiteral,
+    raw_strings: true,
 };
 
 static JS_LIKE: CommentSyntax = CommentSyntax {
     line_openers: &["//"],
     block_comments: true,
     single_quote: SingleQuote::String,
+    raw_strings: false,
 };
 
 static HASH: CommentSyntax = CommentSyntax {
     line_openers: &["#"],
     block_comments: false,
     single_quote: SingleQuote::String,
+    raw_strings: false,
 };
 
 static ZIG: CommentSyntax = CommentSyntax {
     line_openers: &["//"],
     block_comments: false,
     single_quote: SingleQuote::CharLiteral,
+    raw_strings: false,
 };
 
 static PHP: CommentSyntax = CommentSyntax {
     line_openers: &["//", "#"],
     block_comments: true,
     single_quote: SingleQuote::String,
+    raw_strings: false,
 };
 
 static HCL: CommentSyntax = CommentSyntax {
     line_openers: &["#", "//"],
     block_comments: true,
     single_quote: SingleQuote::String,
+    raw_strings: false,
 };
 
 static SQL: CommentSyntax = CommentSyntax {
     line_openers: &["--"],
     block_comments: true,
     single_quote: SingleQuote::String,
+    raw_strings: false,
 };
 
 static LUA: CommentSyntax = CommentSyntax {
     line_openers: &["--"],
     block_comments: false,
     single_quote: SingleQuote::String,
+    raw_strings: false,
 };
 
 /// `'` as char literal keeps primes (`x'`) from opening a string.
@@ -505,12 +523,14 @@ static HASKELL: CommentSyntax = CommentSyntax {
     line_openers: &["--"],
     block_comments: false,
     single_quote: SingleQuote::CharLiteral,
+    raw_strings: false,
 };
 
 static LISP: CommentSyntax = CommentSyntax {
     line_openers: &[";"],
     block_comments: false,
     single_quote: SingleQuote::Plain,
+    raw_strings: false,
 };
 
 /// Comment syntax by extension. This table is also the list of code
@@ -519,8 +539,9 @@ static LISP: CommentSyntax = CommentSyntax {
 /// other than `/* */` (`--[[ ]]`, `{- -}`, `<# #>`) are not modelled.
 fn comment_syntax_for(path: &Path) -> Option<&'static CommentSyntax> {
     match path.extension().and_then(|e| e.to_str())? {
-        "rs" | "go" | "java" | "scala" | "sc" | "sbt" | "kt" | "kts" | "swift" | "cs" | "cpp"
-        | "c" | "h" | "hpp" => Some(&C_LIKE),
+        "rs" => Some(&RUST),
+        "go" | "java" | "scala" | "sc" | "sbt" | "kt" | "kts" | "swift" | "cs" | "cpp" | "c"
+        | "h" | "hpp" => Some(&C_LIKE),
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "proto" | "dart"
         | "groovy" | "gradle" => Some(&JS_LIKE),
         "py" | "rb" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "ex" | "exs" => Some(&HASH),
@@ -571,6 +592,12 @@ fn comment_start(line: &str, syntax: &CommentSyntax) -> Option<usize> {
         {
             return Some(i);
         }
+        if syntax.raw_strings
+            && let Some(len) = raw_string_len(bytes, i)
+        {
+            i += len;
+            continue;
+        }
         match b {
             b'"' => open_quote = Some(b),
             b'`' if syntax.single_quote != SingleQuote::Plain => open_quote = Some(b),
@@ -590,6 +617,42 @@ fn comment_start(line: &str, syntax: &CommentSyntax) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+/// Length in bytes of the Rust raw string starting at `i` (`r"…"`,
+/// `r#"…"#`, `br"…"`), up to the end of the line when it does not close on
+/// it. `None` when no raw string starts there, including when the `r` ends
+/// an identifier (`for"`).
+fn raw_string_len(bytes: &[u8], i: usize) -> Option<usize> {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    if i > 0 && ident(bytes[i - 1]) {
+        return None;
+    }
+    let mut j = i;
+    if bytes.get(j) == Some(&b'b') {
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'r') {
+        return None;
+    }
+    j += 1;
+    let hashes = bytes[j..].iter().take_while(|&&b| b == b'#').count();
+    j += hashes;
+    if bytes.get(j) != Some(&b'"') {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        let closes = bytes[j] == b'"'
+            && bytes
+                .get(j + 1..j + 1 + hashes)
+                .is_some_and(|h| h.iter().all(|&b| b == b'#'));
+        if closes {
+            return Some(j + 1 + hashes - i);
+        }
+        j += 1;
+    }
+    Some(bytes.len() - i)
 }
 
 /// Length in bytes of the char literal `rest` starts with (`'x'`,
@@ -1751,5 +1814,46 @@ fn three() {}
             .map(|c| (c.id.to_string(), c.line, c.kind))
             .collect();
         assert_eq!(got, vec![("A-1".to_owned(), 4, CitationKind::Test)]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod raw_string_tests {
+    use super::*;
+
+    fn rust_comment(line: &str) -> Option<usize> {
+        comment_start(line, &RUST)
+    }
+
+    #[test]
+    fn raw_string_with_inner_quotes_hides_comment_opener() {
+        assert_eq!(
+            rust_comment(r##"let s = r#"let x = "// @spec A-1";"#;"##),
+            None
+        );
+    }
+
+    #[test]
+    fn comment_after_raw_string_is_found() {
+        let line = "let s = r#\"a \"b\"\"#; // @spec A-1";
+        assert_eq!(rust_comment(line), line.find("//"));
+    }
+
+    #[test]
+    fn plain_raw_and_byte_raw_strings() {
+        assert_eq!(rust_comment(r#"let s = r"// no"; "#), None);
+        assert_eq!(rust_comment(r##"let s = br#"// no"#;"##), None);
+    }
+
+    #[test]
+    fn identifier_ending_in_r_is_not_a_raw_string() {
+        let line = r#"for"x" // @spec A-1"#;
+        assert_eq!(rust_comment(line), line.find("//"));
+    }
+
+    #[test]
+    fn unclosed_raw_string_swallows_the_line() {
+        assert_eq!(rust_comment("let s = r#\"open // @spec A-1"), None);
     }
 }
