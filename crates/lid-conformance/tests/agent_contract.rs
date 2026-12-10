@@ -1,0 +1,698 @@
+//! Example tests of the machine-facing contract in
+//! `docs/intent/{mcp,cli,core}/*-specs.md`, driven through the real binaries.
+//!
+//! A test marked `#[ignore = "gap …"]` fails at HEAD; it is the
+//! reproduction for that ledger entry, and the fix must make it pass.
+//! Run them with `cargo test -p lid-conformance -- --ignored`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::Path;
+
+use lid_conformance::generate::{
+    Declared, Form, GenProject, GenSeg, GenSpec, Status, write, write_project,
+};
+use lid_conformance::surfaces::{cli, mcp::Mcp};
+use serde_json::{Value, json};
+
+/// Segments whose names are prefixes of one another, two specs each.
+/// Pool indices: 1 task, 2 task-tracker, 3 prior-src, 4 prior-srch.
+fn adversarial(dir: &Path) {
+    let seg = |pool: usize| GenSeg {
+        pool,
+        declared: Declared::Derived,
+        decisions_table: true,
+        specs: (1..=2)
+            .map(|n| GenSpec {
+                prefix_of: pool,
+                number: n,
+                status: Status::Open,
+                section: u8::try_from(n - 1).unwrap(),
+                form: Form::Proper,
+            })
+            .collect(),
+    };
+    write_project(
+        dir,
+        &GenProject {
+            segs: vec![seg(1), seg(2), seg(3), seg(4)],
+            blocks: vec![],
+            citations: vec![],
+        },
+    );
+}
+
+fn ids(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Every file under `root` with its contents, to show a call changed nothing.
+fn snapshot(root: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push((
+                    p.to_string_lossy().into_owned(),
+                    fs::read_to_string(&p).unwrap_or_default(),
+                ));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+// ── MCP: protocol and errors ──────────────────────────────────────────
+
+// @spec MCP-001
+#[test]
+fn mcp_lists_its_tools_with_input_schemas() {
+    let mut m = Mcp::start();
+    let tools = m.tools();
+    assert_eq!(tools.len(), 19, "{tools:#?}");
+    assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
+}
+
+// @spec MCP-010
+#[test]
+fn mcp_failed_call_sets_is_error() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_spec",
+        &json!({"project_root": dir.path(), "segment_id": "task", "spec_id": "TASK-001", "text": "The system shall x."}),
+    );
+    assert!(r.text.contains("already exists"), "{}", r.text);
+    assert!(
+        r.is_error,
+        "duplicate spec should be a tool error: {:?}",
+        r.raw
+    );
+}
+
+// @spec MCP-011
+#[test]
+fn mcp_failed_write_changes_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let before = snapshot(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_spec",
+        &json!({"project_root": dir.path(), "segment_id": "task", "spec_id": "TASK-001", "text": "dup"}),
+    );
+    assert!(r.failed());
+    assert_eq!(before, snapshot(dir.path()));
+}
+
+// @spec MCP-012
+#[test]
+fn mcp_non_project_path_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mcp::start();
+    let r = m.call("lid_status", &json!({"project_root": dir.path()}));
+    assert!(r.failed(), "{}", r.text);
+}
+
+// ── MCP: lid_check ────────────────────────────────────────────────────
+
+fn with_findings(dir: &Path) {
+    adversarial(dir);
+    // An orphan citation (error, with a line) and an implemented, untested spec.
+    write(dir, "tests/t.rs", "\n\n// @spec TASK-999\n");
+}
+
+// @spec MCP-020
+#[test]
+fn mcp_check_rejects_unknown_check_id() {
+    let dir = tempfile::tempdir().unwrap();
+    with_findings(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_check",
+        &json!({"project_root": dir.path(), "checks": ["reverse_orphan"]}),
+    );
+    assert!(
+        r.failed(),
+        "snake_case check ID should be rejected, got: {}",
+        r.text
+    );
+    // lidc rejects the same input.
+    let out = cli::run(&[
+        "--root",
+        dir.path().to_str().unwrap(),
+        "check",
+        "--only",
+        "reverse_orphan",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+// @spec MCP-021
+#[test]
+fn mcp_check_findings_carry_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    with_findings(dir.path());
+    let mut m = Mcp::start();
+    let v = m
+        .call(
+            "lid_check",
+            &json!({"project_root": dir.path(), "checks": ["reverse-orphan"]}),
+        )
+        .json();
+    let f = &v["findings"][0];
+    assert_eq!(f["location"]["line"], 3, "{f}");
+}
+
+// @spec MCP-022
+#[test]
+fn mcp_check_total_counts_every_finding() {
+    let dir = tempfile::tempdir().unwrap();
+    with_findings(dir.path());
+    // An arrow doc heading that is neither HLD/LLD/EARS/Tests/Code: an info finding.
+    let doc = dir.path().join("docs/arrows/task/overview.md");
+    let text =
+        fs::read_to_string(&doc).unwrap() + "\n### Notes\n- `docs/intent/task/task-specs.md`\n";
+    fs::write(doc, text).unwrap();
+    let mut m = Mcp::start();
+    let v = m
+        .call("lid_check", &json!({"project_root": dir.path()}))
+        .json();
+    let n = v["findings"].as_array().unwrap().len();
+    assert!(
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["severity"] == "info"),
+        "fixture needs an info finding: {v}"
+    );
+    assert_eq!(v["total"], n, "{v}");
+}
+
+// @spec MCP-023
+#[test]
+fn mcp_check_reports_discovered_root() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let sub = dir.path().join("docs/intent");
+    let mut m = Mcp::start();
+    let v = m.call("lid_check", &json!({"project_root": sub})).json();
+    assert_eq!(
+        v["root"],
+        dir.path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
+}
+
+// ── MCP: file tools stay inside the project ───────────────────────────
+
+// @spec MCP-030
+#[test]
+fn mcp_read_file_refuses_absolute_path_outside_root() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "TOP-SECRET").unwrap();
+    let mut m = Mcp::start();
+    for tool in ["lid_read_file", "lid_get_decision"] {
+        let r = m.call(tool, &json!({"project_root": dir.path(), "path": secret}));
+        assert!(
+            !r.text.contains("TOP-SECRET"),
+            "{tool} read a file outside the project"
+        );
+        assert!(r.failed(), "{tool}: {}", r.text);
+    }
+}
+
+// @spec MCP-031
+#[cfg(unix)]
+#[test]
+fn mcp_read_file_refuses_symlink_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.txt"), "TOP-SECRET").unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("docs/link")).unwrap();
+    // `lid_get_decision` reads decision docs: put the link where one would be.
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("docs/decisions")).unwrap();
+    let mut m = Mcp::start();
+    for (tool, path) in [
+        ("lid_read_file", "docs/link/secret.txt"),
+        ("lid_get_decision", "docs/decisions/secret.txt"),
+    ] {
+        let r = m.call(tool, &json!({"project_root": dir.path(), "path": path}));
+        assert!(
+            !r.text.contains("TOP-SECRET"),
+            "{tool} followed a symlink out of the project"
+        );
+        assert!(r.failed(), "{tool}: {}", r.text);
+    }
+}
+
+// @spec MCP-033
+#[test]
+fn mcp_file_tools_require_a_lid_project() {
+    let not_a_project = tempfile::tempdir().unwrap();
+    fs::write(not_a_project.path().join("secret.txt"), "TOP-SECRET").unwrap();
+    let mut m = Mcp::start();
+    for tool in ["lid_read_file", "lid_get_decision"] {
+        let r = m.call(
+            tool,
+            &json!({"project_root": not_a_project.path(), "path": "secret.txt"}),
+        );
+        assert!(
+            !r.text.contains("TOP-SECRET"),
+            "{tool} read from a directory that is not a LID project"
+        );
+        assert!(r.failed(), "{tool}: {}", r.text);
+    }
+}
+
+// @spec MCP-032
+#[test]
+fn mcp_read_file_resolves_against_discovered_root() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_read_file",
+        &json!({"project_root": dir.path().join("docs/intent"), "path": "docs/arrows/index.yaml"}),
+    );
+    assert!(r.text.starts_with("schema_version"), "{}", r.text);
+}
+
+// ── MCP: segment and spec lookups ─────────────────────────────────────
+
+// @spec MCP-040
+#[test]
+fn mcp_list_specs_filters_by_segment_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let v = m
+        .call(
+            "lid_list_specs",
+            &json!({"project_root": dir.path(), "segment_id": "prior-src"}),
+        )
+        .json();
+    assert_eq!(ids(&v), ["PRIOR-SRC-001", "PRIOR-SRC-002"]);
+    let v = m
+        .call(
+            "lid_list_specs",
+            &json!({"project_root": dir.path(), "segment_id": "task"}),
+        )
+        .json();
+    assert_eq!(ids(&v), ["TASK-001", "TASK-002"]);
+}
+
+// @spec MCP-041
+#[test]
+fn mcp_get_segment_returns_only_its_own_specs() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let v = m
+        .call(
+            "lid_get_segment",
+            &json!({"project_root": dir.path(), "segment_id": "task"}),
+        )
+        .json();
+    assert_eq!(ids(&v["specs"]), ["TASK-001", "TASK-002"]);
+}
+
+// @spec MCP-042
+#[test]
+fn mcp_get_segment_follows_declared_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    // LID 1.4 style: folder `task-tracker`, IDs `TT-*`, prefix declared in the specs file.
+    write(
+        dir.path(),
+        "docs/intent/task-tracker/task-tracker-specs.md",
+        "---\nprefix: TT\n---\n\n# task-tracker specs\n\n- [ ] **TT-001**: The system shall track.\n",
+    );
+    let mut m = Mcp::start();
+    let v = m
+        .call(
+            "lid_get_segment",
+            &json!({"project_root": dir.path(), "segment_id": "task-tracker"}),
+        )
+        .json();
+    assert_eq!(ids(&v["specs"]), ["TT-001"]);
+}
+
+// @spec MCP-043
+#[test]
+fn mcp_list_specs_entries_carry_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let v = m
+        .call(
+            "lid_list_specs",
+            &json!({"project_root": dir.path(), "segment_id": "task"}),
+        )
+        .json();
+    assert!(v[0]["line"].is_u64(), "{v}");
+}
+
+// ── MCP: writes ───────────────────────────────────────────────────────
+
+// @spec MCP-050
+#[test]
+fn mcp_add_spec_rejects_unknown_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_spec",
+        &json!({"project_root": dir.path(), "segment_id": "tsak", "spec_id": "TSAK-001", "text": "The system shall x."}),
+    );
+    assert!(r.failed(), "{}", r.text);
+    assert!(
+        !dir.path().join("docs/intent/tsak").exists(),
+        "created a folder for an unknown segment"
+    );
+}
+
+// @spec MCP-051
+#[test]
+fn mcp_add_spec_rejects_foreign_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    // No declared prefix: the path-derived prefix TASK is the effective one.
+    write(
+        dir.path(),
+        "docs/intent/task/task-specs.md",
+        "# task specs\n\n- [ ] **TASK-001**: The system shall x.\n",
+    );
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_spec",
+        &json!({"project_root": dir.path(), "segment_id": "task", "spec_id": "PRIOR-SRC-009", "text": "The system shall y."}),
+    );
+    assert!(r.failed(), "{}", r.text);
+}
+
+// @spec MCP-052
+#[test]
+fn mcp_add_spec_places_spec_in_section() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_spec",
+        &json!({"project_root": dir.path(), "segment_id": "task", "spec_id": "TASK-003",
+                "text": "The system shall z.", "section": "Section 0"}),
+    );
+    assert!(!r.failed(), "{}", r.text);
+    let text = fs::read_to_string(dir.path().join("docs/intent/task/task-specs.md")).unwrap();
+    let new = text.find("TASK-003").unwrap();
+    let next_section = text.find("## Section 1").unwrap();
+    assert!(
+        new < next_section,
+        "TASK-003 was not placed under Section 0:\n{text}"
+    );
+}
+
+// @spec MCP-053
+#[test]
+fn mcp_append_to_design_doc_stub_matches_init_scaffold() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    fs::remove_file(dir.path().join("docs/intent/task/task-design.md")).unwrap();
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_append_to_design_doc",
+        &json!({"project_root": dir.path(), "segment_id": "task", "content": "## Notes\n\nSome notes."}),
+    );
+    assert!(!r.failed(), "{}", r.text);
+    let doc = fs::read_to_string(dir.path().join("docs/intent/task/task-design.md")).unwrap();
+    // The table `lidc init` scaffolds (crates/lid-core/src/scaffold.rs).
+    assert!(
+        doc.contains(
+            "## Decisions & Alternatives\n\n| Decision | Chosen | Alternatives | Rationale |"
+        ),
+        "{doc}"
+    );
+    assert!(doc.ends_with("Some notes.\n"), "{doc}");
+}
+
+// @spec MCP-054
+#[test]
+fn mcp_write_then_external_edit_is_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_spec",
+        &json!({"project_root": dir.path(), "segment_id": "task", "spec_id": "TASK-003", "text": "The system shall z."}),
+    );
+    assert!(!r.failed(), "{}", r.text);
+    // An agent's own edit tool cites it; the next query must see the citation.
+    write(dir.path(), "tests/new.rs", "// @spec TASK-003\n");
+    let refs = m
+        .call(
+            "lid_find_spec_references",
+            &json!({"project_root": dir.path(), "spec_id": "TASK-003"}),
+        )
+        .json();
+    assert_eq!(refs.as_array().unwrap().len(), 1, "{refs}");
+}
+
+// @spec MCP-060
+#[test]
+fn mcp_offers_next_spec_id() {
+    let mut m = Mcp::start();
+    let names: Vec<String> = m
+        .tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(names.iter().any(|n| n == "lid_next_spec_id"), "{names:?}");
+}
+
+// @spec MCP-061
+#[test]
+fn mcp_instructions_match_stateless_registry() {
+    let m = Mcp::start();
+    let instructions = m.init["instructions"].as_str().unwrap_or_default();
+    assert!(!instructions.contains("register"), "{instructions}");
+}
+
+// ── CLI ───────────────────────────────────────────────────────────────
+
+// @spec CLI-001
+#[test]
+fn cli_exit_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    with_findings(dir.path());
+    let root = dir.path().to_str().unwrap();
+    assert_eq!(cli::run(&["--root", root, "check"]).status.code(), Some(1));
+    assert_eq!(
+        cli::run(&["--root", root, "check", "--only", "dag"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        cli::run(&["--root", root, "check", "--only", "nope"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+// @spec CLI-002
+#[test]
+fn cli_json_findings_carry_path_and_line() {
+    let dir = tempfile::tempdir().unwrap();
+    with_findings(dir.path());
+    let v = cli::check_json(dir.path());
+    let orphan = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["check"] == "reverse-orphan")
+        .unwrap();
+    assert!(
+        orphan["location"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("tests/t.rs")
+    );
+    assert_eq!(orphan["location"]["line"], 3);
+}
+
+// @spec CLI-010
+#[test]
+fn cli_json_errors_are_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = cli::run(&["--root", dir.path().to_str().unwrap(), "--json", "check"]);
+    assert_eq!(out.status.code(), Some(2));
+    let body = if out.stdout.is_empty() {
+        &out.stderr
+    } else {
+        &out.stdout
+    };
+    let v: Result<Value, _> = serde_json::from_slice(body);
+    assert!(v.is_ok(), "not JSON: {}", String::from_utf8_lossy(body));
+}
+
+// @spec CLI-011
+#[test]
+fn cli_init_honours_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = cli::run(&["--root", dir.path().to_str().unwrap(), "--json", "init"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Result<Value, _> = serde_json::from_slice(&out.stdout);
+    assert!(
+        v.is_ok(),
+        "not JSON: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+// @spec CLI-012
+#[test]
+#[ignore = "gap CLI-012 (enhancement i): no `lidc specs` query command"]
+fn cli_has_spec_query() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let out = cli::run(&[
+        "--root",
+        dir.path().to_str().unwrap(),
+        "--json",
+        "specs",
+        "--prefix",
+        "TASK",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// ── Core ──────────────────────────────────────────────────────────────
+
+// @spec CORE-010
+#[test]
+fn core_reads_prefix_from_lld() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    write(
+        dir.path(),
+        "docs/intent/task-tracker/task-tracker-design.md",
+        "---\nprefix: TT\n---\n\n# task-tracker design\n\n## Decisions & Alternatives\n\n| D | C | A |\n|---|---|---|\n| a | b | c |\n",
+    );
+    write(
+        dir.path(),
+        "docs/intent/task-tracker/task-tracker-specs.md",
+        "# task-tracker specs\n\n- [ ] **TT-001**: The system shall track.\n",
+    );
+    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let sf = repo.segment_spec_file("task-tracker").unwrap();
+    assert_eq!(repo.effective_prefix(sf).as_deref(), Some("TT"));
+}
+
+// @spec CORE-011
+#[test]
+fn core_next_spec_id_honours_recorded_high_water_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    // TASK-003 was issued and later deleted; the file records `next: 4`.
+    write(
+        dir.path(),
+        "docs/intent/task/task-specs.md",
+        "---\nprefix: TASK\nnext: 4\n---\n\n# task specs\n\n- [ ] **TASK-001**: a.\n- [ ] **TASK-002**: b.\n",
+    );
+    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let file = repo.segment_spec_file("task").unwrap();
+    assert_eq!(repo.next_spec_id(file).unwrap().as_str(), "TASK-004");
+}
+
+// @spec CORE-012
+#[test]
+fn core_raw_string_mentions_are_not_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    write(
+        dir.path(),
+        "tests/raw.rs",
+        "#[test]\nfn t() {\n    let s = r#\"let x = \"// @spec TASK-404\";\"#;\n    assert!(!s.is_empty());\n}\n",
+    );
+    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let cited: Vec<_> = repo
+        .citations
+        .iter()
+        .filter(|c| c.id.as_str() == "TASK-404")
+        .collect();
+    assert!(
+        cited.is_empty(),
+        "raw-string fixture text was read as a citation: {cited:?}"
+    );
+}
+
+// @spec CORE-013
+#[test]
+fn core_nested_project_is_not_scanned() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let nested = dir.path().join("tests/fixtures/inner");
+    adversarial(&nested);
+    write(&nested, "tests/t.rs", "// @spec INNER-001\n");
+    write(dir.path(), "tests/outer.rs", "// @spec TASK-001\n");
+    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let nested = nested.canonicalize().unwrap();
+    assert!(
+        repo.citations
+            .iter()
+            .any(|c| c.file.starts_with(&repo.root)),
+        "no citations at all"
+    );
+    assert!(
+        repo.citations.iter().all(|c| !c.file.starts_with(&nested)),
+        "citations from the nested project were loaded"
+    );
+}
+
+// @spec MCP-055
+#[test]
+fn mcp_add_spec_rejects_id_owned_by_a_longer_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_spec",
+        &json!({"project_root": dir.path(), "segment_id": "task", "spec_id": "TASK-TRACKER-009", "text": "The system shall x."}),
+    );
+    assert!(
+        r.failed(),
+        "TASK-TRACKER-009 belongs to task-tracker, not task: {}",
+        r.text
+    );
+}

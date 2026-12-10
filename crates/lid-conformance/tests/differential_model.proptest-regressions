@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9fbdd3381fdbb7a4c82ded6cf602d136bd269550f391fd454395ebc2f48d6c50 # shrinks to project = GenProject { segs: [GenSeg { pool: 1, declared: Derived, decisions_table: false, specs: [GenSpec { prefix_of: 1, number: 3, status: Implemented, section: 0, form: Proper }] }, GenSeg { pool: 2, declared: Derived, decisions_table: false, specs: [GenSpec { prefix_of: 1, number: 3, status: Implemented, section: 0, form: Proper }] }, GenSeg { pool: 3, declared: Derived, decisions_table: false, specs: [] }], blocks: [], citations: [] }

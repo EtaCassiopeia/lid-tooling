@@ -1,0 +1,22 @@
+---
+prefix: CORE
+---
+
+# core specs
+
+**LLD**: docs/intent/core/core-design.md
+
+## Grammar and checks (checked against the reference model)
+
+- [x] **CORE-001**: The system shall load as specs exactly the lines that match the spec-line grammar of docs/project-layout.md, skipping closed fences and HTML comments.
+- [x] **CORE-002**: When a spec-shaped line does not match the grammar, the system shall report one spec-id-format error at that line.
+- [x] **CORE-003**: When an ID is defined more than once, the system shall report one spec-id-format error per extra definition.
+- [x] **CORE-004**: When an implemented spec has no test citation, the system shall report a coverage warning at the spec line.
+- [x] **CORE-005**: When a test or code file cites an undefined ID, the system shall report a reverse-orphan error at the citation.
+- [x] **CORE-006**: When the blocks graph has a cycle or a self-loop, the system shall report one dag error per cycle.
+
+## LID 1.4 alignment
+
+- [x] **CORE-010**: Where a design doc declares `prefix:`, the system shall use it as the segment's effective spec prefix.
+- [x] **CORE-012**: If a `@spec` mention sits inside a single-line Rust raw string, then the system shall not read it as a citation.
+- [x] **CORE-013**: Where a subdirectory holds its own docs/arrows/index.yaml, the system shall not scan it as part of the enclosing project.

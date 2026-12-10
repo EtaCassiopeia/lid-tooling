@@ -1,0 +1,521 @@
+//! A reference model of the LID format and of a subset of the checks.
+//!
+//! Written from `docs/project-layout.md` (grammar) and `docs/checks.md`
+//! (rules). It must not use `lid_core::parse`: its value as an oracle comes
+//! from being a second, independent reading of the same documents.
+//!
+//! Scope, which the differential test compares:
+//! `spec-id-format`, `coverage`, `reverse-orphan`, `spec-status-counts`,
+//! `dag` and `path-coherent-prefix`. Arrow-doc `### Tests` / `### Code`
+//! declarations and `.ignore` files are outside it; the generator writes
+//! neither.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::norm::Norm;
+
+pub const MODEL_CHECKS: [&str; 6] = [
+    "spec-id-format",
+    "coverage",
+    "reverse-orphan",
+    "spec-status-counts",
+    "dag",
+    "path-coherent-prefix",
+];
+
+// project-layout.md §Spec lines
+static SPEC_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^- \[([ xD])\] \*\*([^*]+)\*\*: (.+)$").unwrap());
+// project-layout.md §Spec IDs
+static SPEC_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$").unwrap());
+/// A line "clearly meant as a spec": any bullet, any one-character marker,
+/// then a bold run, with the colon inside or outside the bold.
+static NEAR_MISS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*[-*+]\s*\[.\]\s*\*\*[^*]+\*\*").unwrap());
+
+pub fn is_spec_id(s: &str) -> bool {
+    SPEC_ID.is_match(s) && s.chars().any(|c| c.is_ascii_digit())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Implemented,
+    Open,
+    Deferred,
+}
+
+#[derive(Debug, Clone)]
+pub struct Spec {
+    pub id: String,
+    pub status: Status,
+    pub file: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpecFile {
+    pub rel: String,
+    pub declared: Option<String>,
+    pub derived: String,
+    pub specs: Vec<Spec>,
+    pub malformed: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Test,
+    Code,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct Citation {
+    pub id: String,
+    pub file: String,
+    pub line: usize,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Default)]
+pub struct Model {
+    pub spec_files: Vec<SpecFile>,
+    pub citations: Vec<Citation>,
+    pub blocks: Vec<(String, String)>,
+    pub segments: BTreeSet<String>,
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        // project-layout.md §Ignore rules: hidden files are never scanned.
+        if name.starts_with('.') {
+            continue;
+        }
+        if p.is_dir() {
+            walk(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+fn rel_of(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Line indices (0-based) hidden by closed fences and closed HTML comments.
+fn hidden_lines(lines: &[&str]) -> BTreeSet<usize> {
+    let mut hidden = BTreeSet::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim_start();
+        let fence = ["```", "~~~"].into_iter().find(|f| t.starts_with(f));
+        if let Some(f) = fence {
+            if let Some(end) = (i + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with(f))
+            {
+                hidden.extend(i..=end);
+                i = end + 1;
+                continue;
+            }
+        } else if let Some(pos) = lines[i].find("<!--") {
+            let rest = &lines[i][pos + 4..];
+            if rest.contains("-->") {
+                hidden.insert(i);
+            } else if let Some(end) = (i + 1..lines.len()).find(|&j| lines[j].contains("-->")) {
+                hidden.extend(i..=end);
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    hidden
+}
+
+fn parse_spec_file(root: &Path, path: &Path) -> SpecFile {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut declared = None;
+    let mut body_start = 0;
+    if lines.first().map(|l| l.trim_end()) == Some("---")
+        && let Some(end) = (1..lines.len()).find(|&j| lines[j].trim_end() == "---")
+    {
+        for l in &lines[1..end] {
+            if let Some(v) = l.strip_prefix("prefix:") {
+                declared = Some(v.trim().to_owned());
+            }
+        }
+        body_start = end + 1;
+    }
+    let rel = rel_of(root, path);
+    let dir = Path::new(&rel).parent().unwrap();
+    let derived = dir
+        .strip_prefix("docs/intent")
+        .unwrap_or(dir)
+        .to_string_lossy()
+        .to_uppercase()
+        .replace('/', "-");
+    let hidden = hidden_lines(&lines);
+    let mut specs = Vec::new();
+    let mut malformed = Vec::new();
+    for (i, raw) in lines.iter().enumerate().skip(body_start) {
+        if hidden.contains(&i) {
+            continue;
+        }
+        let line = raw.trim_end_matches('\r');
+        if let Some(c) = SPEC_LINE.captures(line) {
+            let id = &c[2];
+            if is_spec_id(id) {
+                let status = match &c[1] {
+                    "x" => Status::Implemented,
+                    "D" => Status::Deferred,
+                    _ => Status::Open,
+                };
+                specs.push(Spec {
+                    id: id.to_owned(),
+                    status,
+                    file: rel.clone(),
+                    line: i + 1,
+                });
+                continue;
+            }
+        }
+        if NEAR_MISS.is_match(line) {
+            malformed.push(i + 1);
+        }
+    }
+    SpecFile {
+        rel,
+        declared,
+        derived,
+        specs,
+        malformed,
+    }
+}
+
+/// project-layout.md §Which files count as tests and code (conventions only).
+pub fn classify(rel: &str) -> Kind {
+    let p = Path::new(rel);
+    let name = p.file_name().unwrap().to_string_lossy().into_owned();
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dirs: Vec<String> = p
+        .parent()
+        .map(|d| {
+            d.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let in_test_dir = dirs
+        .iter()
+        .any(|d| d == "tests" || d == "test" || d == "evals");
+    let test_name = name.contains(".test.")
+        || name.contains(".spec.")
+        || name.contains("_test.")
+        || name.starts_with("test_");
+    if matches!(ext.as_str(), "md" | "yaml" | "yml") {
+        let yaml_in_evals = ext != "md" && dirs.iter().any(|d| d == "evals");
+        return if yaml_in_evals {
+            Kind::Test
+        } else {
+            Kind::Other
+        };
+    }
+    if in_test_dir || test_name {
+        return Kind::Test;
+    }
+    if comment_style(&ext).is_some() {
+        Kind::Code
+    } else {
+        Kind::Other
+    }
+}
+
+/// Line-comment openers and string delimiters per extension, for the
+/// extensions the generator writes plus a few neighbours.
+fn comment_style(ext: &str) -> Option<(&'static [&'static str], &'static [char])> {
+    match ext {
+        "rs" | "go" | "java" | "scala" | "ts" | "js" | "c" | "cpp" | "kt" | "swift" => {
+            Some((&["//"], &['"']))
+        }
+        "py" | "rb" | "sh" | "bash" | "zsh" => Some((&["#"], &['"', '\''])),
+        "sql" | "lua" | "hs" => Some((&["--"], &['\''])),
+        _ => None,
+    }
+}
+
+/// Byte offset where a line comment starts outside any string literal.
+fn comment_start(line: &str, openers: &[&str], quotes: &[char]) -> Option<usize> {
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
+            continue;
+        }
+        if quotes.contains(&ch) {
+            in_str = Some(ch);
+            continue;
+        }
+        if openers.iter().any(|o| line[i..].starts_with(o)) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// IDs cited by every `@spec` in `s`.
+fn ids_after_at_spec(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(pos) = rest.find("@spec") {
+        let after = &rest[pos + 5..];
+        rest = after;
+        if !after.starts_with(char::is_whitespace) {
+            continue;
+        }
+        for tok in after
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+        {
+            if is_spec_id(tok) {
+                out.push(tok.to_owned());
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn citations_in(rel: &str, text: &str) -> Vec<Citation> {
+    let kind = classify(rel);
+    let ext = Path::new(rel)
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    let mut push = |id: String, line: usize| {
+        out.push(Citation {
+            id,
+            file: rel.to_owned(),
+            line,
+            kind,
+        });
+    };
+    if ext == "json" {
+        // project-layout.md §Citing from JSON files: strings in a `spec_ids`
+        // array, each on its own line number. Only the inline form is modelled.
+        for (i, line) in text.lines().enumerate() {
+            if let Some(pos) = line.find("\"spec_ids\"") {
+                let arr = &line[pos..];
+                if let (Some(a), Some(b)) = (arr.find('['), arr.find(']')) {
+                    for item in arr[a + 1..b].split(',') {
+                        let id = item.trim().trim_matches('"');
+                        if is_spec_id(id) {
+                            push(id.to_owned(), i + 1);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    for (i, line) in text.lines().enumerate() {
+        let scope = match comment_style(&ext) {
+            Some((openers, quotes)) => match comment_start(line, openers, quotes) {
+                Some(at) => &line[at..],
+                None => continue,
+            },
+            None => line,
+        };
+        for id in ids_after_at_spec(scope) {
+            push(id, i + 1);
+        }
+    }
+    out
+}
+
+impl Model {
+    pub fn load(root: &Path) -> Self {
+        let mut files = Vec::new();
+        walk(root, &mut files);
+        let mut m = Model::default();
+        for p in &files {
+            let rel = rel_of(root, p);
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let lid_artifact_ok = name != "README.md" && !name.starts_with('_');
+            if rel.starts_with("docs/intent/") && name.ends_with("-specs.md") && lid_artifact_ok {
+                m.spec_files.push(parse_spec_file(root, p));
+            }
+            if rel.starts_with("docs/") && Path::new(&rel).extension().is_some_and(|e| e == "md") {
+                continue; // LID documents, not tests or code.
+            }
+            if let Ok(text) = fs::read_to_string(p) {
+                m.citations.extend(citations_in(&rel, &text));
+            }
+        }
+        let index: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            &fs::read_to_string(root.join("docs/arrows/index.yaml")).unwrap(),
+        )
+        .unwrap();
+        if let Some(arrows) = index.get("arrows").and_then(|a| a.as_mapping()) {
+            for (k, v) in arrows {
+                let id = k.as_str().unwrap().to_owned();
+                if let Some(bs) = v.get("blocks").and_then(|b| b.as_sequence()) {
+                    for b in bs {
+                        m.blocks.push((id.clone(), b.as_str().unwrap().to_owned()));
+                    }
+                }
+                m.segments.insert(id);
+            }
+        }
+        m
+    }
+
+    fn defined(&self) -> BTreeSet<&str> {
+        self.spec_files
+            .iter()
+            .flat_map(|f| f.specs.iter().map(|s| s.id.as_str()))
+            .collect()
+    }
+
+    /// Expected findings, as `(check, severity, path, line)`.
+    pub fn findings(&self) -> Vec<Norm> {
+        let mut out: Vec<Norm> = Vec::new();
+        let mut f = |c: &str, s: &str, p: &str, l: Option<usize>| {
+            out.push((c.to_owned(), s.to_owned(), Some(p.to_owned()), l));
+        };
+        // spec-id-format: malformed lines, duplicates, prefix mismatches.
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut all: Vec<&Spec> = self
+            .spec_files
+            .iter()
+            .flat_map(|f| f.specs.iter())
+            .collect();
+        // Which occurrence is "the duplicate" is not specified in checks.md;
+        // lid-core takes the later one in path-component order (`task` before
+        // `task-tracker`), not string order. Calibrated; see the ledger.
+        all.sort_by(|a, b| (Path::new(&a.file), a.line).cmp(&(Path::new(&b.file), b.line)));
+        for s in &all {
+            if !seen.insert(&s.id) {
+                f("spec-id-format", "error", &s.file, Some(s.line));
+            }
+        }
+        for sf in &self.spec_files {
+            for &l in &sf.malformed {
+                f("spec-id-format", "error", &sf.rel, Some(l));
+            }
+            if let Some(d) = &sf.declared {
+                for s in &sf.specs {
+                    if !s.id.starts_with(&format!("{d}-")) {
+                        f("spec-id-format", "warning", &sf.rel, Some(s.line));
+                    }
+                }
+                // path-coherent-prefix
+                if *d != sf.derived {
+                    f("path-coherent-prefix", "warning", &sf.rel, None);
+                }
+            }
+        }
+        // coverage, spec-status-counts
+        let tested: BTreeSet<&str> = self
+            .citations
+            .iter()
+            .filter(|c| c.kind == Kind::Test)
+            .map(|c| c.id.as_str())
+            .collect();
+        let cited: BTreeSet<&str> = self
+            .citations
+            .iter()
+            .filter(|c| c.kind != Kind::Other)
+            .map(|c| c.id.as_str())
+            .collect();
+        for s in &all {
+            match s.status {
+                Status::Implemented if !tested.contains(s.id.as_str()) => {
+                    f("coverage", "warning", &s.file, Some(s.line));
+                }
+                Status::Open | Status::Deferred if cited.contains(s.id.as_str()) => {
+                    f("spec-status-counts", "warning", &s.file, Some(s.line));
+                }
+                _ => {}
+            }
+        }
+        // reverse-orphan
+        let defined = self.defined();
+        for c in &self.citations {
+            if c.kind != Kind::Other && !defined.contains(c.id.as_str()) {
+                f("reverse-orphan", "error", &c.file, Some(c.line));
+            }
+        }
+        // dag: one finding per self-loop and per multi-node strongly
+        // connected component of `blocks`.
+        for scc in sccs(&self.segments, &self.blocks) {
+            let is_cycle = scc.len() > 1
+                || self
+                    .blocks
+                    .iter()
+                    .any(|(a, b)| a == &scc[0] && b == &scc[0]);
+            if is_cycle {
+                f("dag", "error", "docs/arrows/index.yaml", None);
+            }
+        }
+        out
+    }
+}
+
+/// Strongly connected components by mutual reachability; projects are small.
+fn sccs(nodes: &BTreeSet<String>, edges: &[(String, String)]) -> Vec<Vec<String>> {
+    let reach = |from: &str| {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![from.to_owned()];
+        while let Some(n) = stack.pop() {
+            for (a, b) in edges {
+                if *a == n && seen.insert(b.clone()) {
+                    stack.push(b.clone());
+                }
+            }
+        }
+        seen
+    };
+    let r: BTreeMap<&String, BTreeSet<String>> = nodes.iter().map(|n| (n, reach(n))).collect();
+    let mut done = BTreeSet::new();
+    let mut out = Vec::new();
+    for n in nodes {
+        if done.contains(n) {
+            continue;
+        }
+        let mut comp = vec![n.clone()];
+        for m in nodes {
+            if m != n && r[n].contains(m) && r[m].contains(n) {
+                comp.push(m.clone());
+            }
+        }
+        done.extend(comp.iter().cloned());
+        out.push(comp);
+    }
+    out
+}
