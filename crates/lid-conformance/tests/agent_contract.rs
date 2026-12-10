@@ -578,23 +578,263 @@ fn cli_init_honours_json() {
 
 // @spec CLI-012
 #[test]
-#[ignore = "gap CLI-012 (enhancement i): no `lidc specs` query command"]
 fn cli_has_spec_query() {
     let dir = tempfile::tempdir().unwrap();
     adversarial(dir.path());
+    let root = dir.path().to_str().unwrap();
+    let out = cli::run(&["--root", root, "--json", "specs", "--prefix", "TASK"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    // Exactly TASK-*, not TASK-TRACKER-*: the prefix is matched whole.
+    assert_eq!(ids(&v), ["TASK-001", "TASK-002"]);
+    for e in v.as_array().unwrap() {
+        assert_eq!(e["file"], "docs/intent/task/task-specs.md", "{e}");
+        assert!(e["line"].as_u64().unwrap() > 0, "{e}");
+    }
     let out = cli::run(&[
         "--root",
-        dir.path().to_str().unwrap(),
+        root,
         "--json",
         "specs",
-        "--prefix",
-        "TASK",
+        "--segment",
+        "task",
+        "--status",
+        "open",
+        "--no-text",
+    ]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ids(&v), ["TASK-001", "TASK-002"]);
+    assert!(v[0].get("text").is_none(), "{v}");
+    for bad in [
+        vec!["specs", "--segment", "tsak"],
+        vec!["specs", "TASK-999"],
+        vec!["specs", "--status", "done"],
+    ] {
+        let mut args = vec!["--root", root, "--json"];
+        args.extend(bad.iter().copied());
+        let out = cli::run(&args);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(v["error"]["message"].is_string(), "{bad:?}: {v}");
+    }
+}
+
+// @spec CLI-013
+#[test]
+fn cli_next_id_honours_high_water_mark_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    write(
+        dir.path(),
+        "docs/intent/task/task-specs.md",
+        "---\nprefix: TASK\nnext: 4\n---\n\n# task specs\n\n- [ ] **TASK-001**: a.\n- [ ] **TASK-002**: b.\n",
+    );
+    let root = dir.path().to_str().unwrap();
+    let before = snapshot(dir.path());
+    let out = cli::run(&["--root", root, "next-id", "task"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "TASK-004");
+    let out = cli::run(&["--root", root, "--json", "next-id", "task"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v,
+        json!({"spec_id": "TASK-004", "file": "docs/intent/task/task-specs.md"})
+    );
+    assert_eq!(before, snapshot(dir.path()), "next-id changed a file");
+    assert_eq!(
+        cli::run(&["--root", root, "next-id", "tsak"]).status.code(),
+        Some(2)
+    );
+}
+
+// @spec CLI-014
+#[test]
+fn cli_refs_reports_kinds_and_skips_false_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    write(dir.path(), "tests/t.rs", "// @spec TASK-001\n");
+    write(dir.path(), "src/a.rs", "fn a() {} // @spec TASK-001\n");
+    write(
+        dir.path(),
+        "src/raw.rs",
+        "let s = r#\"let x = \"// @spec TASK-001\";\"#;\n",
+    );
+    let nested = dir.path().join("tests/fixtures/inner");
+    adversarial(&nested);
+    write(&nested, "tests/t.rs", "// @spec TASK-001\n");
+    write(dir.path(), "src/ghost.rs", "// @spec TASK-404\n");
+    let root = dir.path().to_str().unwrap();
+    let out = cli::run(&["--root", root, "--json", "refs", "task-001", "TASK-404"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let got: Vec<(String, String, String, bool)> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["id"].as_str().unwrap().to_owned(),
+                e["file"].as_str().unwrap().to_owned(),
+                e["kind"].as_str().unwrap().to_owned(),
+                e["defined"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("TASK-001".into(), "src/a.rs".into(), "code".into(), true),
+            ("TASK-001".into(), "tests/t.rs".into(), "test".into(), true),
+            (
+                "TASK-404".into(),
+                "src/ghost.rs".into(),
+                "code".into(),
+                false
+            ),
+        ]
+    );
+    assert_eq!(
+        cli::run(&["--root", root, "refs", "nope"]).status.code(),
+        Some(2)
+    );
+}
+
+// @spec CLI-015
+#[test]
+fn cli_explain_every_check() {
+    let out = cli::run(&["--json", "explain"]);
+    let list: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), lid_core::CheckId::ALL.len());
+    for id in lid_core::CheckId::ALL {
+        let out = cli::run(&["--json", "explain", id.as_str()]);
+        assert!(out.status.success(), "{id}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["id"], id.as_str());
+        assert!(v["details"].as_str().unwrap().len() > 40, "{v}");
+    }
+    let out = cli::run(&["--json", "explain", "reverse_orphan"]);
+    assert_eq!(out.status.code(), Some(2));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reverse-orphan"),
+        "{v}"
+    );
+}
+
+// @spec CLI-016
+#[test]
+fn cli_impact_maps_files_to_segments_and_dependents() {
+    let dir = tempfile::tempdir().unwrap();
+    // task blocks prior-src, which blocks prior-srch.
+    let seg = |pool: usize| GenSeg {
+        pool,
+        declared: Declared::Derived,
+        decisions_table: true,
+        specs: vec![GenSpec {
+            prefix_of: pool,
+            number: 1,
+            status: Status::Open,
+            section: 0,
+            form: Form::Proper,
+        }],
+    };
+    write_project(
+        dir.path(),
+        &GenProject {
+            segs: vec![seg(1), seg(3), seg(4)],
+            blocks: vec![(0, 1), (1, 2)],
+            citations: vec![],
+        },
+    );
+    write(dir.path(), "tests/t.rs", "// @spec TASK-001\n");
+    let root = dir.path().to_str().unwrap();
+    let out = cli::run(&[
+        "--root",
+        root,
+        "--json",
+        "impact",
+        "tests/t.rs",
+        "README.md",
     ]);
     assert!(
         out.status.success(),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&out.stdout)
     );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["files"][0]["path"], "tests/t.rs");
+    assert_eq!(v["specs"], json!(["TASK-001"]));
+    assert_eq!(v["segments"], json!(["task"]));
+    assert_eq!(v["dependents"], json!(["prior-src"]));
+    assert_eq!(v["unmapped"], json!(["README.md"]));
+    let out = cli::run(&[
+        "--root",
+        root,
+        "--json",
+        "impact",
+        "--transitive",
+        "tests/t.rs",
+    ]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["dependents"], json!(["prior-src", "prior-srch"]));
+}
+
+// @spec MCP-062
+#[test]
+fn mcp_impact_matches_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    write(
+        dir.path(),
+        "tests/t.rs",
+        "// @spec TASK-001, PRIOR-SRCH-002\n",
+    );
+    let root = dir.path().to_str().unwrap();
+    let files = [
+        "tests/t.rs",
+        "docs/intent/task-tracker/task-tracker-design.md",
+        "nope.txt",
+    ];
+    let mut args = vec!["--root", root, "--json", "impact"];
+    args.extend(files);
+    let cli_v: Value = serde_json::from_slice(&cli::run(&args).stdout).unwrap();
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_impact",
+        &json!({"project_root": dir.path(), "files": files}),
+    );
+    assert!(!r.failed(), "{}", r.text);
+    assert_eq!(r.json(), cli_v);
+}
+
+// @spec MCP-063
+#[test]
+fn mcp_serves_check_explanations_as_resources() {
+    let mut m = Mcp::start();
+    let list = m.request("resources/list", &json!({}));
+    let uris: Vec<&str> = list["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris.len(), lid_core::CheckId::ALL.len(), "{list}");
+    assert!(uris.contains(&"lid://checks/dag"), "{uris:?}");
+    let read = m.request("resources/read", &json!({"uri": "lid://checks/dag"}));
+    let text = read["contents"][0]["text"].as_str().unwrap();
+    assert!(text.contains("cycle"), "{text}");
+    let missing = m.request("resources/read", &json!({"uri": "lid://checks/nope"}));
+    assert!(missing.get("error").is_some(), "{missing}");
 }
 
 // ── Core ──────────────────────────────────────────────────────────────

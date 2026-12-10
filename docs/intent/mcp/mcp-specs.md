@@ -44,3 +44,5 @@ prefix: MCP
 - [x] **MCP-054**: When files change outside the server, the next call shall see the change.
 - [x] **MCP-060**: The server shall offer the next free spec ID for a segment.
 - [x] **MCP-061**: The server instructions shall describe the stateless project_root contract.
+- [x] **MCP-062**: The lid_impact tool shall return the same impact as lidc --json impact for the same files.
+- [x] **MCP-063**: The server shall serve each check's explanation as the resource lid://checks/<id>.

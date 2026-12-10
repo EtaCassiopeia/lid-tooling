@@ -60,3 +60,87 @@ fn generator_exercises_every_modelled_check() {
         assert!(seen.contains_key(want), "generator never produced {want}");
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(
+        std::env::var("LID_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256)
+    ))]
+
+    // @spec CLI-016
+    #[test]
+    fn model_and_core_agree_on_impact(project in arb_project(), transitive in any::<bool>(), pick in any::<prop::sample::Index>()) {
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), &project);
+        let model = Model::load(dir.path());
+        let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+        let all = Model::all_files(dir.path());
+        // Every file on its own, then a batch of all files, plus a missing one.
+        let mut batches: Vec<Vec<String>> = all.iter().map(|f| vec![f.clone()]).collect();
+        let mut batch = all.clone();
+        batch.push("no/such/file.rs".to_owned());
+        let shift = pick.index(batch.len());
+        batch.rotate_left(shift);
+        batches.push(batch);
+        for files in batches {
+            let expected = model.impact(&files, transitive);
+            let paths: Vec<std::path::PathBuf> = files.iter().map(std::path::PathBuf::from).collect();
+            let actual = serde_json::to_value(repo.impact(&paths, transitive)).unwrap();
+            prop_assert!(expected == actual, "impact of {files:?} (transitive={transitive}):\nmodel:    {expected}\nlid-core: {actual}");
+        }
+    }
+}
+
+/// Guards the impact property against a vacuous generator: every kind of
+/// mapping must occur across generated projects.
+#[test]
+fn generator_exercises_every_impact_case() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let mut runner = TestRunner::deterministic();
+    let mut seen = std::collections::BTreeMap::<&str, usize>::new();
+    for _ in 0..200 {
+        let project = arb_project().new_tree(&mut runner).unwrap().current();
+        let dir = tempfile::tempdir().unwrap();
+        write_project(dir.path(), &project);
+        let model = Model::load(dir.path());
+        for f in Model::all_files(dir.path()) {
+            let one = model.impact(std::slice::from_ref(&f), false);
+            let all = model.impact(std::slice::from_ref(&f), true);
+            let n = |v: &serde_json::Value, k: &str| v[k].as_array().unwrap().len();
+            let mut hit = |k| *seen.entry(k).or_default() += 1;
+            if n(&one, "unmapped") > 0 {
+                hit("unmapped");
+            }
+            if n(&one, "specs") > 0 && !f.starts_with("docs/") {
+                hit("cited specs");
+            }
+            if n(&one, "specs") > 0 && f.ends_with("-specs.md") {
+                hit("defined specs");
+            }
+            if n(&one, "specs") == 0 && n(&one, "segments") > 0 {
+                hit("segment only (design/arrow doc)");
+            }
+            if n(&one, "dependents") > 0 {
+                hit("one-hop dependents");
+            }
+            if n(&all, "dependents") > n(&one, "dependents") {
+                hit("transitive adds dependents");
+            }
+            if n(&one, "specs") > 0 && n(&one, "segments") == 0 {
+                hit("undefined spec, no segment");
+            }
+        }
+    }
+    eprintln!("impact mix over 200 projects: {seen:#?}");
+    for want in [
+        "unmapped",
+        "cited specs",
+        "defined specs",
+        "segment only (design/arrow doc)",
+        "one-hop dependents",
+        "transitive adds dependents",
+        "undefined spec, no segment",
+    ] {
+        assert!(seen.contains_key(want), "generator never produced: {want}");
+    }
+}

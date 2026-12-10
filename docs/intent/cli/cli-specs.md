@@ -10,4 +10,8 @@ prefix: CLI
 - [x] **CLI-002**: The lidc --json check output shall give every located finding its path and line.
 - [x] **CLI-010**: While --json is given, the system shall report errors as JSON.
 - [x] **CLI-011**: While --json is given, the lidc init command shall report what it created as JSON.
-- [ ] **CLI-012**: The system shall offer a specs query command, filtered by prefix and status, that reports each spec's file and line.
+- [x] **CLI-012**: The system shall offer a specs query command, filtered by prefix and status, that reports each spec's file and line.
+- [x] **CLI-013**: The lidc next-id command shall print the ID that lid_add_spec would assign next in a segment, without changing any file.
+- [x] **CLI-014**: The lidc refs command shall report every citation of the given spec IDs with its file, line and kind.
+- [x] **CLI-015**: The lidc explain command shall print, for a check ID, what the check guards, its severity and how to fix its findings.
+- [x] **CLI-016**: The lidc impact command shall map each given file to the spec IDs it cites or defines, their segments, and the segments that depend on them.

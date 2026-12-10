@@ -88,6 +88,12 @@ pub struct Model {
     pub citations: Vec<Citation>,
     pub blocks: Vec<(String, String)>,
     pub segments: BTreeSet<String>,
+    /// Root-relative paths of every `*-design.md` under `docs/intent/`.
+    pub design_docs: Vec<String>,
+    /// Segment → its arrow doc, root-relative (`docs/arrows/<detail>`).
+    pub details: BTreeMap<String, String>,
+    /// `(upstream, dependent)`: from `blocks`, `children`, and `blockedBy` reversed.
+    pub depends: Vec<(String, String)>,
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -370,6 +376,9 @@ impl Model {
             if rel.starts_with("docs/intent/") && name.ends_with("-specs.md") && lid_artifact_ok {
                 m.spec_files.push(parse_spec_file(root, p));
             }
+            if rel.starts_with("docs/intent/") && name.ends_with("-design.md") && lid_artifact_ok {
+                m.design_docs.push(rel.clone());
+            }
             if rel.starts_with("docs/") && Path::new(&rel).extension().is_some_and(|e| e == "md") {
                 continue; // LID documents, not tests or code.
             }
@@ -384,10 +393,24 @@ impl Model {
         if let Some(arrows) = index.get("arrows").and_then(|a| a.as_mapping()) {
             for (k, v) in arrows {
                 let id = k.as_str().unwrap().to_owned();
-                if let Some(bs) = v.get("blocks").and_then(|b| b.as_sequence()) {
-                    for b in bs {
-                        m.blocks.push((id.clone(), b.as_str().unwrap().to_owned()));
-                    }
+                let list = |key: &str| -> Vec<String> {
+                    v.get(key)
+                        .and_then(|b| b.as_sequence())
+                        .map(|s| s.iter().map(|x| x.as_str().unwrap().to_owned()).collect())
+                        .unwrap_or_default()
+                };
+                for b in list("blocks") {
+                    m.blocks.push((id.clone(), b.clone()));
+                    m.depends.push((id.clone(), b));
+                }
+                for c in list("children") {
+                    m.depends.push((id.clone(), c));
+                }
+                for up in list("blockedBy") {
+                    m.depends.push((up, id.clone()));
+                }
+                if let Some(d) = v.get("detail").and_then(|d| d.as_str()) {
+                    m.details.insert(id.clone(), format!("docs/arrows/{d}"));
                 }
                 m.segments.insert(id);
             }
@@ -518,4 +541,93 @@ fn sccs(nodes: &BTreeSet<String>, edges: &[(String, String)]) -> Vec<Vec<String>
         out.push(comp);
     }
     out
+}
+
+// ── Impact (features/005-lidc-impact.md) ──────────────────────────────
+
+impl Model {
+    /// The segment a `<seg>-specs.md` / `<seg>-design.md` file belongs to,
+    /// by file name, when that segment is registered.
+    fn segment_of(&self, rel: &str, suffix: &str) -> Option<String> {
+        let name = Path::new(rel).file_name()?.to_str()?;
+        let seg = name.strip_suffix(suffix)?;
+        self.segments.contains(seg).then(|| seg.to_owned())
+    }
+
+    /// Expected `lidc --json impact` for root-relative `files`, written
+    /// from the feature spec: a code or test file maps to the specs it
+    /// cites; a specs file to the specs it defines and its segment; a design
+    /// or arrow doc to its segment; a spec to the segments whose specs file
+    /// defines it; then dependents one hop (or every hop) along `depends`.
+    pub fn impact(&self, files: &[String], transitive: bool) -> serde_json::Value {
+        let mut per_file = Vec::new();
+        let mut all_specs = BTreeSet::new();
+        let mut all_segs = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        for f in files {
+            let mut specs: BTreeSet<String> = self
+                .citations
+                .iter()
+                .filter(|c| c.kind != Kind::Other && c.file == *f)
+                .map(|c| c.id.clone())
+                .collect();
+            let mut segs = BTreeSet::new();
+            for sf in self.spec_files.iter().filter(|sf| sf.rel == *f) {
+                specs.extend(sf.specs.iter().map(|s| s.id.clone()));
+                segs.extend(self.segment_of(&sf.rel, "-specs.md"));
+            }
+            if self.design_docs.contains(f) {
+                segs.extend(self.segment_of(f, "-design.md"));
+            }
+            for (seg, detail) in &self.details {
+                if detail == f {
+                    segs.insert(seg.clone());
+                }
+            }
+            for id in &specs {
+                for sf in &self.spec_files {
+                    if sf.specs.iter().any(|s| s.id == *id) {
+                        segs.extend(self.segment_of(&sf.rel, "-specs.md"));
+                    }
+                }
+            }
+            if specs.is_empty() && segs.is_empty() {
+                unmapped.push(f.clone());
+                continue;
+            }
+            all_specs.extend(specs.iter().cloned());
+            all_segs.extend(segs.iter().cloned());
+            per_file.push(serde_json::json!({"path": f, "specs": specs, "segments": segs}));
+        }
+        let mut frontier: BTreeSet<String> = all_segs.clone();
+        let mut dependents = BTreeSet::new();
+        loop {
+            let next: BTreeSet<String> = self
+                .depends
+                .iter()
+                .filter(|(up, _)| frontier.contains(up))
+                .map(|(_, down)| down.clone())
+                .filter(|d| !all_segs.contains(d) && !dependents.contains(d))
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            dependents.extend(next.iter().cloned());
+            if !transitive {
+                break;
+            }
+            frontier = next;
+        }
+        serde_json::json!({
+            "files": per_file, "specs": all_specs, "segments": all_segs,
+            "dependents": dependents, "unmapped": unmapped,
+        })
+    }
+
+    /// Every file the model saw, root-relative, for impact queries.
+    pub fn all_files(root: &Path) -> Vec<String> {
+        let mut files = Vec::new();
+        walk(root, &mut files);
+        files.iter().map(|p| rel_of(root, p)).collect()
+    }
 }

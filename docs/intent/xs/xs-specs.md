@@ -10,3 +10,6 @@ prefix: XS
 - [x] **XS-002**: The lid_check tool shall carry the same findings as lid-core, by check, severity and path.
 - [x] **XS-003**: The lid_check tool shall carry the same findings as lid-core, line numbers included.
 - [x] **XS-004**: The lid-lsp server shall publish every located lid-core finding as a diagnostic on its file.
+- [x] **XS-005**: The lidc --json specs output shall equal lid_list_specs for the same segment, status and prefix filters.
+- [x] **XS-006**: The lidc --json next-id output shall equal lid_next_spec_id for every segment.
+- [x] **XS-007**: The lidc --json refs output shall list the same citations as lid_find_spec_references for every spec ID.
