@@ -307,7 +307,27 @@ impl LidRepo {
         file.prefix
             .clone()
             .filter(|p| !p.trim().is_empty())
+            .or_else(|| self.design_prefix(file))
             .or_else(|| crate::checks::derive_prefix(&self.root, &file.path))
+    }
+
+    /// The `prefix:` declared by a design doc in the same folder as `file`
+    /// (LID 1.4 puts it there), when exactly one prefix is declared.
+    #[must_use]
+    pub fn design_prefix(&self, file: &SpecFile) -> Option<String> {
+        let dir = file.path.parent()?;
+        let mut prefixes: Vec<&str> = self
+            .llds
+            .iter()
+            .filter(|d| d.path.parent() == Some(dir))
+            .filter_map(|d| d.prefix.as_deref())
+            .filter(|p| !p.trim().is_empty())
+            .collect();
+        prefixes.dedup();
+        match prefixes.as_slice() {
+            [one] => Some((*one).to_owned()),
+            _ => None,
+        }
     }
 
     /// The spec file of segment `segment`: the one named
@@ -823,6 +843,7 @@ arrows:
             r.llds = paths
                 .iter()
                 .map(|p| crate::model::LldDoc {
+                    prefix: None,
                     path: PathBuf::from(p),
                     decisions: vec![],
                     spec_lines: vec![],

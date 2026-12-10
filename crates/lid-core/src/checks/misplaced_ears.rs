@@ -138,6 +138,7 @@ mod tests {
 
     fn doc(rel: &str, lines: Vec<SpecLine>) -> LldDoc {
         LldDoc {
+            prefix: None,
             path: PathBuf::from(ROOT).join(rel),
             decisions: vec![],
             spec_lines: lines,

@@ -25,6 +25,29 @@ impl Check for PathCoherentPrefixCheck {
             let Some(declared) = &spec_file.prefix else {
                 continue;
             };
+            // LID 1.4: a prefix declared in the design doc is authoritative
+            // and need not equal the folder path; compare against it.
+            if let Some(design) = repo.design_prefix(spec_file) {
+                if declared != &design {
+                    findings.push(Finding {
+                        check: CheckId::PathCoherentPrefix,
+                        severity: Severity::Warning,
+                        category: Category::Schema,
+                        message: format!(
+                            "declared prefix `{declared}` does not match the design doc's prefix `{design}`"
+                        ),
+                        location: Some(Location {
+                            path: spec_file.path.clone(),
+                            line: None,
+                        }),
+                        spec: None,
+                        remediation: Some(format!(
+                            "make the `prefix:` frontmatter `{design}` in both files, or drop it from the specs file"
+                        )),
+                    });
+                }
+                continue;
+            }
             let Some(expected) = derive_prefix(&repo.root, &spec_file.path) else {
                 continue;
             };

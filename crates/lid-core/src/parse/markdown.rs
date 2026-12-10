@@ -918,6 +918,7 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
 
     LldDoc {
         path: source_path.to_path_buf(),
+        prefix: frontmatter_prefix(content),
         decisions,
         spec_lines,
     }
