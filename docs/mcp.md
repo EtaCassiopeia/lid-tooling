@@ -94,7 +94,7 @@ Every call reads the project from disk, so edits made outside `lid-mcp` (by the 
 
 | Tool | Parameters | Does |
 |---|---|---|
-| `lid_init` | `path`, `segment` (default `core`; lowercase letters, digits and hyphens), `spec_prefix?` | Scaffolds a project at `path`, the same files as [`lidc init`](cli.md) including `AGENTS.md` and `CLAUDE.md`. Fails if a project exists there. Returns `{root, segment, files_created}`. |
+| `lid_init` | `path`, `segment` (default `core`; lowercase letters, digits and hyphens), `spec_prefix?` | Scaffolds a project at `path`, the same files as [`lidc init`](cli.md) including `AGENTS.md` and `CLAUDE.md`. Fails if `docs/arrows/index.yaml` already exists there. Any other scaffold file that already exists is left as it is and listed in `files_kept`. Returns `{root, segment, files_created, files_kept}`. |
 | `lid_discover` | `path` | Finds the project at or above `path`. Returns `{root, schema_version, segment_count}`. |
 | `lid_status` | `project_root` | Segments with their statuses, and spec counts (open, implemented, deferred). |
 | `lid_check` | `project_root`, `checks?` (array of check IDs) | Runs the [checks](checks.md), all of them when `checks` is absent. Returns `{root, total, errors, warnings, findings}`; each finding has `check`, `severity`, `category`, `message` and, when present, `location`, `spec`, `remediation`. `location` is a file path, without a line number. An unknown check ID matches nothing rather than failing. |

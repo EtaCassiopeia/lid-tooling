@@ -50,7 +50,7 @@ impl LidMcpServer {
 #[tool_router]
 impl LidMcpServer {
     #[tool(
-        description = "Scaffold a new LID project at `path`. Creates docs/arrows/index.yaml (schema v2), a stub arrow document, and docs/intent/. Accepts an optional `segment` name (default: \"core\"). Fails if a project already exists there. Returns the canonical root and list of created files."
+        description = "Scaffold a new LID project at `path`. Creates docs/arrows/index.yaml (schema v2), a stub arrow document, docs/intent/, AGENTS.md and CLAUDE.md. Accepts an optional `segment` name (default: \"core\"). Fails if docs/arrows/index.yaml already exists there; any other scaffold file that already exists is kept. Returns the canonical root, `files_created`, and `files_kept`."
     )]
     async fn lid_init(&self, Parameters(input): Parameters<InitInput>) -> String {
         crate::tools::init::lid_init(input)

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lid_core::scaffold;
 use rmcp::model::ErrorData;
@@ -30,6 +30,8 @@ pub struct InitOutput {
     pub root: String,
     pub segment: String,
     pub files_created: Vec<String>,
+    /// Scaffold files that already existed and were left untouched.
+    pub files_kept: Vec<String>,
 }
 
 pub async fn lid_init(input: InitInput) -> Result<String, ErrorData> {
@@ -75,20 +77,32 @@ fn init_blocking(path: &str, segment: &str, spec_prefix: &str) -> Result<InitOut
         .map_err(McpToolError::Io)?;
 
     let detail = format!("{segment}/overview.md");
+    let arrow_path = root.join("docs").join("arrows").join(&detail);
+    let intent_dir = root.join("docs").join("intent").join(segment);
+    let expected = [
+        arrow_path,
+        intent_dir.join(format!("{segment}-specs.md")),
+        intent_dir.join(format!("{segment}-design.md")),
+        root.join("AGENTS.md"),
+        root.join("CLAUDE.md"),
+    ];
+
+    // index.yaml is written last: every step before it skips existing files,
+    // so a failed init can simply be retried.
+    let mut written: Vec<PathBuf> = scaffold::scaffold_arrow_doc(&root, &detail, segment, None)
+        .map_err(McpToolError::Io)?
+        .into_iter()
+        .collect();
+    written.extend(
+        scaffold::scaffold_intent_dir(&root, None, segment, spec_prefix)
+            .map_err(McpToolError::Io)?,
+    );
+    written.extend(scaffold::scaffold_instruction_files(&root).map_err(McpToolError::Io)?);
+
     let index_yaml = format!(
         "schema_version: 2\narrows:\n  {segment}:\n    status: UNMAPPED\n    detail: {detail}\n"
     );
     std::fs::write(&index_path, &index_yaml).map_err(McpToolError::Io)?;
-
-    let arrow_path = scaffold::scaffold_arrow_doc(&root, &detail, segment, None)
-        .map_err(McpToolError::Io)?
-        .ok_or_else(|| McpToolError::Io(std::io::Error::other("arrow doc already exists")))?;
-
-    let intent_files = scaffold::scaffold_intent_dir(&root, None, segment, spec_prefix)
-        .map_err(McpToolError::Io)?;
-
-    let instruction_files =
-        scaffold::scaffold_instruction_files(&root).map_err(McpToolError::Io)?;
 
     let rel = |p: &Path| {
         p.strip_prefix(&root)
@@ -97,14 +111,21 @@ fn init_blocking(path: &str, segment: &str, spec_prefix: &str) -> Result<InitOut
             .into_owned()
     };
 
-    let mut files_created = vec![rel(&index_path), rel(&arrow_path)];
-    files_created.extend(intent_files.iter().map(|p| rel(p)));
-    files_created.extend(instruction_files.iter().map(|p| rel(p)));
+    let mut files_created = vec![rel(&index_path)];
+    let mut files_kept = Vec::new();
+    for path in &expected {
+        if written.contains(path) {
+            files_created.push(rel(path));
+        } else {
+            files_kept.push(rel(path));
+        }
+    }
 
     Ok(InitOutput {
         root: root.to_string_lossy().into_owned(),
         segment: segment.to_owned(),
         files_created,
+        files_kept,
     })
 }
 
