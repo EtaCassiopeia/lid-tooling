@@ -81,13 +81,10 @@ Each client registers the server under a name (here `lid`) with the command `lid
 Every tool except `lid_init` and `lid_discover` takes `project_root`, the absolute path of the project root (the directory that holds `docs/`).
 
 - `lid_discover` takes any path at or below the root, finds the nearest `docs/arrows/index.yaml` above it, loads the project and returns the canonical `root`. Calling it first is recommended: it confirms the project loads and gives you the exact `root` to pass to the other tools.
-- It is not required. Any tool registers and loads `project_root` on first use.
-- One server can hold several projects at once, keyed by their root path.
+- It is not required. Every tool loads `project_root` itself.
+- One server can work on several projects; each call names its root.
 
-!!! warning "The project is cached"
-    `lid-mcp` loads a project once and keeps it in memory. It reloads the project only after one of its own write tools changes a file (`lid_add_segment`, `lid_update_segment`, `lid_add_spec`, `lid_update_spec_status`, `lid_update_spec_text`, `lid_append_to_design_doc`). `lid_discover` returns the cached copy too.
-
-    Edits made any other way, by the agent's own file tools, an editor or `git checkout`, are not seen by `lid_check` and the read tools, and the write tools still look up specs and segments in the cached copy. After editing files directly, restart the server (most clients have a reconnect or restart action), or run `lidc check` instead.
+Every call reads the project from disk, so edits made outside `lid-mcp` (by the agent's own file tools, an editor or `git checkout`) are seen by the next call. If the project no longer loads, for example because `index.yaml` has a syntax error, the read tools return that error. The write tools report it in `rediscover_error` after the write.
 
 ## Tools
 
@@ -98,7 +95,7 @@ Every tool except `lid_init` and `lid_discover` takes `project_root`, the absolu
 | Tool | Parameters | Does |
 |---|---|---|
 | `lid_init` | `path`, `segment` (default `core`; lowercase letters, digits and hyphens), `spec_prefix?` | Scaffolds a project at `path`, the same files as [`lidc init`](cli.md) including `AGENTS.md` and `CLAUDE.md`. Fails if a project exists there. Returns `{root, segment, files_created}`. |
-| `lid_discover` | `path` | Finds the project at or above `path` and registers it. Returns `{root, schema_version, segment_count}`. |
+| `lid_discover` | `path` | Finds the project at or above `path`. Returns `{root, schema_version, segment_count}`. |
 | `lid_status` | `project_root` | Segments with their statuses, and spec counts (open, implemented, deferred). |
 | `lid_check` | `project_root`, `checks?` (array of check IDs) | Runs the [checks](checks.md), all of them when `checks` is absent. Returns `{root, total, errors, warnings, findings}`; each finding has `check`, `severity`, `category`, `message` and, when present, `location`, `spec`, `remediation`. `location` is a file path, without a line number. An unknown check ID matches nothing rather than failing. |
 
@@ -164,7 +161,7 @@ lid_find_spec_references {"project_root": "/home/me/shop", "spec_id": "AUTH-004"
 lid_check               {"project_root": "/home/me/shop"}
 ```
 
-The code and test edits are made with the agent's own file tools, so the cached project does not include them until the next `lid-mcp` write. `lid_update_spec_status` is a write, so the project is reloaded before `lid_find_spec_references` and `lid_check` run. If the last step of a task is a direct file edit, restart the server or run `lidc check` to see the effect.
+The code and test edits are made with the agent's own file tools. `lid_find_spec_references` and `lid_check` read the project as it is on disk, so they see those edits.
 
 ## Logging
 

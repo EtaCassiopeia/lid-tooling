@@ -63,20 +63,18 @@ pub async fn lid_update_spec_text(
         .map_err(|_| McpToolError::InvalidSpecId(input.spec_id.clone()))
         .map_err(ErrorData::from)?;
 
-    let handle = registry
-        .get_or_discover(&input.project_root)
+    let repo = registry
+        .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
 
-    let spec_path = {
-        let repo = handle.read().await;
-        repo.specs
-            .iter()
-            .find(|sf| sf.specs.iter().any(|sl| sl.id == spec_id))
-            .map(|sf| repo.root.join(&sf.path))
-            .ok_or_else(|| McpToolError::SpecNotFound(input.spec_id.clone()))
-            .map_err(ErrorData::from)?
-    };
+    let spec_path = repo
+        .specs
+        .iter()
+        .find(|sf| sf.specs.iter().any(|sl| sl.id == spec_id))
+        .map(|sf| repo.root.join(&sf.path))
+        .ok_or_else(|| McpToolError::SpecNotFound(input.spec_id.clone()))
+        .map_err(ErrorData::from)?;
 
     let content = tokio::fs::read_to_string(&spec_path)
         .await
@@ -89,7 +87,7 @@ pub async fn lid_update_spec_text(
         .await
         .map_err(ErrorData::from)?;
 
-    let rediscover_error = registry.rediscover(Path::new(&input.project_root)).await;
+    let rediscover_error = registry.reload_error(Path::new(&input.project_root)).await;
 
     let out = WriteResult {
         action: format!("updated text of {}", input.spec_id),
@@ -141,7 +139,7 @@ fn parse_status(s: &str) -> Result<SpecStatus, McpToolError> {
     }
 }
 
-/// Run a blocking edit against a snapshot of the registered repo.
+/// Run a blocking edit against the project as it is on disk now.
 pub(crate) async fn run_edit<F>(
     registry: &RepoRegistry,
     project_root: &str,
@@ -150,11 +148,7 @@ pub(crate) async fn run_edit<F>(
 where
     F: FnOnce(&LidRepo) -> Result<String, EditError> + Send + 'static,
 {
-    let handle = registry
-        .get_or_discover(project_root)
-        .await
-        .map_err(ErrorData::from)?;
-    let repo = handle.read().await.clone();
+    let repo = registry.load(project_root).await.map_err(ErrorData::from)?;
     tokio::task::spawn_blocking(move || edit_fn(&repo))
         .await
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
@@ -162,13 +156,13 @@ where
         .map_err(ErrorData::from)
 }
 
-/// Rediscover the repo after an edit and render the tool result.
+/// Reload the project after an edit and render the tool result.
 pub(crate) async fn write_result(
     action: String,
     registry: &RepoRegistry,
     project_root: &str,
 ) -> Result<String, ErrorData> {
-    let rediscover_error = registry.rediscover(Path::new(project_root)).await;
+    let rediscover_error = registry.reload_error(Path::new(project_root)).await;
     let out = WriteResult {
         action,
         rediscover_error,

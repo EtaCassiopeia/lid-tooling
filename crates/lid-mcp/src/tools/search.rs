@@ -27,12 +27,10 @@ enum SearchHit {
 }
 
 pub async fn lid_search(registry: &RepoRegistry, input: SearchInput) -> Result<String, ErrorData> {
-    let handle = registry
-        .get_or_discover(&input.project_root)
+    let repo = registry
+        .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-
-    let repo = handle.read().await;
     let q = input.query.to_lowercase();
 
     let mut hits: Vec<SearchHit> = Vec::new();

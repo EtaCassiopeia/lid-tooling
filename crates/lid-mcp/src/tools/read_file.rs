@@ -63,11 +63,10 @@ pub async fn lid_append_to_design_doc(
     // child segments in a nested layout are found at
     // docs/intent/{parent}/{seg}/{seg}-design.md instead of the flat path.
     let design_path: PathBuf = {
-        let handle = registry
-            .get_or_discover(&input.project_root)
+        let repo = registry
+            .load(&input.project_root)
             .await
             .map_err(ErrorData::from)?;
-        let repo = handle.read().await;
         let parent = SegmentId::parse(&seg)
             .ok()
             .and_then(|id| repo.index.arrows.get(&id))
@@ -120,7 +119,7 @@ pub async fn lid_append_to_design_doc(
             .map_err(ErrorData::from)?;
     }
 
-    let rediscover_error = registry.rediscover(Path::new(&input.project_root)).await;
+    let rediscover_error = registry.reload_error(Path::new(&input.project_root)).await;
 
     let out = WriteResult {
         action: format!("appended to {}", design_path.display()),

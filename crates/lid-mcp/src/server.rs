@@ -59,7 +59,7 @@ impl LidMcpServer {
     }
 
     #[tool(
-        description = "Discover a LID project at or above `path`. Registers it in the server and returns the canonical root, schema version, and segment count. Call this first before using any other tool."
+        description = "Find the LID project at or above `path` and return its canonical root, schema version and segment count. Use the returned root as `project_root` for the other tools."
     )]
     async fn lid_discover(&self, Parameters(input): Parameters<DiscoverInput>) -> String {
         crate::tools::discover::lid_discover(&self.registry, input)

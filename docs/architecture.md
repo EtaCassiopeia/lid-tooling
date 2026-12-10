@@ -93,9 +93,8 @@ show a web page and talk to a language server can host it. `extensions/navigator
 `lid-mcp` exposes the project to agents as [18 MCP tools](mcp.md): read the status, segments, specs and decisions,
 search, find citations, run the checks, and add or update segments and specs.
 
-It loads a project the first time a tool names it, and keeps that snapshot for the life of the process. It reloads
-only after one of its own write tools. If an agent edits files directly, `lid_check` keeps answering from the old
-snapshot until the server restarts. [MCP server](mcp.md) has the details.
+Every tool call reads the project from disk, so files an agent edits with its own tools are seen by the next
+`lid_check`. [MCP server](mcp.md) has the details.
 
 ## The editor plugins
 
