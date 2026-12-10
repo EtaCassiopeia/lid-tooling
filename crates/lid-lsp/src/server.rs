@@ -303,7 +303,10 @@ impl State {
         let generation = self.reload_gen.load(Ordering::SeqCst);
         let loaded = tokio::task::spawn_blocking(move || load(&hint)).await;
         // A reload requested meanwhile, or another discovery that already
-        // stored a repo, has newer state: keep it.
+        // stored a repo, has newer state: keep it. Checked under
+        // publish_lock and held through the store and publish, as in
+        // `reload_now`.
+        let publishing = self.publish_lock.lock().await;
         if self.reload_gen.load(Ordering::SeqCst) != generation || self.repo.read().await.is_some()
         {
             return self.repo.read().await.clone();
@@ -316,13 +319,13 @@ impl State {
                 // A second first-discovery (two requests racing) finds the
                 // same findings: publish only what changed.
                 let summary = self.summarize(&map);
-                self.publish_workspace(map, true, summary).await;
+                self.publish_workspace_locked(map, true, summary).await;
+                drop(publishing);
                 self.send_graph_changed().await;
                 Some(arc)
             }
             Ok(Load::NotALidRepo) => {
                 // Under the lock, in order with a reload's publishes.
-                let _publishing = self.publish_lock.lock().await;
                 self.send_summary(check_summary::no_project()).await;
                 None
             }
@@ -333,7 +336,8 @@ impl State {
                 // Requests retry discovery while there is no repo; publish
                 // the error once, not on every hover.
                 let summary = self.summarize(&map);
-                self.publish_workspace(map, true, summary).await;
+                self.publish_workspace_locked(map, true, summary).await;
+                drop(publishing);
                 self.send_graph_changed().await;
                 None
             }
@@ -384,6 +388,11 @@ impl State {
                 return Reload::Skipped;
             }
         };
+        // The generation check, the store and the publish are one step under
+        // publish_lock: checked first and stored later, a reload that a newer
+        // one overtook in between would store its older snapshot over the
+        // newer one (formal/lid-lsp/LspReload.tla, NoOlderOverwrite).
+        let publishing = self.publish_lock.lock().await;
         if !current() {
             return Reload::Superseded;
         }
@@ -393,7 +402,7 @@ impl State {
                 *self.last_load_error.lock().await = None;
                 self.store_repo(repo).await;
                 let summary = self.summarize(&map);
-                self.publish_workspace(map, false, summary).await;
+                self.publish_workspace_locked(map, false, summary).await;
                 self.send_graph_changed().await;
             }
             // `index.yaml` is gone: this is no longer a LID repo. Drop the
@@ -401,17 +410,22 @@ impl State {
             Load::NotALidRepo => {
                 *self.last_load_error.lock().await = None;
                 *self.repo.write().await = None;
-                self.publish_workspace(WorkspaceMap::new(), false, check_summary::no_project())
-                    .await;
+                self.publish_workspace_locked(
+                    WorkspaceMap::new(),
+                    false,
+                    check_summary::no_project(),
+                )
+                .await;
                 self.send_graph_changed().await;
             }
             Load::Failed { map, message, .. } => {
                 *self.last_load_error.lock().await = Some(message);
                 let summary = self.summarize(&map);
-                self.publish_workspace(map, false, summary).await;
+                self.publish_workspace_locked(map, false, summary).await;
                 self.send_graph_changed().await;
             }
         }
+        drop(publishing);
         self.refresh_code_lenses();
         Reload::Applied
     }
@@ -535,13 +549,14 @@ impl State {
     /// and each open buffer (whose buffer diagnostics follow the repo). With
     /// `only_if_changed`, nothing is published when `map` is the stored one.
     /// Then send `summary` as `lid/checkSummary`, after the diagnostics.
-    async fn publish_workspace(
+    /// The caller holds `publish_lock`, so a publish is ordered with the
+    /// generation check and the store that produced it.
+    async fn publish_workspace_locked(
         &self,
         map: WorkspaceMap,
         only_if_changed: bool,
         summary: CheckSummaryParams,
     ) {
-        let _publishing = self.publish_lock.lock().await;
         let old = {
             let mut stored = self.workspace_diags.write().await;
             if only_if_changed && *stored == map {
