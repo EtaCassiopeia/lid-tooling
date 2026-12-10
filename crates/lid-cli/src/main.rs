@@ -97,26 +97,35 @@ struct CheckArgs {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let cli = Cli::parse();
+    match run(&cli) {
         Ok(exit) => exit,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            if cli.json {
+                // One stream for agents: the error is JSON on stdout, as a
+                // result would be.
+                println!(
+                    "{}",
+                    serde_json::json!({"error": {"message": format!("{e:#}")}})
+                );
+            } else {
+                eprintln!("error: {e:#}");
+            }
             ExitCode::from(2)
         }
     }
 }
 
-fn run() -> Result<ExitCode> {
-    let cli = Cli::parse();
+fn run(cli: &Cli) -> Result<ExitCode> {
     match &cli.cmd {
-        Cmd::Init(args) => cmd_init(cli.root.as_deref(), args),
+        Cmd::Init(args) => cmd_init(cli.root.as_deref(), cli.json, args),
         Cmd::Check(args) => cmd_check(cli.root.as_deref(), cli.json, args),
         Cmd::Status => cmd_status(cli.root.as_deref(), cli.json),
         Cmd::Decisions(args) => cmd_decisions(cli.root.as_deref(), cli.json, args),
     }
 }
 
-fn cmd_init(root: Option<&Path>, args: &InitArgs) -> Result<ExitCode> {
+fn cmd_init(root: Option<&Path>, json: bool, args: &InitArgs) -> Result<ExitCode> {
     let dir = match root {
         Some(p) => p.to_path_buf(),
         None => std::env::current_dir().context("reading the current directory")?,
@@ -207,7 +216,23 @@ fn cmd_init(root: Option<&Path>, args: &InitArgs) -> Result<ExitCode> {
         ),
     ];
 
-    print_init_summary(&dir, &rows, agents_created);
+    if json {
+        let paths = |created: bool| -> Vec<&str> {
+            rows.iter()
+                .filter(|r| r.created == created)
+                .map(|r| r.path.as_str())
+                .collect()
+        };
+        let out = serde_json::json!({
+            "root": dir.display().to_string(),
+            "segment": seg,
+            "files_created": paths(true),
+            "files_kept": paths(false),
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        print_init_summary(&dir, &rows, agents_created);
+    }
 
     Ok(ExitCode::SUCCESS)
 }
