@@ -1,161 +1,183 @@
----
-title: MCP Server
-nav_order: 6
----
+# MCP server
 
-# `lid-mcp` MCP Server
+`lid-mcp` is a Model Context Protocol server for LID projects. AI coding agents use its tools to read segments and specs, run the checks, and make edits that keep `index.yaml` and the spec files consistent. This page covers setting it up in an MCP client and what each tool does.
 
-{: .no_toc }
-
-## Table of contents
-{: .no_toc .text-delta }
-
-1. TOC
-{:toc}
-
----
-
-`lid-mcp` is a stdio MCP server — AI agents call its tools to inspect and modify a LID project with the same integrity guarantees as the LSP and CLI.
-
----
+`lid-mcp` speaks MCP over stdio. It has no command-line flags; the client starts it as a subprocess. Install it with Homebrew, `install.sh --mcp` or Cargo (see [Installation](installation.md)).
 
 ## Configuration
 
-### Supported clients
+Each client registers the server under a name (here `lid`) with the command `lid-mcp`. If `lid-mcp` is not on the `PATH` the client sees, use its absolute path.
 
-| Client | Config location |
-|--------|----------------|
-| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) |
-| Cursor | `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` at project root |
-| Windsurf | `~/.codeium/windsurf/mcp_config.json` |
-| GitHub Copilot (VS Code) | VS Code `settings.json` or `.vscode/mcp.json` at project root |
-| Claude Code | `.mcp.json` at project root |
-| Orca | none — install the [Orca plugin]({{ site.baseurl }}/orca) |
+=== "Claude Code"
 
-### Claude Desktop (macOS)
+    Add `.mcp.json` at the project root:
 
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "lid": { "command": "lid-mcp" }
-  }
-}
-```
-
-### Cursor
-
-Global (`~/.cursor/mcp.json`) or per-project (`.cursor/mcp.json` at project root — takes precedence):
-
-```json
-{
-  "mcpServers": {
-    "lid": {
-      "command": "lid-mcp",
-      "args": []
-    }
-  }
-}
-```
-
-### Windsurf
-
-Add to `~/.codeium/windsurf/mcp_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "lid": {
-      "command": "lid-mcp",
-      "args": [],
-      "type": "stdio"
-    }
-  }
-}
-```
-
-### GitHub Copilot (VS Code)
-
-In VS Code `settings.json`:
-
-```json
-{
-  "mcp": {
-    "servers": {
-      "lid": {
-        "type": "stdio",
-        "command": "lid-mcp",
-        "args": []
+    ```json
+    {
+      "mcpServers": {
+        "lid": { "type": "stdio", "command": "lid-mcp" }
       }
     }
-  }
-}
-```
+    ```
 
-Or per-project via `.vscode/mcp.json`:
+    Or run `claude mcp add lid -- lid-mcp`.
 
-```json
-{
-  "servers": {
-    "lid": { "type": "stdio", "command": "lid-mcp", "args": [] }
-  }
-}
-```
+=== "Claude Desktop"
 
-### Claude Code / other stdio clients
+    Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, or `%APPDATA%\Claude\claude_desktop_config.json` on Windows:
 
-Add `.mcp.json` at your project root:
+    ```json
+    {
+      "mcpServers": {
+        "lid": { "command": "lid-mcp" }
+      }
+    }
+    ```
 
-```json
-{
-  "servers": {
-    "lid": { "type": "stdio", "command": "lid-mcp" }
-  }
-}
-```
+=== "VS Code (Copilot)"
 
-> **First call:** Always invoke `lid_discover` with the absolute project root before using any other tool. It registers the project in the server's in-memory store and returns the root path used by all subsequent calls.
+    Add `.vscode/mcp.json` at the project root. VS Code uses a `servers` key here, not `mcpServers`:
 
----
+    ```json
+    {
+      "servers": {
+        "lid": { "type": "stdio", "command": "lid-mcp" }
+      }
+    }
+    ```
+
+    For all workspaces, put the same entry in the user configuration (command **MCP: Open User Configuration**).
+
+=== "Cursor"
+
+    Add `.cursor/mcp.json` at the project root, or `~/.cursor/mcp.json` for all projects. The project file takes precedence.
+
+    ```json
+    {
+      "mcpServers": {
+        "lid": { "command": "lid-mcp", "args": [] }
+      }
+    }
+    ```
+
+=== "Windsurf"
+
+    Edit `~/.codeium/windsurf/mcp_config.json`:
+
+    ```json
+    {
+      "mcpServers": {
+        "lid": { "command": "lid-mcp", "args": [] }
+      }
+    }
+    ```
+
+=== "Orca"
+
+    No configuration: the [Orca plugin](orca.md) contributes `lid-mcp` to Orca's agents.
+
+## How projects are found
+
+Every tool except `lid_init` and `lid_discover` takes `project_root`, the absolute path of the project root (the directory that holds `docs/`).
+
+- `lid_discover` takes any path at or below the root, finds the nearest `docs/arrows/index.yaml` above it, loads the project and returns the canonical `root`. Calling it first is recommended: it confirms the project loads and gives you the exact `root` to pass to the other tools.
+- It is not required. Any tool registers and loads `project_root` on first use.
+- One server can hold several projects at once, keyed by their root path.
+
+!!! warning "The project is cached"
+    `lid-mcp` loads a project once and keeps it in memory. It reloads the project only after one of its own write tools changes a file (`lid_add_segment`, `lid_update_segment`, `lid_add_spec`, `lid_update_spec_status`, `lid_update_spec_text`, `lid_append_to_design_doc`). `lid_discover` returns the cached copy too.
+
+    Edits made any other way, by the agent's own file tools, an editor or `git checkout`, are not seen by `lid_check` and the read tools, and the write tools still look up specs and segments in the cached copy. After editing files directly, restart the server (most clients have a reconnect or restart action), or run `lidc check` instead.
 
 ## Tools
 
-| Tool | Description |
-|------|-------------|
-| `lid_init` | Scaffold a new LID project — creates `index.yaml`, arrow doc stub, and intent files (`*-specs.md` with `prefix:` frontmatter, `*-design.md`) |
-| `lid_discover` | Find and register a LID project; returns root and segment count |
-| `lid_status` | Segment overview with spec counts |
-| `lid_check` | Run coherence checks; returns all findings |
-| `lid_list_segments` | List all segments with status and detail path |
-| `lid_get_segment` | Full detail for one segment including spec lines |
-| `lid_list_specs` | All spec lines; optional segment-ID prefix filter |
-| `lid_find_spec_references` | Source-code locations citing `@spec SPEC-ID` |
-| `lid_search` | Case-insensitive search across segment IDs, spec IDs, and text |
-| `lid_add_segment` | Add a new segment to the arrow index and scaffold its intent files |
-| `lid_update_segment` | Update status, next, drift, blocks, children, or parent on an existing segment |
-| `lid_add_spec` | Append a new open spec line to a segment |
-| `lid_update_spec_status` | Mark a spec open / implemented / deferred |
-| `lid_update_spec_text` | Rewrite the requirement text of an existing spec line (preserves ID and status) |
-| `lid_read_file` | Read any file within the project root (design docs, arrow docs, spec files) |
-| `lid_append_to_design_doc` | Append markdown content to a segment's design doc; creates file with stub header if absent |
+`lid-mcp` has 18 tools. Results are JSON text. A failed call returns an error message naming the problem, such as an unknown segment or a duplicate spec ID.
 
-### `spec_prefix` parameter
+### Project
 
-Both `lid_init` and `lid_add_segment` accept an optional `spec_prefix` field. When omitted, the prefix is derived from the segment's position in the design tree following the LID 1.2.0 path-coherent convention: a segment at `docs/intent/{parent}/{seg}/` gets prefix `PARENT-SEG`; a top-level segment gets `SEG`. For example, adding `gateway` under `payment` under `checkout` produces `CHECKOUT-PAYMENT-GATEWAY`.
+| Tool | Parameters | Does |
+|---|---|---|
+| `lid_init` | `path`, `segment` (default `core`; lowercase letters, digits and hyphens), `spec_prefix?` | Scaffolds a project at `path`, the same files as [`lidc init`](cli.md) including `AGENTS.md` and `CLAUDE.md`. Fails if a project exists there. Returns `{root, segment, files_created}`. |
+| `lid_discover` | `path` | Finds the project at or above `path` and registers it. Returns `{root, schema_version, segment_count}`. |
+| `lid_status` | `project_root` | Segments with their statuses, and spec counts (open, implemented, deferred). |
+| `lid_check` | `project_root`, `checks?` (array of check IDs) | Runs the [checks](checks.md), all of them when `checks` is absent. Returns `{root, total, errors, warnings, findings}`; each finding has `check`, `severity`, `category`, `message` and, when present, `location`, `spec`, `remediation`. `location` is a file path, without a line number. An unknown check ID matches nothing rather than failing. |
 
----
+### Read
 
-## Typical agent workflow
+| Tool | Parameters | Does |
+|---|---|---|
+| `lid_list_segments` | `project_root` | Every segment in `index.yaml`, with status, `blocks` and detail path. |
+| `lid_get_segment` | `project_root`, `segment_id` | One segment and its spec lines. |
+| `lid_list_specs` | `project_root`, `segment_id?` | All spec lines. `segment_id` filters by spec-ID prefix, case-insensitive. |
+| `lid_find_spec_references` | `project_root`, `spec_id` | Every citation of the spec: `@spec` comments and `spec_ids` entries in JSON files. |
+| `lid_search` | `project_root`, `query` | Case-insensitive substring search over segment IDs, spec IDs and spec text. |
+| `lid_read_file` | `project_root`, `path` | Contents of a file in the project. `path` is relative to the root and must not contain `..`. |
 
+### Write
+
+| Tool | Parameters | Does |
+|---|---|---|
+| `lid_add_segment` | `project_root`, `segment_id`, `status`, `detail`, `blocks?`, `children?`, `parent?`, `spec_prefix?` | Adds a segment to `index.yaml` and scaffolds its arrow doc and intent folder. `detail` is relative to `docs/arrows/`. Adds the segment to its parent's `children` and sets `parent` on each listed child. Fails if the segment exists. |
+| `lid_update_segment` | `project_root`, `segment_id`, `status?`, `next?`, `drift?`, `blocks?`, `children?`, `parent?` | Changes only the fields given. An empty string or empty list clears the field. |
+| `lid_add_spec` | `project_root`, `segment_id`, `spec_id`, `text` | Appends an open `- [ ]` spec line to the segment's spec file, creating the file if needed. Fails if the ID already exists. |
+| `lid_update_spec_status` | `project_root`, `spec_id`, `status` (`open`, `implemented` or `deferred`) | Rewrites the spec line's marker. The file is replaced atomically. |
+| `lid_update_spec_text` | `project_root`, `spec_id`, `new_text` | Replaces the requirement text, keeping the ID and marker. |
+| `lid_append_to_design_doc` | `project_root`, `segment_id`, `content` | Appends Markdown to `docs/intent/<segment>/<segment>-design.md`, creating it with a stub header if needed. |
+
+### Decisions
+
+| Tool | Parameters | Does |
+|---|---|---|
+| `lid_list_decisions` | `project_root`, `scope_filter?` (`project` or `node`) | Decision documents in `docs/decisions/` (project) and `docs/intent/<node>/decisions/` (node), with path, scope, segment and title. |
+| `lid_get_decision` | `project_root`, `path` | Full text of one decision document. `path` is relative to the root, such as `docs/decisions/0001-postgres.md`, and must not contain `..`. |
+
+### Spec prefixes for new segments
+
+`lid_init` and `lid_add_segment` take an optional `spec_prefix`. Without it the prefix follows the path-coherent convention: a top-level segment `auth` gets `AUTH`, and a segment with a parent gets `PARENT-SEGMENT`, using the immediate parent only.
+
+For example, adding `gateway` with `parent: payment` (where `payment` is itself a child of `checkout`) creates `docs/intent/payment/gateway/` with `prefix: PAYMENT-GATEWAY`. The grandparent is not part of the prefix or the path.
+
+## Example agent workflow
+
+An agent adding a requirement to the `auth` segment and implementing it might call:
+
+```text
+lid_discover            {"path": "/home/me/shop"}
+                        → {"root": "/home/me/shop", "schema_version": 2, "segment_count": 3}
+
+lid_get_segment         {"project_root": "/home/me/shop", "segment_id": "auth"}
+
+lid_read_file           {"project_root": "/home/me/shop",
+                         "path": "docs/intent/auth/auth-design.md"}
+
+lid_add_spec            {"project_root": "/home/me/shop", "segment_id": "auth",
+                         "spec_id": "AUTH-004",
+                         "text": "When a user fails to log in 5 times in 10 minutes, the system shall lock the account for 15 minutes."}
+
+  … write the code and a test that cites `@spec AUTH-004` …
+
+lid_update_spec_status  {"project_root": "/home/me/shop", "spec_id": "AUTH-004",
+                         "status": "implemented"}
+
+lid_find_spec_references {"project_root": "/home/me/shop", "spec_id": "AUTH-004"}
+
+lid_check               {"project_root": "/home/me/shop"}
 ```
-1. lid_discover("/path/to/project")           → registers root, returns segment count
-2. lid_status()                               → overview of all segments and spec coverage
-3. lid_get_segment("auth")                    → full detail including spec lines
-4. lid_read_file("docs/intent/auth/auth-design.md") → read design doc prose
-5. lid_append_to_design_doc("auth", "## Decision\n...") → record intent in LLD
-6. lid_add_spec("auth", "AUTH-042", "The system shall …") → add EARS spec line
-7. lid_find_spec_references("AUTH-002")       → source files citing this spec
-8. lid_update_spec_status("AUTH-002", "implemented")
-9. lid_check()                                → verify no coherence regressions
+
+The code and test edits are made with the agent's own file tools, so the cached project does not include them until the next `lid-mcp` write. `lid_update_spec_status` is a write, so the project is reloaded before `lid_find_spec_references` and `lid_check` run. If the last step of a task is a direct file edit, restart the server or run `lidc check` to see the effect.
+
+## Logging
+
+`lid-mcp` logs to stderr, so its stdout stays free for the protocol. Set `RUST_LOG` to control the level; without it only errors are logged. Most clients accept an `env` block:
+
+```json
+{
+  "mcpServers": {
+    "lid": {
+      "type": "stdio",
+      "command": "lid-mcp",
+      "env": { "RUST_LOG": "debug" }
+    }
+  }
+}
 ```

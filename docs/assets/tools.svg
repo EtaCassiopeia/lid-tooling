@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 450" width="880" height="450" role="img" aria-label="How the tools fit together. Your project's intent docs, specs and code are read by lid-core, one Rust library that parses the project and runs the checks. Three binaries are built on it: lidc, the command line used in CI and the terminal; lid-lsp, the language server that VS Code, IntelliJ IDEA and Orca talk to; and lid-mcp, the MCP server that AI agents use to read and edit the project.">
+<defs>
+  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+    <feGaussianBlur stdDeviation="2.5" result="blur"/>
+    <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+    <path d="M24 0H0V24" fill="none" stroke="#1e293b" stroke-width="1"/>
+  </pattern>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#070b16"/><stop offset="1" stop-color="#0b1222"/>
+  </linearGradient>
+  <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#1e293b"/><stop offset="1" stop-color="#0f172a"/>
+  </linearGradient>
+</defs>
+<style>
+  text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .title { font-size: 15px; font-weight: 700; fill: #e2e8f0; letter-spacing: .5px; }
+  .hud { font-size: 12px; fill: #64748b; }
+  .name { font-size: 15px; font-weight: 700; }
+  .sub { font-size: 11.5px; fill: #94a3b8; }
+  .tiny { font-size: 10px; fill: #475569; letter-spacing: 1px; }
+  .file { font-size: 11.5px; fill: #cbd5e1; }
+  .flow { fill: none; stroke-width: 1.6; stroke-dasharray: 2 10; stroke-opacity: .75; animation: flow 1s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -12; } }
+  @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
+</style>
+
+<rect width="880" height="450" fill="url(#bg)"/>
+<rect width="880" height="450" fill="url(#grid)" opacity=".55"/>
+<text x="28" y="36" class="title">LID TOOLING</text>
+<text x="852" y="36" class="hud" text-anchor="end">one core · three binaries · every client</text>
+
+<!-- your project -->
+<text x="40" y="92" class="tiny">YOUR PROJECT</text>
+<rect x="28" y="100" width="196" height="250" rx="10" fill="url(#panel)" stroke="#334155" stroke-width="1.5"/>
+<text x="46" y="130" class="file">docs/high-level-design.md</text>
+<text x="46" y="156" class="file">docs/arrows/index.yaml</text>
+<text x="46" y="182" class="file">docs/arrows/&lt;segment&gt;.md</text>
+<text x="46" y="208" class="file">docs/intent/…-design.md</text>
+<text x="46" y="234" class="file" style="fill:#7dd3fc">docs/intent/…-specs.md</text>
+<line x1="46" y1="254" x2="206" y2="254" stroke="#334155"/>
+<text x="46" y="280" class="file" style="fill:#86efac">src/  // @spec AUTH-001</text>
+<text x="46" y="306" class="file" style="fill:#86efac">tests/ evals/</text>
+<text x="46" y="332" class="sub">intent ↔ code, linked by ID</text>
+
+<!-- core -->
+<path d="M224 225 H330" class="flow" stroke="#4ea3f0"/>
+<rect x="330" y="160" width="190" height="130" rx="12" fill="#0b1830" stroke="#4ea3f0" stroke-width="1.8" filter="url(#glow)"/>
+<text x="425" y="196" class="name" fill="#4ea3f0" text-anchor="middle">lid-core</text>
+<text x="425" y="220" class="sub" text-anchor="middle">parse the project</text>
+<text x="425" y="238" class="sub" text-anchor="middle">run the checks</text>
+<text x="425" y="256" class="sub" text-anchor="middle">build the graph</text>
+<text x="425" y="274" class="sub" text-anchor="middle">edit index.yaml</text>
+<text x="425" y="150" class="tiny" text-anchor="middle">RUST LIBRARY</text>
+
+<!-- binaries -->
+<path d="M520 190 C560 190 560 110 600 110" class="flow" stroke="#fbbf24"/>
+<path d="M520 225 H600" class="flow" stroke="#34d399"/>
+<path d="M520 260 C560 260 560 340 600 340" class="flow" stroke="#c084fc"/>
+
+<rect x="600" y="78" width="252" height="64" rx="10" fill="url(#panel)" stroke="#fbbf24" stroke-width="1.6"/>
+<text x="618" y="104" class="name" fill="#fbbf24">lidc</text>
+<text x="660" y="104" class="sub">command line</text>
+<text x="618" y="126" class="sub">CI · terminal · scripts</text>
+
+<rect x="600" y="193" width="252" height="64" rx="10" fill="url(#panel)" stroke="#34d399" stroke-width="1.6"/>
+<text x="618" y="219" class="name" fill="#34d399">lid-lsp</text>
+<text x="688" y="219" class="sub">language server</text>
+<text x="618" y="241" class="sub">VS Code · IntelliJ · Orca</text>
+
+<rect x="600" y="308" width="252" height="64" rx="10" fill="url(#panel)" stroke="#c084fc" stroke-width="1.6"/>
+<text x="618" y="334" class="name" fill="#c084fc">lid-mcp</text>
+<text x="688" y="334" class="sub">MCP server</text>
+<text x="618" y="356" class="sub">AI coding agents</text>
+
+<text x="28" y="420" class="hud">The same parser and checks answer everywhere: a finding in the editor is the finding CI reports.</text>
+</svg>

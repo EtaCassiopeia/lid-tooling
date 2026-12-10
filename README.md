@@ -1,64 +1,66 @@
-# lid-tooling
+<h1 align="center">
+  <img src="docs/assets/logo-mark.svg" width="96" alt=""><br>
+  LID Tooling
+</h1>
+
+[![CI](https://github.com/EtaCassiopeia/lid-tooling/actions/workflows/ci.yml/badge.svg)](https://github.com/EtaCassiopeia/lid-tooling/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/EtaCassiopeia/lid-tooling)](https://github.com/EtaCassiopeia/lid-tooling/releases/latest)
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/lid-tools.lid?label=VS%20Code)](https://marketplace.visualstudio.com/items?itemName=lid-tools.lid)
+[![JetBrains Marketplace](https://img.shields.io/jetbrains/plugin/v/32047?label=JetBrains)](https://plugins.jetbrains.com/plugin/32047-lid--linked-intent-development)
+[![Docs](https://img.shields.io/badge/docs-etacassiopeia.github.io%2Flid--tooling-blue)](https://etacassiopeia.github.io/lid-tooling/)
+
+Editor, CI and agent tooling for [Linked-Intent Development](https://github.com/jszmajda/lid) (LID): keep a project's
+design intent linked to the code that implements it, and find out when a link breaks.
 
 <p align="center">
-  <img src="extensions/vscode/images/lid_tooling_logo.svg" alt="lid-tools logo" width="680"/>
+  <img src="docs/assets/arrow-of-intent.svg" width="100%" alt="The arrow of intent: high-level design, segments, low-level design, EARS specs, then the tests and code that cite them. lid-core reads the links back and checks them.">
 </p>
 
-<img src="extensions/vscode/images/lid_logo.svg" alt="LID — Linked-Intent Development" align="right" width="48%"/>
+Requirements are spec lines with IDs, next to the design they came from. Tests and code cite the IDs they implement:
 
-Developer tools for the [LID (Linked-Intent Development)](https://github.com/jszmajda/lid) methodology — keep design intent permanently linked to running code.
+```markdown
+- [x] **AUTH-002**: When a session has been idle for 30 minutes, the system shall expire it.
+```
 
-LID answers one recurring problem: *you know what the code does, but you've lost track of why it exists and whether it still does what the design said it should.* This tooling enforces the link between requirements, design docs, and code citations — providing two payoffs: **navigation** (intent walkable through your editor) and **attestation** (coherence verifiable by grep). Both work in your editor, your CI pipeline, and your AI workflow.
+```rust
+// @spec AUTH-002
+#[test]
+fn idle_session_expires_after_thirty_minutes() { /* ... */ }
+```
 
----
+LID Tooling checks every link: an implemented spec with no test, a citation of a spec that does not exist, a design
+doc nothing refers to, a cycle in the segment graph. It reports the same findings everywhere:
 
-## Tools
-
-| Tool | What it does |
-|------|-------------|
-| **VS Code extension** | LSP diagnostics, hover, go-to-definition, rename, completion, visual Intent Navigator |
-| **IntelliJ IDEA plugin** | LSP diagnostics, hover, go-to-definition, find references, rename, completion, and visual Intent Navigator for all JetBrains IDEs |
-| **Orca plugin** | Offers `lid-mcp` to every agent Orca launches; Intent Navigator panel and `lidc check` status |
-| **`lidc` CLI** | `lidc check` for CI, `lidc init` to scaffold new projects, `lidc status` for a quick summary |
-| **`lid-mcp` MCP server** | Tools so AI agents can read and write LID projects with full integrity guarantees |
-
----
+- **In your editor**: the [VS Code extension](https://etacassiopeia.github.io/lid-tooling/vscode/) and the
+  [IntelliJ plugin](https://etacassiopeia.github.io/lid-tooling/intellij/) add diagnostics, hover, go-to-definition,
+  references, rename, completion and quick fixes on spec IDs, and the
+  [Intent Navigator](https://etacassiopeia.github.io/lid-tooling/navigator/), a graph of the project you can edit.
+- **In CI**: [`lidc check`](https://etacassiopeia.github.io/lid-tooling/cli/) fails the build when a link breaks.
+- **For AI coding agents**: the [`lid-mcp` server](https://etacassiopeia.github.io/lid-tooling/mcp/) lets agents read
+  the project, edit segments and specs, and run the checks. The [Orca plugin](https://etacassiopeia.github.io/lid-tooling/orca/)
+  offers it to every agent Orca launches.
 
 ## Quick start
 
 ```sh
-# 1. Install (macOS/Linux via Homebrew)
-brew tap EtaCassiopeia/lid && brew install lid-tooling
-
-# 2. Scaffold a new LID project
-lidc init
-
-# 3. Run coherence checks (use in CI)
-lidc check
-
-# 4. See spec coverage
-lidc status
+brew tap EtaCassiopeia/lid && brew install lid-tooling   # or see Installation for other platforms
+lidc init      # create docs/arrows/index.yaml, a first segment and its spec file
+lidc check     # check every link; exits 1 on errors
+lidc status    # segments by status, and how many specs are implemented
 ```
 
----
+Install the editor extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=lid-tools.lid)
+or the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/32047-lid--linked-intent-development).
 
-## Documentation
-
-Full documentation: **[etacassiopeia.github.io/lid-tooling](https://etacassiopeia.github.io/lid-tooling)**
-
-| Page | Contents |
-|------|---------|
-| [Installation](https://etacassiopeia.github.io/lid-tooling/installation) | VS Code Marketplace, JetBrains Marketplace, Homebrew, curl, Windows, from source |
-| [VS Code extension](https://etacassiopeia.github.io/lid-tooling/vscode) | LSP features, Intent Navigator, commands, settings |
-| [IntelliJ IDEA plugin](https://etacassiopeia.github.io/lid-tooling/intellij) | LSP features, Intent Navigator, actions, settings, plugin signing |
-| [Orca plugin](https://etacassiopeia.github.io/lid-tooling/orca) | Install, what works in Orca and what does not |
-| [`lidc` CLI reference](https://etacassiopeia.github.io/lid-tooling/cli) | Commands, check IDs, exit codes, CI integration |
-| [MCP server](https://etacassiopeia.github.io/lid-tooling/mcp) | Configuration, every tool, agent workflow |
-| [Project layout](https://etacassiopeia.github.io/lid-tooling/project-layout) | Schema v2, `index.yaml`, spec format, citation format |
-| [Contributing](https://etacassiopeia.github.io/lid-tooling/contributing) | Building from source, release pipeline, required secrets |
-
----
+**[Documentation](https://etacassiopeia.github.io/lid-tooling/)**:
+[getting started](https://etacassiopeia.github.io/lid-tooling/getting-started/) ·
+[installation](https://etacassiopeia.github.io/lid-tooling/installation/) ·
+[concepts](https://etacassiopeia.github.io/lid-tooling/concepts/) ·
+[project layout](https://etacassiopeia.github.io/lid-tooling/project-layout/) ·
+[checks](https://etacassiopeia.github.io/lid-tooling/checks/) ·
+[architecture](https://etacassiopeia.github.io/lid-tooling/architecture/) ·
+[development](https://etacassiopeia.github.io/lid-tooling/contributing/)
 
 ## License
 
-MIT OR Apache-2.0 — see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

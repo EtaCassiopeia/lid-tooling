@@ -1,114 +1,215 @@
----
-title: Contributing
-nav_order: 8
----
+# Development
 
-# Contributing
+This page is for people working on lid-tooling itself: how the repository is laid out, how to build and test each part, how the docs site is built, and how releases are made.
 
-{: .no_toc }
+## Repository layout
 
-## Table of contents
-{: .no_toc .text-delta }
+| Path | What it is |
+|---|---|
+| `crates/lid-core` | The library every tool uses: the data model, parsers, discovery, checks and edits. |
+| `crates/lid-cli` | `lidc`, the [command-line checker](cli.md). The package is `lid-cli`, the binary `lidc`. |
+| `crates/lid-lsp` | `lid-lsp`, the language server used by the editor extensions and the Intent Navigator. |
+| `crates/lid-mcp` | `lid-mcp`, the [MCP server](mcp.md). |
+| `extensions/vscode` | The [VS Code extension](vscode.md). |
+| `extensions/intellij` | The [IntelliJ plugin](intellij.md). |
+| `extensions/orca` | The [Orca plugin](orca.md). |
+| `extensions/navigator-ui` | The [Intent Navigator](navigator.md) page, shared by all three editor hosts. |
+| `extensions/test-fixtures` | The sample LID project the end-to-end suites open. |
+| `docs/` | This site. |
 
-1. TOC
-{:toc}
+[Architecture](architecture.md) explains how the parts fit together.
 
----
+## Prerequisites
 
-## Building from source
+- Rust stable, 1.85 or later (via [rustup](https://rustup.rs/)).
+- Node.js and npm for the extensions and the Navigator page. CI uses Node 24.
+- JDK 21 for the IntelliJ plugin.
+- Python 3 for the docs site.
 
-### Prerequisites
+## Rust workspace
 
-- Rust stable (via [rustup](https://rustup.rs/))
-- Node.js 20+ (for the VS Code extension)
-- JDK 21+ (for the IntelliJ plugin)
-
-### Rust workspace
+CI runs these on every push and pull request (`.github/workflows/ci.yml`). Run them before pushing:
 
 ```sh
-cargo build --release
-cargo test --workspace
+cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+cargo test --workspace
 ```
 
-### VS Code extension
+Build the binaries with `cargo build --release`; they land in `target/release/`. To try a local `lid-mcp` in an MCP client, point the client's `command` at `target/release/lid-mcp`.
+
+## Navigator page
+
+The Intent Navigator is built once and bundled by each host:
+
+```sh
+cd extensions/navigator-ui
+npm ci
+npm run build       # type-checks, then writes dist/navigator.js
+npm run typecheck   # type-check only
+```
+
+The VS Code and IntelliJ builds run this for you.
+
+## VS Code extension
 
 ```sh
 cd extensions/vscode
-npm ci && npm run compile
-npm test                              # Jest unit tests (YAML helpers, scaffold)
+npm ci
+npm run compile     # type-check, bundle the extension, build and copy the Navigator page
+npm test            # Jest unit tests
+npm run test:e2e    # end-to-end suite in a real VS Code
+npm run test:ui     # UI suite that drives the Navigator in a real VS Code window
 npx @vscode/vsce package --skip-license
 ```
 
-### IntelliJ plugin
+- The Jest tests cover the helpers in `src/lib/`: the check summary, code extensions, the Navigator shell and semantic tokens.
+- `test:e2e` and `test:ui` open `extensions/test-fixtures` against a real `lid-lsp`. They use `LID_LSP_PATH`, or `target/debug/lid-lsp` when it is unset, so run `cargo build -p lid-lsp -p lid-cli` first. Both download a VS Code build on first run. On Linux without a display, run them under `xvfb-run -a`.
+- A local `vsce package` has no bundled `lid-lsp`: the release workflow copies the platform binary into `server/` before packaging. A locally built VSIX uses `lid.serverPath`, or `lid-lsp` on `PATH`.
 
-Needs JDK 21+ and Node with npm: Gradle builds the shared Navigator page in `extensions/navigator-ui` (`npm ci`, then `npm run build`).
+## IntelliJ plugin
+
+The Gradle build needs JDK 21 and npm, because it builds the Navigator page from `extensions/navigator-ui`.
 
 ```sh
-# Bundle lid-lsp first (CI copies the binary; locally you must do this)
+# Bundle lid-lsp under the name the plugin looks for (optional: without it the plugin uses lid-lsp on PATH)
 cargo build --release --bin lid-lsp
-cp target/release/lid-lsp extensions/intellij/server/lid-lsp
+mkdir -p extensions/intellij/server
+cp target/release/lid-lsp extensions/intellij/server/lid-lsp-aarch64-apple-darwin   # use your platform's triple
 
 cd extensions/intellij
 ./gradlew test           # JUnit unit tests
 ./gradlew buildPlugin    # → build/distributions/lid-intellij-<version>.zip
-./gradlew runIde         # launch a sandboxed IDE for manual testing
-./gradlew verifyPlugin   # IDE compatibility check
+./gradlew runIde         # sandboxed IDE with the plugin installed
+./gradlew verifyPlugin   # compatibility check against recommended IDE versions
 ```
 
----
+The bundled binary must be named `lid-lsp-<triple>`: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` or `x86_64-pc-windows-msvc.exe`.
 
-## Pre-push hook
+The real-IDE UI suite is `e2e/run-ui-tests.sh`. It starts IntelliJ with the plugin on a copy of `extensions/test-fixtures`, runs the `uiTest` task against it, and shuts the IDE down. It needs `lid-lsp` and `lidc` built (`LID_BIN_DIR`, default `target/debug`). CI runs it, and the VS Code suites, in `.github/workflows/ide-e2e.yml`.
 
-The pre-push hook at `.git-hooks/pre-push` (or `~/.git-hooks/pre-push`) runs `cargo fmt --check` and `cargo test` automatically before every push.
+## Orca plugin
 
----
+See [Orca: Develop](orca.md#develop). Its `dist/` is committed, and CI fails if it is out of date.
+
+## Docs site
+
+The site is MkDocs with the Material theme. Its configuration is `mkdocs.yml`, and the pages are in `docs/`.
+
+```sh
+pip install -r requirements-docs.txt && mkdocs serve
+```
+
+`mkdocs serve` rebuilds on every change at <http://127.0.0.1:8000/>. Check a change with `mkdocs build --strict`, which fails on a broken link, a broken anchor or a page missing from the nav.
+
+The Docs workflow (`.github/workflows/docs.yml`) builds the site with `--strict` on every pull request and push to `main`, and deploys it to GitHub Pages from `main` only.
 
 ## Versioning
 
-lid-tooling versions independently of the upstream LID project.
+lid-tooling is versioned independently of the LID methodology.
 
 | lid-tooling | `schema_version` |
-|-------------|-----------------|
-| 0.2.x | 2 |
+|---|---|
+| 0.4.x | 2 |
 
-`PATCH` increments are tooling-only fixes with no schema changes.
+Patch releases are tooling fixes with no schema change. All crates, the VS Code extension and the IntelliJ plugin share one version. The Orca plugin manifest keeps its own `version`.
 
----
+## Releasing
 
-## Release pipeline
+1. Bump the version in:
+    - `Cargo.toml` (`[workspace.package]`) and `Cargo.lock` (run `cargo build` to update it);
+    - `extensions/intellij/build.gradle.kts`;
+    - `extensions/vscode/package.json` and `extensions/vscode/package-lock.json`.
+2. Add a section for the version to `CHANGELOG.md`.
+3. Merge that to `main`.
+4. Tag the merge commit and push the tag:
 
-Pushing a `v*` tag (e.g. `v0.2.4`) triggers the full release workflow:
+    ```sh
+    git tag v0.4.1
+    git push origin v0.4.1
+    ```
 
-1. **Build** — Rust binaries compiled for all four platforms (macOS arm64, macOS x64, Linux x64, Windows x64)
-2. **Package** — per-platform tarballs/zips with checksums; per-platform VSIX files; per-platform IntelliJ plugin zips
-3. **Publish GitHub release** — all assets attached
-4. **Publish VS Code extension** — all platform VSIXs published to VS Code Marketplace and Open VSX
-5. **Publish IntelliJ plugin** — fat-bundle zip (all four `lid-lsp` binaries) signed and published to JetBrains Marketplace
-6. **Update Homebrew tap** — formula updated with new checksums
+The tag drives everything else. The workflow also stamps the tag's version into `Cargo.toml`, `package.json` and `build.gradle.kts` before building, so the artifacts carry the tag's version even if a bump was missed; the committed files should still match.
 
-### Required GitHub secrets
+### Release pipeline
 
-| Secret | Used by |
-|--------|---------|
-| `VSCE_PAT` | VS Code Marketplace publish |
-| `OVSX_PAT` | Open VSX publish (optional) |
-| `JETBRAINS_MARKETPLACE_TOKEN` | JetBrains Marketplace publish |
-| `CERTIFICATE_CHAIN` | JetBrains plugin signing |
-| `PRIVATE_KEY` | JetBrains plugin signing |
-| `PRIVATE_KEY_PASSWORD` | JetBrains plugin signing |
-| `HOMEBREW_TAP_DEPLOY_KEY` | Homebrew tap update: the private half of a deploy key with write access on `EtaCassiopeia/homebrew-lid` |
+`.github/workflows/release.yml` runs on every pushed `v*` tag:
 
-**Check release credentials** (`.github/workflows/release-credentials.yml`) checks that each of these secrets still works, without publishing anything:
-- the VS Code and Open VSX tokens can publish as `lid-tools`;
-- the JetBrains token is accepted;
-- the signing certificate has not expired and the key matches it;
-- the deploy key can push to the tap.
+```mermaid
+flowchart LR
+    tag["push tag vX.Y.Z"] --> build["build<br/>5 targets"]
+    tag --> creds["credentials<br/>Check release credentials"]
+    build --> release["release<br/>GitHub release"]
+    creds --> release
+    release --> vscode["publish-extension<br/>VS Code Marketplace"]
+    release --> intellij["publish-intellij<br/>JetBrains Marketplace"]
+    release --> brew["update-homebrew-tap"]
+```
 
-It runs every Monday, as the first step of every release (a failure stops the release before anything is published), and by hand with `gh workflow run release-credentials.yml`. A failed job names the secret to renew.
+1. **build** compiles the three binaries for each target and packages them, in parallel with **credentials**, which runs the credential check below.
 
-The tap uses a deploy key rather than a personal access token, so it does not expire. To create or replace it:
+    | Target triple | VS Code target | Runner |
+    |---|---|---|
+    | `aarch64-apple-darwin` | `darwin-arm64` | macos-15 |
+    | `x86_64-apple-darwin` | `darwin-x64` | macos-15, cross-compiled |
+    | `x86_64-unknown-linux-gnu` | `linux-x64` | ubuntu |
+    | `aarch64-unknown-linux-gnu` | `linux-arm64` | ubuntu, via `cross` |
+    | `x86_64-pc-windows-msvc` | `win32-x64` | windows-2025 |
+
+2. **release** needs both. It creates the GitHub release with all assets and generated notes. If a credential is broken, it does not run and nothing is published.
+3. Then, in parallel:
+    - **publish-extension** publishes the five platform VSIXs to the VS Code Marketplace, and to Open VSX only when `OVSX_PAT` is set. It is not set, so the extension is not on Open VSX.
+    - **publish-intellij** builds one plugin zip that bundles all five `lid-lsp` binaries, signs it and publishes it to the JetBrains Marketplace.
+    - **update-homebrew-tap** writes `Formula/lid-tooling.rb` with the new checksums and pushes it to `EtaCassiopeia/homebrew-lid` as `Update lid-tooling to vX.Y.Z`.
+
+Re-running a release whose version is already published is safe: "already exists" answers from the marketplaces are not treated as failures.
+
+### Release assets
+
+For each of the five targets:
+
+- `lid-vX.Y.Z-<triple>.tar.gz` (`.zip` on Windows) with `lidc`, `lid-lsp`, `lid-mcp`, the README and the licenses, plus a `.sha256`;
+- the standalone binaries `lidc-<triple>`, `lid-lsp-<triple>` and `lid-mcp-<triple>` (`.exe` on Windows), each with a `.sha256`;
+- `lid-vscode-<vscode-target>.vsix`;
+- `lid-intellij-<vscode-target>.zip`.
+
+The VSIX and IntelliJ zips have no `.sha256`.
+
+### Secrets
+
+| Secret | Used for |
+|---|---|
+| `VSCE_PAT` | Publishing to the VS Code Marketplace as `lid-tools`. |
+| `OVSX_PAT` | Publishing to Open VSX. Optional, and currently not set. |
+| `JETBRAINS_MARKETPLACE_TOKEN` | Publishing to the JetBrains Marketplace. Create it at [plugins.jetbrains.com](https://plugins.jetbrains.com) → your account → Tokens. |
+| `CERTIFICATE_CHAIN` | Signing the IntelliJ plugin: the contents of `chain.crt`. |
+| `PRIVATE_KEY` | Signing the IntelliJ plugin: the contents of `private.pem`. |
+| `PRIVATE_KEY_PASSWORD` | The key's passphrase, or an empty string if it has none. |
+| `HOMEBREW_TAP_DEPLOY_KEY` | Pushing the formula: the private half of a deploy key with write access on `EtaCassiopeia/homebrew-lid`. |
+
+Set them under **Settings → Secrets and variables → Actions**, or with `gh secret set`.
+
+#### Plugin signing key
+
+The JetBrains Marketplace requires a signed plugin. Generate the key pair once:
+
+```sh
+# 1. An RSA private key, encrypted
+openssl genpkey -aes-256-cbc -algorithm RSA \
+  -out private_encrypted.pem -pkeyopt rsa_keygen_bits:4096
+
+# 2. Strip the passphrase (or keep it and set PRIVATE_KEY_PASSWORD)
+openssl rsa -in private_encrypted.pem -out private.pem
+
+# 3. A self-signed certificate, valid for 10 years
+openssl req -key private.pem -new -x509 -days 3650 -out chain.crt
+```
+
+Store `chain.crt` as `CERTIFICATE_CHAIN`, `private.pem` as `PRIVATE_KEY`, and the passphrase (empty if stripped) as `PRIVATE_KEY_PASSWORD`.
+
+#### Homebrew tap deploy key
+
+The tap is pushed with a deploy key rather than a personal access token, so it does not expire. To create or replace it:
 
 ```sh
 ssh-keygen -t ed25519 -N "" -C "lid-tooling release workflow" -f tap_key
@@ -117,4 +218,22 @@ gh secret set HOMEBREW_TAP_DEPLOY_KEY -R EtaCassiopeia/lid-tooling < tap_key
 rm tap_key tap_key.pub
 ```
 
-See [IntelliJ plugin signing]({{ site.baseurl }}/intellij#plugin-signing-for-maintainers) for instructions on generating the signing key pair.
+### Check release credentials
+
+The **Check release credentials** workflow (`.github/workflows/release-credentials.yml`) checks that each secret still works, without publishing anything or printing the secret:
+
+| Job | Check |
+|---|---|
+| `VSCE_PAT` | `vsce verify-pat lid-tools` succeeds. |
+| `OVSX_PAT` | The token can publish as `lid-tools`. Passes with a warning when the secret is unset. |
+| `JETBRAINS_MARKETPLACE_TOKEN` | The upload endpoint accepts the token (a 401 or 403 fails). |
+| `CERTIFICATE_CHAIN` / `PRIVATE_KEY` / `PRIVATE_KEY_PASSWORD` | The certificate has not expired (with a warning within 30 days of expiry) and the key matches it. |
+| `HOMEBREW_TAP_DEPLOY_KEY` | The key can clone the tap and `git push --dry-run` to it. |
+
+It runs:
+
+- every Monday at 06:17 UTC;
+- as the first step of every release, where a failure stops the release before anything is published;
+- by hand: `gh workflow run release-credentials.yml`.
+
+A failed job is named after the secret to renew.

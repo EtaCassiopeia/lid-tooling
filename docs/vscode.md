@@ -1,80 +1,92 @@
----
-title: VS Code Extension
-nav_order: 3
----
+# VS Code
 
-# VS Code Extension
+The LID extension connects VS Code to `lid-lsp`, so spec citations get hover, navigation, rename and completion, and every `lidc check` finding shows in the Problems panel. This page covers what it does, its commands and settings, and how to troubleshoot it. The same extension works in VS Code-based editors such as Cursor, Windsurf, VSCodium and Positron.
 
-{: .no_toc }
+## Requirements and install
 
-## Table of contents
-{: .no_toc .text-delta }
+- VS Code 1.85 or later.
+- Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=lid-tools.lid) (`lid-tools.lid`). Other editors install the VSIX from a GitHub release; see [Installation](installation.md#vs-code).
+- `lid-lsp` is bundled in the Marketplace and release builds, so nothing else is needed.
 
-1. TOC
-{:toc}
-
----
-
-The extension auto-activates in any workspace containing `docs/arrows/index.yaml`.
-
-Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=lid-tools.lid) — see [Installation]({{ site.baseurl }}/installation#vs-code-extension) for all methods.
-
----
+The extension activates in a workspace that contains `docs/arrows/index.yaml`, or when you run one of its commands.
 
 ## Language server features
 
-| Feature | Trigger |
-|---------|---------|
-| **Hover** | Point at `@spec ID` — shows spec text and status |
-| **Go to Definition** | `F12` on `@spec ID` — jumps to the spec line |
-| **Find References** | `Shift+F12` on a spec definition — lists every citation |
-| **Rename** | `F2` on a spec ID — renames across the spec file and all `@spec` citations |
-| **Completion** | Type `@spec ` — autocompletes from all known IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix |
-| **Diagnostics** | Every `lidc check` finding, on its file whether open or not, so the problem list matches `lidc check`: index typos and cycles, broken arrow-doc references, orphans, ID and prefix problems, decision-doc problems. Open files are checked as you type for unknown `@spec` references, uncovered specs and status drift. A file that stops the repo loading (say, `index.yaml` no longer parses) shows one `load` error |
-| **Citation counts** | A lens above each spec line, e.g. `3 citations · 1 test` or `no citations`, counting code and test citations; click it to list them |
-| **Quick fixes** | From the lightbulb: add an unknown `@spec` ID to the spec file whose prefix owns it; mark a cited open spec implemented, or an uncited implemented one open |
-| **Index navigation** | In `docs/arrows/index.yaml`: `detail:` paths are links, and segment IDs in `blocks`, `blockedBy`, `children`, `parent`, `merged_into` and `taxonomy` go to their key (F12), list their mentions (Shift+F12) and show the segment's status and spec counts on hover. In arrow docs, the paths under `## References` are links |
-| **Outline** | Spec files list their specs, and `index.yaml` its segments with their status, in the Outline view and breadcrumbs |
-| **Highlighting** | `@spec`, every cited ID and spec-line markers and IDs, from the server's own parser (semantic tokens) on top of the bundled grammar. Needs semantic highlighting on (`editor.semanticHighlighting.enabled`, which many themes turn on). Customise with `editor.semanticTokenColorCustomizations` (`"*.lidSpec"`) or the existing `textMateRules` scopes |
-
----
+| Feature | How to use it |
+|---------|---------------|
+| **Hover** | Point at a spec ID in `@spec ID` or in a JSON `"spec_ids"` list. Shows the spec's text and status. |
+| **Go to Definition** | `F12` on a cited spec ID. Jumps to the spec line. |
+| **Find References** | `Shift+F12` on a spec ID. Lists every citation, `@spec` and JSON `spec_ids` alike. |
+| **Rename** | `F2` on a spec ID. Renames it in the spec file and in every citation, including JSON `spec_ids` entries. |
+| **Workspace symbols** | `Ctrl+T` / `Cmd+T`, then type part of a spec ID. Case-insensitive substring match. |
+| **Completion** | After `@spec `: all known spec IDs. In a `*-specs.md` file, after `- [ ] **`: the next free ID for the file's prefix. In an arrow doc, on a `### ` heading under `## References`: `HLD`, `LLD`, `EARS`, `Tests`, `Code`. |
+| **Diagnostics** | Every `lidc check` finding, on its file whether the file is open or not, so the Problems panel matches `lidc check`. Findings that have a remediation show it as `Fix: …`. Open files are also checked as you type: code and test files for unknown `@spec` IDs, spec files for uncovered specs and status drift. A file that stops the project loading (say, `index.yaml` no longer parses) shows one `load` error. See [Checks](checks.md) for the full list. |
+| **Citation counts** | A lens above each spec line, e.g. `3 citations · 1 test` or `no citations`, counting code and test citations. Click it to list them. |
+| **Quick fixes** | From the lightbulb: add an unknown `@spec` ID to the spec file whose prefix owns it; mark a cited open spec implemented; mark an implemented spec open when nothing cites it. |
+| **Index navigation** | In `docs/arrows/index.yaml`, `detail:` paths are links, and segment IDs in `blocks`, `blockedBy`, `children`, `parent`, `merged_into` and `taxonomy` go to their key (`F12`), list their mentions (`Shift+F12`) and show the segment's status and spec counts on hover. In arrow docs, the paths under `## References` are links. |
+| **Outline** | Spec files list their specs, and `index.yaml` its segments with their status, in the Outline view and breadcrumbs. |
+| **Highlighting** | `@spec`, every cited ID, and spec-line markers and IDs, from the server's own parser (semantic tokens) on top of the bundled grammar. Needs semantic highlighting on (`editor.semanticHighlighting.enabled`, which many themes turn on). Customise with `editor.semanticTokenColorCustomizations` (`"*.lidSpec"`) or the bundled `textMateRules` scopes. |
 
 ## Status bar
 
-The `LID` item on the right of the status bar shows the result of the server's last full check, the same findings `lidc check` reports: `LID: 2 errors, 2 warnings` after an error icon, or a check mark and `LID` when there are none. It changes when you save, not while you type, so it says whether the files on disk pass. A project that fails to load shows `LID: load error`, with the error in the tooltip. Click it to open the Problems panel, which lists every finding by file. While the server is starting, stopped or failed, the item says so and a click opens the LID output channel.
+The `LID` item on the right of the status bar shows the result of the server's last full check, the same findings `lidc check` reports.
 
----
+| Item | Meaning |
+|------|---------|
+| `LID: starting…` | The server is starting |
+| `LID: 2 errors, 1 warning, 3 infos` | Finding counts by severity; only non-zero counts are shown |
+| check mark and `LID` | No findings |
+| `LID: load error` | The project does not load; the tooltip has the error |
+
+The item changes when the server reloads, not while you type, so it says whether the files on disk pass. Click it to open the Problems panel. While the server is starting, stopped or failed, a click opens the LID output channel instead.
 
 ## Intent Navigator
 
-Open with **LID: Show Intent Navigator** (`Cmd+Shift+P`).
+Run **LID: Show Intent Navigator** from the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`). It opens in an editor tab. [Intent Navigator](navigator.md) describes the page itself.
 
-The Navigator gets the graph from the language server and sends every edit to it, so it needs `lid-lsp` running. With a `lid.serverPath` that points at an older `lid-lsp`, the panel says "This lid-lsp does not support the Navigator; update it or clear lid.serverPath" instead of the graph. A project that fails to load shows the load error in place of the graph.
-
-- **Single-click** a segment node → read-only detail panel (status, specs, dependencies, next/drift prose)
-- **Double-click** a segment node → edit mode: update status, cycle spec status, edit next/drift, remove connections
-- **Right-click** a segment node → open its arrow doc, spec file, LLD or decision doc (each entry only when the file exists), or copy the segment ID
-- **`+ Segment`** button → add a new segment via overlay form; scaffolds the `index.yaml` entry, the arrow doc stub and the intent files (`*-specs.md` with `prefix:` frontmatter, `*-design.md`), without overwriting files that exist; the Spec Prefix field is pre-filled with the uppercased segment ID and updates live as you type it (clear it to let the server derive the prefix from the segment's path)
-- **`+ Add spec`** → append a spec line to the segment's spec file directly from the panel
-- Edits follow `lidc`'s rules: the server checks IDs, statuses and the spec prefix, and a rejected edit shows its reason in the banner above the panel. `index.yaml` keeps its comments and formatting; removing a `blocks` connection also removes the matching `blockedBy` entry.
-- Live-reloads whenever the server reloads the project — after a Navigator edit, a save, or a change on disk by another tool such as an MCP agent
-
----
+The Navigator gets its graph from `lid-lsp` and sends every edit to it, so it needs the server running. If `lid.serverPath` points at an older `lid-lsp`, the panel says "This lid-lsp does not support the Navigator; update it or clear lid.serverPath".
 
 ## Commands
 
-| Command | Description |
-|---------|-------------|
-| `LID: Show Intent Navigator` | Open the visual segment graph |
-| `LID: Initialize Project` | Scaffold a new LID project in the workspace |
-| `LID: Restart LID Server` | Restart the language server |
-| `LID: Show Output Channel` | Open the LID output panel |
+| Command | What it does |
+|---------|--------------|
+| **LID: Show Intent Navigator** | Opens the Navigator |
+| **LID: Initialize Project** | Scaffolds a new LID project in a workspace folder (below) |
+| **LID: Restart LID Server** | Restarts `lid-lsp` |
+| **LID: Show Output Channel** | Opens the LID output, where the server's log goes |
 
----
+### Initialize Project
+
+**LID: Initialize Project** asks for a workspace folder (when there are several) and a first segment name, default `core`. The name must match `^[a-z][a-z0-9-]*$`: lowercase letters, digits and hyphens, starting with a letter. It then writes:
+
+- `docs/arrows/index.yaml`, with the segment at status `UNMAPPED`;
+- `docs/arrows/<segment>/overview.md`, whose `## References` point at the intent files;
+- `docs/intent/<segment>/<segment>-specs.md`, with `prefix:` set to the segment name in upper case;
+- `docs/intent/<segment>/<segment>-design.md`.
+
+It writes these files itself and does not need `lidc`. Unlike [`lidc init`](cli.md), it does not create `AGENTS.md` or `CLAUDE.md`. It refuses when `docs/arrows/index.yaml` already exists. When it is done it offers to open the Navigator.
 
 ## Settings
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `lid.serverPath` | *(bundled)* | Override path to `lid-lsp` binary |
-| `lid.trace.server` | `off` | LSP trace verbosity: `off` / `messages` / `verbose` |
+| `lid.serverPath` | `""` | Path to a `lid-lsp` binary. When empty, the extension uses the bundled binary, then `lid-lsp` on `PATH`. |
+| `lid.trace.server` | `off` | Traces LSP messages to the output channel: `off`, `messages` or `verbose`. |
+
+If no server is found, the extension says "Set `lid.serverPath` or install `lid-lsp` on PATH".
+
+## When the server reloads
+
+`lid-lsp` loads the project when it starts, before any file is opened, and reloads it:
+
+- when you save a file;
+- when a watched file changes on disk, for example after `git checkout` or an edit by an agent. The watched files are `*.md`, `index.yaml`, and code files with the extensions `rs`, `ts`, `tsx`, `js`, `jsx`, `py`, `go`, `java`, `scala`.
+
+Changes on disk to other file types (`.kt` sources, JSON or YAML eval files, and so on) show up at the next save or other reload. **LID: Restart LID Server** forces one.
+
+## Troubleshooting
+
+- **No status item or a plain `LID`, no diagnostics.** The workspace has no `docs/arrows/index.yaml`; the tooltip says so when the item is shown. Run **LID: Initialize Project** or [`lidc init`](cli.md).
+- **Server did not start.** Run **LID: Show Output Channel**. A local `vsce package` build has no bundled server and needs `lid-lsp` on `PATH` or `lid.serverPath`.
+- **More detail.** `lid-lsp` logs to stderr, which the output channel shows. Set the `RUST_LOG` environment variable (for example `RUST_LOG=debug`, default `info`) in the environment VS Code starts from, and set `lid.trace.server` to `messages` or `verbose` to see the LSP traffic.
+- **The Navigator says the server is too old.** Clear `lid.serverPath`, or point it at a current `lid-lsp`.
