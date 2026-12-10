@@ -1,0 +1,28 @@
+/* The logo's navy and blue */
+:root {
+  --md-primary-fg-color: #15335c;
+  --md-primary-fg-color--light: #2a4f80;
+  --md-primary-fg-color--dark: #0d2340;
+  --md-accent-fg-color: #0a78e2;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-typeset-a-color: #4ea3f0;
+}
+
+/* Diagrams are drawn on a dark panel; give them room and round corners. */
+.md-typeset img[src$=".svg"] {
+  display: block;
+  margin: 1.5em auto;
+  border-radius: 8px;
+}
+
+/* The navy primary is unreadable as text on the dark background. */
+[data-md-color-scheme="slate"] .md-typeset .md-button:not(.md-button--primary) {
+  color: #4ea3f0;
+  border-color: #4ea3f0;
+}
+[data-md-color-scheme="slate"] .md-typeset .md-button--primary {
+  background-color: #2a4f80;
+  border-color: #2a4f80;
+}

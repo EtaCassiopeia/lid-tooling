@@ -24,7 +24,9 @@ The language server (`lid-lsp`) is bundled inside the extension — nothing else
 | **Go to Definition** | `F12` on a `@spec ID` — jump to the spec line |
 | **Find References** | `Shift+F12` on a spec definition — list every citation |
 | **Rename** | `F2` on a spec ID — atomically renames across the spec file and all `@spec` citations |
-| **Completion** | Type `@spec ` — autocomplete from all known spec IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix |
+| **Workspace symbols** | `Cmd+T` / `Ctrl+T` — find any spec by ID |
+| **Completion** | Type `@spec ` — autocomplete from all known spec IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix. In an arrow doc, a `### ` heading under `## References` offers `HLD`, `LLD`, `EARS`, `Tests` and `Code` |
+| **Eval files** | Hover, go to definition, find references and rename also work on the IDs in a JSON eval file's `spec_ids` list |
 | **Diagnostics** | Every `lidc check` finding, on its file whether open or not, so the problem list matches `lidc check`: index typos and cycles, broken arrow-doc references, orphans, ID and prefix problems, decision-doc problems. Open files are checked as you type for unknown `@spec` references, uncovered specs and status drift. A file that stops the repo loading (say, `index.yaml` no longer parses) shows one `load` error |
 | **Citation counts** | A lens above each spec line, e.g. `3 citations · 1 test` or `no citations`, counting code and test citations; click it to list them |
 | **Quick fixes** | From the lightbulb: add an unknown `@spec` ID to the spec file whose prefix owns it; mark a cited open spec implemented, or an uncited implemented one open |
@@ -34,7 +36,7 @@ The language server (`lid-lsp`) is bundled inside the extension — nothing else
 
 ### Status bar
 
-The `LID` status bar item shows the findings count of the last `lidc check` run by the server (`LID: 2 errors, 2 warnings`, or a check mark when clean), updated on save. Click it to open the Problems panel.
+The `LID` status bar item shows the findings of the server's last full check, the same ones `lidc check` reports (`LID: 2 errors, 1 warning, 3 infos`, or a check mark when clean), updated on save. Click it to open the Problems panel.
 
 ### Intent Navigator
 
@@ -42,15 +44,13 @@ Open the visual segment graph with **LID: Show Intent Navigator** (`Cmd+Shift+P`
 
 The Navigator reads the project from the language server and sends edits to it, so it needs `lid-lsp` running (the bundled one, or a recent one at `lid.serverPath`).
 
-- **Single-click** a node → read-only detail panel (specs, next/drift, dependencies)
-- **Double-click** a node → edit mode: update status, cycle spec status, add specs, edit next/drift prose
-- **+ Segment** button → add a new segment via an overlay form; the spec prefix is pre-filled with the uppercased segment ID
-- Edits follow `lidc`'s rules and keep `index.yaml`'s comments; a rejected edit shows the server's reason
-- Live-reloads whenever the server reloads the project (manual edit, MCP agent write, or navigator edit)
+Click a segment for its details, double-click to edit it, right-click to open its documents, and use **+ Segment** to
+add one. Edits follow `lidc`'s rules and keep `index.yaml`'s comments. See the
+[Intent Navigator documentation](https://etacassiopeia.github.io/lid-tooling/navigator/).
 
-### CLI integration
+### Initialize a project
 
-**LID: Initialize Project** scaffolds a new LID project (`docs/arrows/index.yaml`, first segment stub, `docs/intent/`) in the current workspace.
+**LID: Initialize Project** scaffolds a new LID project (`docs/arrows/index.yaml`, a first segment with its arrow doc, spec file and design doc) in the current workspace. Unlike `lidc init`, it does not write `AGENTS.md` or `CLAUDE.md`.
 
 ## Commands
 
@@ -65,17 +65,17 @@ The Navigator reads the project from the language server and sends edits to it, 
 
 | Setting | Default | Description |
 |---|---|---|
-| `lid.serverPath` | *(bundled)* | Absolute path to `lid-lsp`. Leave empty to use the bundled binary. |
+| `lid.serverPath` | *(bundled)* | Absolute path to `lid-lsp`. Leave empty to use the bundled binary, or `lid-lsp` on `PATH` if there is none. |
 | `lid.trace.server` | `off` | LSP trace verbosity: `off` / `messages` / `verbose` |
 
 ## Related tools
 
 | Tool | Install | Purpose |
 |---|---|---|
-| `lidc` CLI | `brew install EtaCassiopeia/lid/lid-tooling` | CI hook, `lidc check`, `lidc init` |
-| `lid-mcp` server | `brew install EtaCassiopeia/lid/lid-tooling` | MCP server for AI agents (Claude, Cursor) |
+| `lidc` CLI | `brew install EtaCassiopeia/lid/lid-tooling` | `lidc check` in CI, `lidc init`, `lidc status` |
+| `lid-mcp` server | the same formula | MCP server for AI coding agents |
 
-See the [repository README](https://github.com/EtaCassiopeia/lid-tooling#readme) for full documentation.
+Full documentation: [etacassiopeia.github.io/lid-tooling](https://etacassiopeia.github.io/lid-tooling/).
 
 ## License
 

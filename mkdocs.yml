@@ -1,0 +1,88 @@
+site_name: LID Tooling
+site_description: Editor, CLI and agent tools for Linked-Intent Development - keep design intent linked to the code that implements it.
+site_url: https://etacassiopeia.github.io/lid-tooling/
+repo_url: https://github.com/EtaCassiopeia/lid-tooling
+repo_name: EtaCassiopeia/lid-tooling
+edit_uri: edit/main/docs/
+copyright: MIT OR Apache-2.0
+strict: true
+
+# Under strict, these fail the build: a broken link or anchor is a bug in the docs.
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+theme:
+  name: material
+  logo: assets/logo-mark.svg
+  favicon: assets/logo-mark.svg
+  icon:
+    repo: fontawesome/brands/github
+  features:
+    - content.code.copy
+    - content.action.edit
+    - content.tabs.link
+    - navigation.footer
+    - navigation.indexes
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+extra_css:
+  - stylesheets/extra.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Installation: installation.md
+  - Concepts:
+      - How LID fits together: concepts.md
+      - Project layout: project-layout.md
+      - Checks: checks.md
+  - Tools:
+      - lidc CLI: cli.md
+      - VS Code: vscode.md
+      - IntelliJ IDEA: intellij.md
+      - Orca: orca.md
+      - Intent Navigator: navigator.md
+      - MCP server: mcp.md
+  - Architecture: architecture.md
+  - Development: contributing.md
+  - Changelog: https://github.com/EtaCassiopeia/lid-tooling/blob/main/CHANGELOG.md

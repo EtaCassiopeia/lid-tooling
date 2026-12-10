@@ -1,9 +1,9 @@
 # LID plugin for Orca
 
-Adds [Linked-Intent Development](https://etacassiopeia.github.io/lid-tooling) to
+Adds [Linked-Intent Development](https://etacassiopeia.github.io/lid-tooling/) to
 [Orca](https://github.com/stablyai/orca):
 
-- the [`lid-mcp`](https://etacassiopeia.github.io/lid-tooling/mcp) server, offered to every agent Orca launches;
+- the [`lid-mcp`](https://etacassiopeia.github.io/lid-tooling/mcp/) server, offered to every agent Orca launches;
 - an **Intent Navigator** panel with the arrow graph of the focused workspace, and its edit mode;
 - a status bar item with the `lidc check` result.
 
@@ -17,9 +17,10 @@ orca plugin install "$PWD/lid-tooling/extensions/orca"
 ```
 
 Orca answers with what the plugin adds and asks for, and an approval fingerprint; re-run the
-command with `--approve <fingerprint>`. The plugin runs a worker (to run `lid-lsp`) and asks for `workspace:read`, `workspace:write` (to open files in the editor) and
-`terminal:send` (to open a terminal running `lidc check`, replacing the one it opened before). See the
-[documentation](https://etacassiopeia.github.io/lid-tooling/orca) for details and for what does
+command with `--approve <fingerprint>`. The plugin runs a worker (to run `lid-lsp`) and asks for `workspace:read`, `workspace:write` (to open files in the editor),
+`terminal:send` (to open a terminal running `lidc check`, replacing the one it opened before) and `agent:read`
+(to re-check when an agent finishes a turn). See the
+[documentation](https://etacassiopeia.github.io/lid-tooling/orca/) for details and for what does
 not work in Orca.
 
 ## Develop

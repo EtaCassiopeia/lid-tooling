@@ -1,76 +1,56 @@
----
-title: Home
-nav_order: 1
-permalink: /
----
-
 # LID Tooling
-{: .no_toc }
 
-Developer tools for the [LID (Linked-Intent Development)](https://linked-intent.dev) methodology — keep design intent permanently linked to running code.
-{: .fs-6 .fw-300 }
+LID Tooling keeps a project's design intent linked to the code that implements it. It is the editor, command-line and
+agent tooling for [Linked-Intent Development](https://github.com/jszmajda/lid) (LID).
 
-[Get started]({{ site.baseurl }}/installation){: .btn .btn-primary .fs-5 .mb-4 .mb-md-0 .mr-2 }
-[View on GitHub](https://github.com/EtaCassiopeia/lid-tooling){: .btn .fs-5 .mb-4 .mb-md-0 }
+In a LID project, every requirement is a spec line with an ID, such as `AUTH-002`, and lives next to the design it came
+from. Tests and code cite the IDs they implement. LID Tooling reads both sides and checks the links between them. You
+can walk from a requirement to its tests in your editor, and CI fails when a link breaks.
 
----
+![The arrow of intent: high-level design, segments, low-level design, EARS specs, then the tests and code that cite them. lid-core reads the links back and checks them.](assets/arrow-of-intent.svg)
 
-LID answers one recurring problem: *you know what the code does, but you've lost track of why it exists and whether it still does what the design said it should.* This tooling enforces the link between requirements, design docs, and test citations — in your editor, your CI pipeline, and your AI workflow.
+## What you get
 
----
+Your editor
+:   [VS Code](vscode.md) and [IntelliJ IDEA](intellij.md) report broken links as you work. You also get hover,
+    go-to-definition, find references, rename, completion and quick fixes on spec IDs, plus a check summary in the
+    status bar. The [Intent Navigator](navigator.md) draws the project's segments as a graph, and you can edit them
+    from there.
 
-## Tools
+Your CI
+:   [`lidc check`](cli.md) runs the same [checks](checks.md) as the editor and fails the build when a link breaks.
+    `lidc init` sets up a new project, and `lidc status` shows how many specs are implemented.
 
-| Tool | What it does |
-|------|-------------|
-| **[VS Code extension]({{ site.baseurl }}/vscode)** | LSP diagnostics, hover, go-to-definition, rename, completion, visual Intent Navigator |
-| **[IntelliJ IDEA plugin]({{ site.baseurl }}/intellij)** | LSP diagnostics, hover, go-to-definition, find references, rename, completion, and visual Intent Navigator for all JetBrains IDEs |
-| **[Orca plugin]({{ site.baseurl }}/orca)** | Offers `lid-mcp` to every agent Orca launches; Intent Navigator panel and `lidc check` status |
-| **[`lidc` CLI]({{ site.baseurl }}/cli)** | `lidc check` for CI, `lidc init` to scaffold new projects, `lidc status` for a quick summary |
-| **[`lid-mcp` MCP server]({{ site.baseurl }}/mcp)** | Tools so AI agents can read and write LID projects with full integrity guarantees |
+Your AI coding agents
+:   The [`lid-mcp` server](mcp.md) gives agents tools to read the project, add and update segments and specs, and run
+    the checks. The [Orca plugin](orca.md) offers it to every agent Orca launches.
 
----
+![lid-core parses the project and runs the checks. lidc, lid-lsp and lid-mcp are built on it, so the editor, CI and agents all get the same answers.](assets/tools.svg)
 
-## Quick start
+## At a glance
 
-```sh
-# 1. Install (macOS/Linux via Homebrew)
-brew tap EtaCassiopeia/lid && brew install lid-tooling
+A spec line in `docs/intent/auth/auth-specs.md`:
 
-# 2. Scaffold a new LID project
-lidc init
-
-# 3. Run coherence checks
-lidc check
-
-# 4. See spec coverage
-lidc status
+```markdown
+- [x] **AUTH-002**: When a session has been idle for 30 minutes, the system shall expire it.
 ```
 
-See [Installation]({{ site.baseurl }}/installation) for all platforms and install methods.
-
----
-
-## How it works
-
-```
-docs/
-├── arrows/
-│   ├── index.yaml            # segment graph — statuses, dependencies
-│   └── <segment>/*.md        # arrow detail docs (HLDs, LLDs)
-└── intent/
-    └── <segment>/
-        ├── <segment>-specs.md    # spec lines  (- [ ] **ID**: text)
-        └── <segment>-design.md   # design docs
-```
-
-Source code cites specs with a line comment:
+A test that cites it:
 
 ```rust
 // @spec AUTH-002
-fn validate_session_expiry(session: &Session) -> bool { ... }
+#[test]
+fn idle_session_expires_after_thirty_minutes() { /* ... */ }
 ```
 
-`lidc check` enforces that every `[x]` spec has at least one citation, every `@spec` reference points to a real spec ID, and the segment graph is acyclic — in your editor and in CI.
+`lidc check` reports it when that test goes away:
 
-See [Project layout]({{ site.baseurl }}/project-layout) for the full schema reference.
+```text
+WARNINGS (1)
+  docs/intent/auth/auth-specs.md:8  [coverage]
+    spec `AUTH-002` is marked [x] (implemented) but no test file cites it
+    → cite `AUTH-002` from a test that exercises this requirement: `@spec AUTH-002` in a comment, or `spec_ids` in an eval JSON file
+```
+
+[Get started](getting-started.md){ .md-button .md-button--primary }
+[How LID fits together](concepts.md){ .md-button }

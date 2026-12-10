@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="LID Tooling">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0b1830" stroke="#4ea3f0" stroke-width="2.5"/>
+  <path d="M19 22 H45 M45 22 L19 42 M19 42 H45" fill="none" stroke="#4ea3f0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+  <circle cx="19" cy="22" r="6" fill="#4ea3f0"/>
+  <circle cx="45" cy="22" r="6" fill="#7dd3fc"/>
+  <circle cx="19" cy="42" r="6" fill="#86efac"/>
+  <circle cx="45" cy="42" r="6" fill="#86efac"/>
+</svg>
