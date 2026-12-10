@@ -2,9 +2,9 @@
 #
 # Invoke-WebRequest is replaced by a function of the same name (functions take
 # precedence over cmdlets), so no network is used. The case is passed in a
-# global variable because the stub runs inside install.ps1's script scope. Each case starts with an
-# existing lidc.exe in the install directory and checks whether the script
-# replaced it.
+# global variable because the stub runs inside install.ps1's script scope.
+# Each case starts with an existing lidc.exe in the install directory and
+# checks whether the script replaced it.
 #
 # Usage: powershell -File scripts/test-install.ps1   (or pwsh -File ...)
 
