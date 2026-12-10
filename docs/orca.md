@@ -42,7 +42,7 @@ Requires Orca 1.4.276 or later.
 !!! note
     `orca plugin install EtaCassiopeia/lid-tooling` does not work. Orca expects `orca-plugin.json` at the root of the repository it clones, and a tree URL is read as a branch name. Installing by id needs a catalog entry, which can point at a subdirectory.
 
-The plugin manifest still says version `0.2.3`, so Orca shows that version even though it ships with lid-tooling 0.4.0.
+The plugin has the same version as the rest of lid-tooling.
 
 ### What the plugin is allowed to do
 

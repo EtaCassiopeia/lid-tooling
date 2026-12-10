@@ -8,6 +8,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- The Orca plugin manifest is at 0.4.0. It still said 0.2.3, so Orca showed
+  the wrong version. CI now fails when the Orca, VS Code or IntelliJ version
+  differs from `Cargo.toml`.
 - The design doc that `lidc init`, `lid_init`, `lid_add_segment` and the VS Code
   "Initialize Project" command scaffold now ends in a `## Decisions & Alternatives`
   table, the heading the `lld-decisions` check reads. Rows added under the old
