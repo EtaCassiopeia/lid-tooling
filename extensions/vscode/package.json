@@ -2,7 +2,7 @@
   "name": "lid",
   "displayName": "LID — Linked-Intent Development",
   "description": "Keep design intent permanently linked to running code. LID editor support for @spec citations, language server features, and visual Intent Navigator.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "lid-tools",
   "license": "MIT OR Apache-2.0",
   "repository": {

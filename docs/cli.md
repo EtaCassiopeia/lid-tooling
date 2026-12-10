@@ -106,7 +106,7 @@ With the default `--fail-on error`, warnings and infos are reported but the exit
 
 ```json
 {
-  "tool": { "name": "lid-cli", "version": "0.4.0" },
+  "tool": { "name": "lid-cli", "version": "0.4.1" },
   "summary": {
     "findings": 2,
     "by_severity": { "error": 1, "warning": 1 },
@@ -261,7 +261,7 @@ jobs:
       - name: Install lidc
         run: |
           curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh \
-            | bash -s -- --version v0.4.0 --dir "$HOME/.local/bin"
+            | bash -s -- --version v0.4.1 --dir "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check LID coherence
         run: lidc check
