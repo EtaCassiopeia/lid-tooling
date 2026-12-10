@@ -26,12 +26,10 @@ pub async fn lid_list_specs(
     registry: &RepoRegistry,
     input: ListSpecsInput,
 ) -> Result<String, ErrorData> {
-    let handle = registry
-        .get_or_discover(&input.project_root)
+    let repo = registry
+        .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-
-    let repo = handle.read().await;
     let prefix = input.segment_id.as_deref().map(str::to_uppercase);
 
     let entries: Vec<SpecEntry> = repo

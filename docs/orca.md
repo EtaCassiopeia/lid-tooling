@@ -109,10 +109,7 @@ Why the gaps:
 - **Language features.** Orca's plugin manifest has no language-server contribution point, so `lid-lsp` cannot be attached to its editor: the plugin runs it only for the Navigator and the status item. Findings therefore appear as a count, not as squiggles in the file.
 - **Highlighting.** The VS Code grammars are injections into Markdown and source files. Orca registers a whole language per grammar, chosen by file suffix, and files it opens as Markdown, TypeScript, JavaScript, JSON, CSS or HTML keep Orca's own language whatever a plugin claims.
 
-In Orca most edits are made by agents, and they get the full checker through MCP: an agent can run `lid_check` after a change and fix what it reports.
-
-!!! warning "lid-mcp sees only its own edits"
-    `lid-mcp` loads a project once and re-reads it only after its own write tools (`lid_add_spec`, `lid_update_segment` and the others). Files an agent edits directly are not seen by `lid_check` until the next `lid-mcp` write or a restart of the MCP server. Restart it after direct edits, or run `lidc check` in a terminal. See [MCP server](mcp.md).
+In Orca most edits are made by agents, and they get the full checker through MCP: an agent can run `lid_check` after a change and fix what it reports. `lid_check` reads the files as they are on disk, including edits the agent made with its own tools.
 
 ## Develop
 

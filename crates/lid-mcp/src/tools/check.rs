@@ -38,14 +38,10 @@ struct CheckOutput {
 }
 
 pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<String, ErrorData> {
-    let handle = registry
-        .get_or_discover(&input.project_root)
+    let repo = registry
+        .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-
-    let repo = handle.read().await;
-    let repo_clone = repo.clone();
-    drop(repo);
 
     let filter: Vec<String> = input.checks;
     let findings = tokio::task::spawn_blocking(move || {
@@ -54,7 +50,7 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
             if !filter.is_empty() && !filter.contains(&check.id().to_string()) {
                 continue;
             }
-            all.extend(check.run(&repo_clone));
+            all.extend(check.run(&repo));
         }
         all
     })

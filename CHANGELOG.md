@@ -12,6 +12,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   "Initialize Project" command scaffold now ends in a `## Decisions & Alternatives`
   table, the heading the `lld-decisions` check reads. Rows added under the old
   `## Decisions` heading were never read, so the warning stayed after you filled it in.
+- `lid-mcp` reads the project from disk on every tool call. It used to load a
+  project once and reload it only after its own write tools, so after an agent
+  edited specs, design docs or code with its own file tools, `lid_check`,
+  `lid_status` and the other read tools answered from the old files until the
+  server restarted, and the write tools could not find specs added by hand. A
+  project that no longer loads is now reported as an error, not answered from
+  the last good copy.
 
 ## [0.4.0]
 

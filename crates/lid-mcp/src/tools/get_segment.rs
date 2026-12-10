@@ -46,12 +46,10 @@ pub async fn lid_get_segment(
     registry: &RepoRegistry,
     input: GetSegmentInput,
 ) -> Result<String, ErrorData> {
-    let handle = registry
-        .get_or_discover(&input.project_root)
+    let repo = registry
+        .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-
-    let repo = handle.read().await;
     let seg_id = &input.segment_id;
 
     let seg = repo

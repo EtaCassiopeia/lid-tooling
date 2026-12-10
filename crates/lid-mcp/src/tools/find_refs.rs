@@ -22,12 +22,10 @@ pub async fn lid_find_spec_references(
     registry: &RepoRegistry,
     input: FindRefsInput,
 ) -> Result<String, ErrorData> {
-    let handle = registry
-        .get_or_discover(&input.project_root)
+    let repo = registry
+        .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-
-    let repo = handle.read().await;
     let target = input.spec_id.to_uppercase();
 
     let refs: Vec<CitationEntry> = repo

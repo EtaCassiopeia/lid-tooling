@@ -34,12 +34,10 @@ pub async fn lid_list_decisions(
     registry: &RepoRegistry,
     input: ListDecisionsInput,
 ) -> Result<String, ErrorData> {
-    let handle = registry
-        .get_or_discover(&input.project_root)
+    let repo = registry
+        .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-
-    let repo = handle.read().await;
 
     let entries: Vec<DecisionEntry> = repo
         .decision_docs
