@@ -1124,3 +1124,92 @@ async fn append_to_design_doc_rejects_an_invalid_segment_id() {
     assert!(err.message.contains("segment"), "{}", err.message);
     assert!(!root.join("docs/evil").exists());
 }
+
+/// Both file tools, called with `project_root` and `path`.
+async fn read_with_both_tools(
+    root: &str,
+    path: &str,
+) -> [Result<String, rmcp::model::ErrorData>; 2] {
+    let registry = RepoRegistry::new();
+    let read = tools::read_file::lid_read_file(
+        &registry,
+        tools::read_file::ReadFileInput {
+            project_root: root.to_owned(),
+            path: path.to_owned(),
+        },
+    )
+    .await;
+    let decision = tools::list_decisions::lid_get_decision(
+        &registry,
+        tools::list_decisions::GetDecisionInput {
+            project_root: root.to_owned(),
+            path: path.to_owned(),
+        },
+    )
+    .await;
+    [read, decision]
+}
+
+#[tokio::test]
+async fn file_tools_reject_absolute_path_outside_project() {
+    let dir = tempfile::tempdir().unwrap();
+    make_repo(dir.path());
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, "TOP-SECRET").unwrap();
+    for r in read_with_both_tools(&dir.path().to_string_lossy(), &secret.to_string_lossy()).await {
+        assert!(
+            r.is_err(),
+            "absolute path outside the project was read: {r:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_tools_reject_absolute_path_inside_project() {
+    let dir = tempfile::tempdir().unwrap();
+    make_repo(dir.path());
+    let inside = dir.path().join("docs/intent/auth/auth-specs.md");
+    for r in read_with_both_tools(&dir.path().to_string_lossy(), &inside.to_string_lossy()).await {
+        assert!(
+            r.is_err(),
+            "paths must be relative to the project root: {r:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn file_tools_reject_a_root_that_is_not_a_lid_project() {
+    let not_a_project = tempfile::tempdir().unwrap();
+    std::fs::write(not_a_project.path().join("secret.txt"), "TOP-SECRET").unwrap();
+    for r in read_with_both_tools(&not_a_project.path().to_string_lossy(), "secret.txt").await {
+        assert!(
+            r.is_err(),
+            "read from a directory that is not a LID project: {r:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_tools_reject_symlink_leading_out_of_project() {
+    let dir = tempfile::tempdir().unwrap();
+    make_repo(dir.path());
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "TOP-SECRET").unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("docs/decisions")).unwrap();
+    for r in read_with_both_tools(&dir.path().to_string_lossy(), "docs/decisions/secret.txt").await
+    {
+        assert!(r.is_err(), "followed a symlink out of the project: {r:?}");
+    }
+}
+
+#[tokio::test]
+async fn file_tools_resolve_paths_against_the_discovered_root() {
+    let dir = tempfile::tempdir().unwrap();
+    make_repo(dir.path());
+    let sub = dir.path().join("docs/intent");
+    for r in read_with_both_tools(&sub.to_string_lossy(), "docs/intent/auth/auth-specs.md").await {
+        assert!(r.unwrap().contains("AUTH-001"));
+    }
+}

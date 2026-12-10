@@ -71,29 +71,21 @@ pub struct GetDecisionInput {
     /// Path to the decision doc relative to `project_root`
     /// (e.g. `"docs/decisions/arch.md"` or
     /// `"docs/intent/auth/decisions/token-format.md"`).
-    /// Must not contain `..`.
+    /// Must stay inside the project: absolute paths, `..` and symlinks
+    /// leading out are refused.
     pub path: String,
 }
 
 pub async fn lid_get_decision(
-    _registry: &RepoRegistry,
+    registry: &RepoRegistry,
     input: GetDecisionInput,
 ) -> Result<String, ErrorData> {
-    use std::path::Path;
-
     use crate::error::McpToolError;
 
-    if Path::new(&input.path)
-        .components()
-        .any(|c| c == std::path::Component::ParentDir)
-    {
-        return Err(ErrorData::from(McpToolError::InvalidSpecId(format!(
-            "path '{}' must not contain '..'",
-            input.path
-        ))));
-    }
-
-    let file_path = Path::new(&input.project_root).join(&input.path);
+    let file_path = registry
+        .resolve_file(&input.project_root, &input.path)
+        .await
+        .map_err(ErrorData::from)?;
     tokio::fs::read_to_string(&file_path)
         .await
         .map_err(McpToolError::Io)

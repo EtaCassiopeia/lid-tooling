@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use lid_core::{LidError, LidRepo};
 
@@ -33,6 +33,35 @@ impl RepoRegistry {
                 }
                 other => McpToolError::NotALidRepo(other.to_string()),
             })
+    }
+
+    /// Resolve `path`, relative to the root of the project containing
+    /// `project_root`, to a file inside that project.
+    ///
+    /// Refuses absolute paths and `..`, and canonicalizes the result so a
+    /// symlink cannot lead out of the project. `project_root` must be in a
+    /// LID project; any other directory is refused.
+    pub async fn resolve_file(
+        &self,
+        project_root: &str,
+        path: &str,
+    ) -> Result<PathBuf, McpToolError> {
+        let rel = Path::new(path);
+        if rel
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(McpToolError::PathOutsideProject(format!(
+                "'{path}' must be relative to the project root, without '..'"
+            )));
+        }
+        let root = self.load(project_root).await?.root;
+        let root = std::fs::canonicalize(&root)?;
+        let file = std::fs::canonicalize(root.join(rel))?;
+        if !file.starts_with(&root) {
+            return Err(McpToolError::PathOutsideProject(path.to_owned()));
+        }
+        Ok(file)
     }
 
     /// Load the project at `root` after a write, returning why it no longer

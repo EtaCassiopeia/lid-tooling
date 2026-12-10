@@ -37,6 +37,9 @@ pub enum McpToolError {
     #[error("{0}")]
     InvalidInput(String),
 
+    #[error("path is outside the project: {0}")]
+    PathOutsideProject(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
