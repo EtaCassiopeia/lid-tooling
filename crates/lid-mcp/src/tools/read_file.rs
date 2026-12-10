@@ -15,26 +15,19 @@ use crate::tools::write_spec::WriteResult;
 pub struct ReadFileInput {
     pub project_root: String,
     /// Path to the file, relative to `project_root` (e.g.
-    /// `"docs/intent/auth/auth-design.md"`). Must not contain `..`.
+    /// `"docs/intent/auth/auth-design.md"`). Must stay inside the project:
+    /// absolute paths, `..` and symlinks leading out are refused.
     pub path: String,
 }
 
 pub async fn lid_read_file(
-    _registry: &RepoRegistry,
+    registry: &RepoRegistry,
     input: ReadFileInput,
 ) -> Result<String, ErrorData> {
-    // Reject path traversal before touching the filesystem.
-    if Path::new(&input.path)
-        .components()
-        .any(|c| c == std::path::Component::ParentDir)
-    {
-        return Err(ErrorData::from(McpToolError::InvalidSpecId(format!(
-            "path '{}' must not contain '..'",
-            input.path
-        ))));
-    }
-
-    let file_path = Path::new(&input.project_root).join(&input.path);
+    let file_path = registry
+        .resolve_file(&input.project_root, &input.path)
+        .await
+        .map_err(ErrorData::from)?;
     tokio::fs::read_to_string(&file_path)
         .await
         .map_err(McpToolError::Io)
