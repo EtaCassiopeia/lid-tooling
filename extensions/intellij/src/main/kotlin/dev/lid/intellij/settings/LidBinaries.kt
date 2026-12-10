@@ -33,18 +33,21 @@ object LidBinaries {
     /** Installed layout: `<plugin-root>/lib/<name>.jar` and `<plugin-root>/server/<binary>`. */
     private fun bundledServer(): File? = runCatching {
         val jar = LidLanguageServerFactory::class.java.protectionDomain?.codeSource?.location?.toURI()?.let(::File)
-        jar?.takeIf { it.isFile }?.parentFile?.parentFile?.resolve("server/${platformBinaryName()}")
+        jar?.takeIf { it.isFile }?.parentFile?.parentFile
+            ?.resolve("server/${platformBinaryName(System.getProperty("os.name"), System.getProperty("os.arch"))}")
     }.getOrNull()
 
     private fun isWindows() = System.getProperty("os.name").lowercase().contains("win")
 
-    private fun platformBinaryName(): String {
-        val os = System.getProperty("os.name").lowercase()
-        val arch = System.getProperty("os.arch").lowercase()
+    /** The release's name for this platform's lid-lsp: `lid-lsp-<target triple>`. */
+    internal fun platformBinaryName(osName: String, osArch: String): String {
+        val os = osName.lowercase()
+        val arm = osArch.lowercase() in listOf("aarch64", "arm64")
         return when {
             os.contains("win") -> "lid-lsp-x86_64-pc-windows-msvc.exe"
-            os.contains("mac") && arch in listOf("aarch64", "arm64") -> "lid-lsp-aarch64-apple-darwin"
+            os.contains("mac") && arm -> "lid-lsp-aarch64-apple-darwin"
             os.contains("mac") -> "lid-lsp-x86_64-apple-darwin"
+            arm -> "lid-lsp-aarch64-unknown-linux-gnu"
             else -> "lid-lsp-x86_64-unknown-linux-gnu"
         }
     }

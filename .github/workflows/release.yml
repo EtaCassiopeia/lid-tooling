@@ -184,9 +184,10 @@ jobs:
       - name: Bundle lid-lsp into IntelliJ plugin
         shell: bash
         run: |
+          # The plugin looks for server/lid-lsp-<target triple>, as in the Marketplace zip.
           mkdir -p extensions/intellij/server
           cp "target/${{ matrix.target }}/release/lid-lsp${{ matrix.ext }}" \
-             "extensions/intellij/server/lid-lsp${{ matrix.ext }}"
+             "extensions/intellij/server/lid-lsp-${{ matrix.target }}${{ matrix.ext }}"
 
       - name: Build IntelliJ plugin
         working-directory: extensions/intellij
