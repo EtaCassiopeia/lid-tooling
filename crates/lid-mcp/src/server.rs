@@ -1,9 +1,14 @@
 use std::sync::Arc;
 
 use rmcp::{
-    ServerHandler,
+    RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{Implementation, ServerCapabilities, ServerInfo},
+    model::{
+        AnnotateAble, Implementation, ListResourcesResult, PaginatedRequestParams, RawResource,
+        ReadResourceRequestParams, ReadResourceResult, ResourceContents, ServerCapabilities,
+        ServerInfo,
+    },
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 
@@ -13,6 +18,7 @@ use crate::tools::{
     discover::DiscoverInput,
     find_refs::FindRefsInput,
     get_segment::GetSegmentInput,
+    impact::ImpactInput,
     init::InitInput,
     list_decisions::{GetDecisionInput, ListDecisionsInput},
     list_segments::ListSegmentsInput,
@@ -90,6 +96,18 @@ impl LidMcpServer {
         crate::tools::next_id::lid_next_spec_id(&self.registry, input)
             .await
             .unwrap_or_else(|e| format!("error: {}", e.message))
+    }
+
+    #[tool(
+        description = "Map changed files to what they touch: the spec IDs each file cites or defines, the segments of those specs and of any specs file, design doc or arrow doc given, and the segments that depend on them through `blocks`, `children` and `blockedBy` (one hop, or every hop with `transitive`). Files that map to nothing are listed under `unmapped`. Paths are root-relative or absolute."
+    )]
+    async fn lid_impact(
+        &self,
+        Parameters(input): Parameters<ImpactInput>,
+    ) -> Result<String, String> {
+        crate::tools::impact::lid_impact(&self.registry, input)
+            .await
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
@@ -277,14 +295,56 @@ impl LidMcpServer {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for LidMcpServer {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("lid-mcp", env!("CARGO_PKG_VERSION")))
-            .with_instructions(
-                "LID MCP server — navigate and modify LID (Linked-Intent Development) projects. \
+        ServerInfo::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(Implementation::new("lid-mcp", env!("CARGO_PKG_VERSION")))
+        .with_instructions(
+            "LID MCP server — navigate and modify LID (Linked-Intent Development) projects. \
                  Every tool takes `project_root`: any directory inside the project, from which the \
                  project is discovered and read from disk on each call, so edits made with other \
                  tools are seen at once. lid_discover returns the canonical root. Failed calls set \
                  isError.",
-            )
+        )
+    }
+
+    /// One resource per check, `lid://checks/<id>`: what it guards and how to
+    /// clear its findings, the text `lidc explain <id>` prints.
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, rmcp::ErrorData> {
+        let resources = lid_core::CheckId::ALL
+            .into_iter()
+            .map(|id| {
+                let e = id.explain();
+                RawResource::new(format!("lid://checks/{}", id.as_str()), id.as_str())
+                    .with_description(format!("{} ({})", e.summary, e.severity))
+                    .no_annotation()
+            })
+            .collect();
+        Ok(ListResourcesResult::with_all_items(resources))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResult, rmcp::ErrorData> {
+        let id = request
+            .uri
+            .strip_prefix("lid://checks/")
+            .and_then(|id| id.parse::<lid_core::CheckId>().ok())
+            .ok_or_else(|| {
+                rmcp::ErrorData::resource_not_found(format!("no resource {}", request.uri), None)
+            })?;
+        Ok(ReadResourceResult::new(vec![ResourceContents::text(
+            crate::tools::explain_text(id),
+            request.uri,
+        )]))
     }
 }

@@ -26,13 +26,9 @@ pub async fn lid_next_spec_id(
         .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-    let seg = &input.segment_id;
-    let file = repo
-        .segment_spec_file(seg)
-        .ok_or_else(|| McpToolError::SegmentNotFound(seg.clone()))?;
-    let id = repo.next_spec_id(file).ok_or_else(|| {
-        McpToolError::InvalidInput(format!("segment '{seg}' has no usable spec prefix"))
-    })?;
+    let (id, file) = repo
+        .next_spec_id_for(&input.segment_id)
+        .map_err(McpToolError::from)?;
     let out = NextSpecId {
         spec_id: id.to_string(),
         file: file.path.to_string_lossy().into_owned(),

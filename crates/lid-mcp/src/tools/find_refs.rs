@@ -2,6 +2,9 @@ use rmcp::model::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use lid_core::SpecId;
+
+use crate::error::McpToolError;
 use crate::registry::RepoRegistry;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -26,12 +29,12 @@ pub async fn lid_find_spec_references(
         .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-    let target = input.spec_id.to_uppercase();
+    let id = SpecId::parse(&input.spec_id.to_uppercase())
+        .map_err(|_| McpToolError::InvalidSpecId(input.spec_id.clone()))?;
 
     let refs: Vec<CitationEntry> = repo
-        .citations
-        .iter()
-        .filter(|c| c.id.as_ref().eq_ignore_ascii_case(&target))
+        .references(std::slice::from_ref(&id))
+        .into_iter()
         .map(|c| CitationEntry {
             file: c.file.to_string_lossy().into_owned(),
             line: c.line,
