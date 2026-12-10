@@ -16,6 +16,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- MCP `lid_append_to_design_doc` appends to the segment's existing
+  `<segment>-design.md` wherever it sits under `docs/intent/`. It used to work
+  the path out from `index.yaml`, so after a segment was re-parented, or with
+  deeper nesting, it created a second design doc. It now fails instead of
+  guessing when a segment has more than one design doc, and rejects a
+  `segment_id` that is not a valid segment name, which could write outside
+  `docs/intent/`.
 - MCP `lid_init` keeps an existing arrow doc instead of failing with "arrow
   doc already exists" after it had already written `index.yaml`, which left a
   project that could be neither used nor initialised again. It now writes

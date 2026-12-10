@@ -218,7 +218,7 @@ impl LidMcpServer {
     }
 
     #[tool(
-        description = "Append markdown content to a segment's design doc (docs/intent/{segment}/{segment}-design.md). Creates the file with a stub header if it does not exist."
+        description = "Append markdown content to the segment's existing design doc, the {segment}-design.md file wherever it sits under docs/intent/. When there is none, creates it with a stub header at docs/intent/[{parent}/]{segment}/{segment}-design.md. Fails if the segment has more than one design doc."
     )]
     async fn lid_append_to_design_doc(
         &self,

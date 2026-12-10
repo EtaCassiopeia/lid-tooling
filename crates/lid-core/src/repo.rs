@@ -321,6 +321,19 @@ impl LidRepo {
             .find(|f| f.path.file_name().and_then(|n| n.to_str()) == Some(name.as_str()))
     }
 
+    /// The design docs of segment `segment`: every LLD named
+    /// `<segment>-design.md`, wherever it sits under `docs/intent/`. Matching
+    /// by file name, as `segment_spec_file` does, keeps `auth` from matching
+    /// `authz-design.md`. Empty when there is none.
+    #[must_use]
+    pub fn segment_design_docs(&self, segment: &str) -> Vec<&LldDoc> {
+        let name = format!("{segment}-design.md");
+        self.llds
+            .iter()
+            .filter(|d| d.path.file_name().and_then(|n| n.to_str()) == Some(name.as_str()))
+            .collect()
+    }
+
     /// The spec files whose effective prefix `P` owns `id`, i.e. `id`
     /// starts with `P-`. Only the longest matching prefix counts, so
     /// `AUTH-UI-001` belongs to an `AUTH-UI` file before an `AUTH` one.
@@ -803,6 +816,55 @@ arrows:
             let c = f.status_counts();
             assert_eq!((c.implemented, c.open, c.deferred), (2, 1, 1));
             assert!(r.segment_spec_file("billing").is_none());
+        }
+
+        fn with_llds(paths: &[&str]) -> LidRepo {
+            let mut r = repo(vec![]);
+            r.llds = paths
+                .iter()
+                .map(|p| crate::model::LldDoc {
+                    path: PathBuf::from(p),
+                    decisions: vec![],
+                    spec_lines: vec![],
+                })
+                .collect();
+            r
+        }
+
+        fn design_paths<'a>(r: &'a LidRepo, segment: &str) -> Vec<&'a Path> {
+            r.segment_design_docs(segment)
+                .into_iter()
+                .map(|d| d.path.as_path())
+                .collect()
+        }
+
+        #[test]
+        fn segment_design_docs_match_by_exact_file_name() {
+            let r = with_llds(&[
+                "docs/intent/authz/authz-design.md",
+                "docs/intent/api/auth/auth-design.md",
+                "docs/intent/auth/notes.md",
+            ]);
+            assert_eq!(
+                design_paths(&r, "auth"),
+                vec![Path::new("docs/intent/api/auth/auth-design.md")]
+            );
+        }
+
+        #[test]
+        fn segment_design_docs_return_every_match_or_none() {
+            let r = with_llds(&[
+                "docs/intent/core/core-design.md",
+                "docs/intent/x/core/core-design.md",
+            ]);
+            assert_eq!(
+                design_paths(&r, "core"),
+                vec![
+                    Path::new("docs/intent/core/core-design.md"),
+                    Path::new("docs/intent/x/core/core-design.md")
+                ]
+            );
+            assert_eq!(design_paths(&r, "billing"), Vec::<&Path>::new());
         }
 
         #[test]

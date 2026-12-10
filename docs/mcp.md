@@ -119,7 +119,7 @@ Every call reads the project from disk, so edits made outside `lid-mcp` (by the 
 | `lid_add_spec` | `project_root`, `segment_id`, `spec_id`, `text` | Appends an open `- [ ]` spec line to the segment's spec file, creating the file if needed. Fails if the ID already exists. |
 | `lid_update_spec_status` | `project_root`, `spec_id`, `status` (`open`, `implemented` or `deferred`) | Rewrites the spec line's marker. The file is replaced atomically. |
 | `lid_update_spec_text` | `project_root`, `spec_id`, `new_text` | Replaces the requirement text, keeping the ID and marker. |
-| `lid_append_to_design_doc` | `project_root`, `segment_id`, `content` | Appends Markdown to `docs/intent/<segment>/<segment>-design.md`, creating it with a stub header if needed. |
+| `lid_append_to_design_doc` | `project_root`, `segment_id`, `content` | Appends Markdown to the segment's existing `<segment>-design.md`, wherever it sits under `docs/intent/`. When there is none, creates it with a stub header where `lidc init` would (`docs/intent/[<parent>/]<segment>/`). Fails, writing nothing, if the segment has more than one design doc or `segment_id` is not a valid segment name. |
 
 ### Decisions
 
