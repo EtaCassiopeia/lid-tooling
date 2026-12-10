@@ -1,4 +1,5 @@
 use lid_core::edit::EditError;
+use lid_core::query::QueryError;
 use rmcp::model::ErrorData;
 use thiserror::Error;
 
@@ -62,6 +63,16 @@ impl From<EditError> for McpToolError {
             | EditError::InvalidRelation(_)
             | EditError::ConnectionNotFound { .. }) => Self::InvalidInput(e.to_string()),
             EditError::Io(e) => Self::Io(e),
+        }
+    }
+}
+
+impl From<QueryError> for McpToolError {
+    fn from(e: QueryError) -> Self {
+        match e {
+            QueryError::UnknownSegment(s) | QueryError::NoSpecsFile(s) => Self::SegmentNotFound(s),
+            QueryError::UnknownSpec(s) => Self::SpecNotFound(s),
+            e @ QueryError::NoPrefix(_) => Self::InvalidInput(e.to_string()),
         }
     }
 }

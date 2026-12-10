@@ -73,6 +73,7 @@ async fn tools_list_returns_every_tool() {
             "lid_find_spec_references",
             "lid_get_decision",
             "lid_get_segment",
+            "lid_impact",
             "lid_init",
             "lid_list_decisions",
             "lid_list_segments",

@@ -2,6 +2,7 @@ pub mod check;
 pub mod discover;
 pub mod find_refs;
 pub mod get_segment;
+pub mod impact;
 pub mod init;
 pub mod list_decisions;
 pub mod list_segments;
@@ -12,3 +13,16 @@ pub mod search;
 pub mod status;
 pub mod write_segment;
 pub mod write_spec;
+
+/// A check's explanation as Markdown, shared by the MCP resource and lidc.
+#[must_use]
+pub fn explain_text(id: lid_core::CheckId) -> String {
+    let e = id.explain();
+    format!(
+        "# `{}`\n\n**Severity:** {}\n\n{}\n\n{}\n",
+        id.as_str(),
+        e.severity,
+        e.summary,
+        e.details
+    )
+}

@@ -1,3 +1,6 @@
+use lid_core::SpecId;
+use lid_core::model::spec::SpecStatus;
+use lid_core::query::SpecQuery;
 use rmcp::model::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,13 @@ pub struct ListSpecsInput {
     /// Only specs with this status: "open", "implemented" or "deferred".
     #[serde(default)]
     pub status: Option<String>,
+    /// Only IDs whose whole prefix is this (e.g. "TASK" matches TASK-001 but
+    /// not TASK-TRACKER-001).
+    #[serde(default)]
+    pub prefix: Option<String>,
+    /// Only these spec IDs. Each must be defined.
+    #[serde(default)]
+    pub ids: Vec<String>,
     /// Include each spec's text (default true). Set false for a compact list.
     #[serde(default)]
     pub include_text: Option<bool>,
@@ -40,38 +50,37 @@ pub async fn lid_list_specs(
         .load(&input.project_root)
         .await
         .map_err(ErrorData::from)?;
-    if let Some(status) = input.status.as_deref()
-        && !matches!(status, "open" | "implemented" | "deferred")
-    {
-        return Err(McpToolError::InvalidStatus(status.to_owned()).into());
-    }
-    let files: Vec<_> = match input.segment_id.as_deref() {
-        None => repo.specs.iter().collect(),
-        Some(seg) => {
-            if !repo.index.arrows.keys().any(|id| id.as_ref() == seg) {
-                return Err(McpToolError::SegmentNotFound(seg.to_owned()).into());
-            }
-            repo.segment_spec_file(seg).into_iter().collect()
-        }
+    let status = input
+        .status
+        .as_deref()
+        .map(str::parse::<SpecStatus>)
+        .transpose()
+        .map_err(|_| McpToolError::InvalidStatus(input.status.clone().unwrap_or_default()))?;
+    let ids = input
+        .ids
+        .iter()
+        .map(|i| {
+            SpecId::parse(&i.to_uppercase()).map_err(|_| McpToolError::InvalidSpecId(i.clone()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let query = SpecQuery {
+        segment: input.segment_id.clone(),
+        prefix: input.prefix.as_deref().map(str::to_uppercase),
+        status,
+        ids,
     };
+    let hits = repo.specs_matching(&query).map_err(McpToolError::from)?;
     let with_text = input.include_text.unwrap_or(true);
 
-    let entries: Vec<SpecEntry> = files
+    let entries: Vec<SpecEntry> = hits
         .into_iter()
-        .flat_map(|sf| sf.specs.iter().map(move |sl| (sf, sl)))
-        .filter(|(_, sl)| {
-            input
-                .status
-                .as_deref()
-                .is_none_or(|st| sl.status.to_string() == st)
-        })
-        .map(|(sf, sl)| SpecEntry {
-            id: sl.id.to_string(),
-            status: sl.status.to_string(),
-            text: with_text.then(|| sl.text.clone()),
-            file: sf.path.to_string_lossy().into_owned(),
-            line: sl.line,
-            prefix: sf.prefix.clone(),
+        .map(|h| SpecEntry {
+            id: h.spec.id.to_string(),
+            status: h.spec.status.to_string(),
+            text: with_text.then(|| h.spec.text.clone()),
+            file: h.file.path.to_string_lossy().into_owned(),
+            line: h.spec.line,
+            prefix: h.file.prefix.clone(),
         })
         .collect();
 
