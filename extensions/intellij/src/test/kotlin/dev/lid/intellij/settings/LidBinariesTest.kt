@@ -35,6 +35,15 @@ class LidBinariesTest {
     }
 
     @Test
+    fun `bundled binary name matches the release target for each platform`() {
+        assertEquals("lid-lsp-aarch64-apple-darwin", LidBinaries.platformBinaryName("Mac OS X", "aarch64"))
+        assertEquals("lid-lsp-x86_64-apple-darwin", LidBinaries.platformBinaryName("Mac OS X", "x86_64"))
+        assertEquals("lid-lsp-x86_64-unknown-linux-gnu", LidBinaries.platformBinaryName("Linux", "amd64"))
+        assertEquals("lid-lsp-aarch64-unknown-linux-gnu", LidBinaries.platformBinaryName("Linux", "aarch64"))
+        assertEquals("lid-lsp-x86_64-pc-windows-msvc.exe", LidBinaries.platformBinaryName("Windows 11", "amd64"))
+    }
+
+    @Test
     fun `lidc is taken from beside a configured server, else PATH`() {
         val server = executable("lid-lsp")
         assertEquals("lidc", LidBinaries.resolveLidc(server.path))
