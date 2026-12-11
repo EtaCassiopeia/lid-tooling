@@ -534,6 +534,7 @@ enum SingleQuote {
 
 /// The comment and string syntax a line is scanned with.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // independent per-language traits, in static tables
 struct CommentSyntax {
     line_openers: &'static [&'static str],
     /// `/*` opens a comment, and a line whose first non-blank character
@@ -550,6 +551,12 @@ struct CommentSyntax {
     /// a line continues on the next. Elsewhere a string ends with its line,
     /// so a lone quote in a JavaScript regex (`/"/`) hides nothing after it.
     multi_line: &'static [u8],
+    /// A `"""` that starts its line opens a docstring, whose lines are
+    /// read one at a time as before: a `#` line in it cites.
+    docstrings: bool,
+    /// `` `…` `` strings hold `${…}` interpolations, which may contain
+    /// quotes and nested templates.
+    templates: bool,
 }
 
 static C_LIKE: CommentSyntax = CommentSyntax {
@@ -559,6 +566,8 @@ static C_LIKE: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: true,
     multi_line: b"`",
+    docstrings: false,
+    templates: false,
 };
 
 static RUST: CommentSyntax = CommentSyntax {
@@ -568,6 +577,8 @@ static RUST: CommentSyntax = CommentSyntax {
     raw_strings: true,
     triple_quotes: false,
     multi_line: b"\"",
+    docstrings: false,
+    templates: false,
 };
 
 static JS_LIKE: CommentSyntax = CommentSyntax {
@@ -577,6 +588,8 @@ static JS_LIKE: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: true,
     multi_line: b"`",
+    docstrings: false,
+    templates: true,
 };
 
 static HASH: CommentSyntax = CommentSyntax {
@@ -586,6 +599,8 @@ static HASH: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: true,
     multi_line: b"\"",
+    docstrings: true,
+    templates: false,
 };
 
 static ZIG: CommentSyntax = CommentSyntax {
@@ -595,6 +610,8 @@ static ZIG: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: false,
     multi_line: b"",
+    docstrings: false,
+    templates: false,
 };
 
 static PHP: CommentSyntax = CommentSyntax {
@@ -604,6 +621,8 @@ static PHP: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: false,
     multi_line: b"\"",
+    docstrings: false,
+    templates: false,
 };
 
 static HCL: CommentSyntax = CommentSyntax {
@@ -613,6 +632,8 @@ static HCL: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: false,
     multi_line: b"",
+    docstrings: false,
+    templates: false,
 };
 
 static SQL: CommentSyntax = CommentSyntax {
@@ -622,6 +643,8 @@ static SQL: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: false,
     multi_line: b"",
+    docstrings: false,
+    templates: false,
 };
 
 static LUA: CommentSyntax = CommentSyntax {
@@ -631,6 +654,8 @@ static LUA: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: false,
     multi_line: b"",
+    docstrings: false,
+    templates: false,
 };
 
 /// `'` as char literal keeps primes (`x'`) from opening a string.
@@ -641,6 +666,8 @@ static HASKELL: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: false,
     multi_line: b"",
+    docstrings: false,
+    templates: false,
 };
 
 static LISP: CommentSyntax = CommentSyntax {
@@ -650,6 +677,8 @@ static LISP: CommentSyntax = CommentSyntax {
     raw_strings: false,
     triple_quotes: false,
     multi_line: b"\"",
+    docstrings: false,
+    templates: false,
 };
 
 /// Comment syntax by extension. This table is also the list of code
@@ -684,6 +713,8 @@ enum Carry {
     Quote(u8),
     /// Inside a `"""` or `'''` string.
     Triple(u8),
+    /// Inside a docstring opened by this triple quote.
+    Docstring(u8),
     /// Inside a Rust raw string opened with this many `#`.
     Raw(usize),
     /// Inside a `/* */` comment.
@@ -721,7 +752,13 @@ fn comment_start_carried(line: &str, syntax: &CommentSyntax, carry: &mut Carry) 
             }
             return Some(0);
         }
+        Carry::Quote(b'`') if syntax.templates => template_end(bytes, 0)?,
         Carry::Quote(q) => string_end(bytes, 0, q)?,
+        Carry::Docstring(q) => match find(bytes, 0, &[q, q, q]) {
+            Some(k) => k + 3,
+            // A docstring line is read on its own, as it always was.
+            None => return scan_code(bytes, 0, syntax, &mut Carry::Code),
+        },
         Carry::Triple(q) => find(bytes, 0, &[q, q, q])? + 3,
         Carry::Raw(hashes) => raw_string_close(bytes, 0, hashes)?,
     };
@@ -767,13 +804,26 @@ fn scan_code(
             i = end;
             continue;
         }
+        if syntax.templates
+            && b == b'/'
+            && regex_can_start(&bytes[..i])
+            && let Some(end) = regex_end(bytes, i + 1)
+        {
+            i = end;
+            continue;
+        }
         let triple = |q: u8| syntax.triple_quotes && rest.starts_with(&[q, q, q]);
         match b {
             b'"' | b'\''
                 if triple(b) && (b == b'"' || syntax.single_quote == SingleQuote::String) =>
             {
                 let Some(k) = find(bytes, i + 3, &[b, b, b]) else {
-                    *carry = Carry::Triple(b);
+                    let starts_line = bytes[..i].iter().all(u8::is_ascii_whitespace);
+                    *carry = if syntax.docstrings && starts_line {
+                        Carry::Docstring(b)
+                    } else {
+                        Carry::Triple(b)
+                    };
                     return None;
                 };
                 i = k + 3;
@@ -805,7 +855,12 @@ fn scan_code(
                 continue;
             }
         }
-        let Some(end) = string_end(bytes, i + 1, b) else {
+        let end = if b == b'`' && syntax.templates {
+            template_end(bytes, i + 1)
+        } else {
+            string_end(bytes, i + 1, b)
+        };
+        let Some(end) = end else {
             if syntax.multi_line.contains(&b) {
                 *carry = Carry::Quote(b);
             }
@@ -826,6 +881,94 @@ fn string_end(bytes: &[u8], from: usize, q: u8) -> Option<usize> {
             b if b == q => return Some(i + 1),
             _ => i += 1,
         }
+    }
+    None
+}
+
+/// Whether a `/` after `before` starts a JavaScript regex literal rather
+/// than a division: it does where an expression can start.
+fn regex_can_start(before: &[u8]) -> bool {
+    let trimmed = before.trim_ascii_end();
+    let Some(&last) = trimmed.last() else {
+        return true;
+    };
+    if b"(,=:[!&|?{};+-*%<>~^".contains(&last) {
+        return true;
+    }
+    let word_start = trimmed
+        .iter()
+        .rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$'))
+        .map_or(0, |k| k + 1);
+    matches!(
+        &trimmed[word_start..],
+        b"return" | b"typeof" | b"case" | b"do" | b"else" | b"in" | b"of" | b"void" | b"yield"
+    )
+}
+
+/// The index just past a regex literal whose body starts at `from` (and its
+/// flags), or `None` when it does not close on the line.
+fn regex_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    let mut in_class = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'/' if !in_class => {
+                let flags = bytes[i + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphabetic())
+                    .count();
+                return Some(i + 1 + flags);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The index just past the `` ` `` that closes a template literal whose
+/// body starts at `from`, skipping `${…}` interpolations.
+fn template_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => return Some(i + 1),
+            b'$' if bytes.get(i + 1) == Some(&b'{') => i = interpolation_end(bytes, i + 2)?,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The index just past the `}` that closes a `${` whose expression starts
+/// at `from`.
+fn interpolation_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut i = from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            q @ (b'"' | b'\'') => {
+                i = string_end(bytes, i + 1, q)?;
+                continue;
+            }
+            b'`' => {
+                i = template_end(bytes, i + 1)?;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
     }
     None
 }
@@ -2175,6 +2318,27 @@ mod multi_line_tests {
             cited("a.go", "s := \"unterminated\n// @spec A-001\n"),
             [(1, "A-001".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_docstring_keeps_its_comment_lines_and_a_fixture_string_does_not() {
+        let text = "\"\"\"Module doc.\n\n# @spec A-001\n\"\"\"\nFIXTURE = \"\"\"\n# @spec A-002\n\"\"\"\ndef f():\n    \"\"\"Doc; don't panic.\n\n    # @spec A-003\n    \"\"\"\n# @spec A-004\n";
+        let ids: Vec<String> = cited("a.py", text).into_iter().map(|c| c.1).collect();
+        assert_eq!(ids, ["A-001", "A-003", "A-004"]);
+    }
+
+    #[test]
+    fn regex_literals_with_quotes_or_backticks_are_not_strings() {
+        let text = "const A = /^\\s*`?\\[x\\]`?/;\nif (/^(```|~~~)/.test(l)) n = a / b / c;\n// @spec A-001\nconst s = x.replace(/\"/g, \"'\");\n// @spec A-002\n";
+        let ids: Vec<String> = cited("a.js", text).into_iter().map(|c| c.1).collect();
+        assert_eq!(ids, ["A-001", "A-002"]);
+    }
+
+    #[test]
+    fn template_interpolations_with_quotes_and_nested_templates_close() {
+        let text = "return `'${v.replaceAll(\"'\", `'\\\\''`)}'`;\n// @spec A-001\nconst t = `a ${`b ${c}`} d\n// @spec A-002\n`;\n// @spec A-003\n";
+        let ids: Vec<String> = cited("a.ts", text).into_iter().map(|c| c.1).collect();
+        assert_eq!(ids, ["A-001", "A-003"]);
     }
 
     #[test]

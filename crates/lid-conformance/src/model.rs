@@ -391,8 +391,13 @@ fn citations_in(rel: &str, text: &str) -> Vec<Citation> {
         }
         return out;
     }
+    // Only these languages' "…" strings may span lines (docs/project-layout.md).
+    let carries = matches!(ext.as_str(), "rs" | "py" | "rb" | "sh" | "bash" | "zsh");
     let mut open = false;
     for (i, line) in text.lines().enumerate() {
+        if !carries {
+            open = false;
+        }
         let scope: String = match comment_style(&ext) {
             Some((openers, quotes)) => match comment_start(line, openers, quotes, &mut open) {
                 Some(at) => blank_code_spans(&line[at..]),
