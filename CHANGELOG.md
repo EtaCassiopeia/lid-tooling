@@ -6,6 +6,16 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+## [0.5.0]
+
+### Security
+
+- `lid_read_file` and `lid_get_decision` read only files inside the LID project. An absolute path, a symlink or an
+  arbitrary `project_root` could read any file the user can; hidden path components such as `.env` are refused too.
+  The write tools no longer follow a symlinked `docs/intent` or segment folder out of the project.
+  Users of `lid-mcp` 0.4.0 or 0.4.1 in a client that auto-approves `lid_read_file` or `lid_get_decision` should
+  upgrade, or remove those two tools from auto-approval.
+
 ### Added
 
 - `lidc specs`: list specs by segment, whole ID prefix, status or ID, with file and line.
@@ -54,9 +64,6 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
-- `lid_read_file` and `lid_get_decision` read only files inside the LID project. An absolute path, a symlink or an
-  arbitrary `project_root` could read any file the user can; hidden path components such as `.env` are refused too.
-  The write tools no longer follow a symlinked `docs/intent` or segment folder out of the project.
 - `lid_list_specs` and `lid_get_segment` select a segment's specs by its specs file, so `prior-src` no longer lists
   `PRIOR-SRCH-*` specs and `task` no longer claims `TASK-TRACKER-*`. An unknown segment is an error.
 - The design doc `lid_append_to_design_doc` creates ends in a `## Decisions & Alternatives` table, like the one
