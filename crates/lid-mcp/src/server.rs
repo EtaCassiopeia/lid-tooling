@@ -92,10 +92,13 @@ impl LidMcpServer {
     #[tool(
         description = "Return the next free spec ID for a segment and the specs file it belongs in: one past the highest number of the file's prefix used anywhere in the project, and never below the file's `next:` frontmatter, so a deleted ID is not offered again. Use it before lid_add_spec."
     )]
-    async fn lid_next_spec_id(&self, Parameters(input): Parameters<NextSpecIdInput>) -> String {
+    async fn lid_next_spec_id(
+        &self,
+        Parameters(input): Parameters<NextSpecIdInput>,
+    ) -> Result<String, String> {
         crate::tools::next_id::lid_next_spec_id(&self.registry, input)
             .await
-            .unwrap_or_else(|e| format!("error: {}", e.message))
+            .map_err(|e| format!("error: {}", e.message))
     }
 
     #[tool(
@@ -144,7 +147,7 @@ impl LidMcpServer {
     }
 
     #[tool(
-        description = "List all spec lines in the project. Optionally filter by segment ID prefix."
+        description = "List the spec lines in the project, with file, line, status and text. Optionally filter by owning segment, status, ID prefix or a list of IDs; set `include_text` to false for a compact list."
     )]
     async fn lid_list_specs(
         &self,

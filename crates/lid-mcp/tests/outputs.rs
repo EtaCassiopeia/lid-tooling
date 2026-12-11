@@ -226,6 +226,17 @@ async fn read_tools_return_their_documented_fields() {
     )
     .await;
     assert_eq!(next["spec_id"], "AUTH-004");
+    let r = raw(
+        &c,
+        "lid_next_spec_id",
+        json!({"project_root": root, "segment_id": "nope"}),
+    )
+    .await;
+    assert_eq!(
+        r.is_error,
+        Some(true),
+        "an unknown segment is a failure: {r:?}"
+    );
 }
 
 #[tokio::test]

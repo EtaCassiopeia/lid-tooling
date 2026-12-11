@@ -491,7 +491,9 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> SpecFile {
         if in_frontmatter {
             if raw_line.trim() == "---" {
                 in_frontmatter = false;
-            } else if let Some(val) = raw_line.strip_prefix("prefix:") {
+            } else if let Some(val) = raw_line.strip_prefix("prefix:")
+                && !val.trim().is_empty()
+            {
                 prefix = Some(val.trim().to_owned());
             }
             continue;
@@ -2100,6 +2102,15 @@ Prose mentioning `<!--` mid-line.
         let sf = parse_spec_file(content, path);
         assert_eq!(sf.prefix.as_deref(), Some("AUTH"));
         assert_eq!(sf.specs.len(), 1);
+    }
+
+    #[test]
+    fn a_blank_spec_file_prefix_is_no_prefix() {
+        let sf = parse_spec_file(
+            "---\nprefix:  \n---\n- [ ] **AUTH-001**: text.\n",
+            std::path::Path::new("auth-specs.md"),
+        );
+        assert_eq!(sf.prefix, None);
     }
 
     #[test]
