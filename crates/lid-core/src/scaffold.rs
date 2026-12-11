@@ -38,17 +38,17 @@ pub fn suggest_prefix(segment_id: &str, existing_prefixes: &[&str]) -> String {
 
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for p in existing_prefixes {
-        if let Some(ns) = p.split('-').next() {
-            if !ns.is_empty() {
-                *counts.entry(ns).or_insert(0) += 1;
-            }
+        if let Some(ns) = p.split('-').next()
+            && !ns.is_empty()
+        {
+            *counts.entry(ns).or_insert(0) += 1;
         }
     }
 
-    if let Some((ns, &cnt)) = counts.iter().max_by_key(|(_, c)| *c) {
-        if cnt * 2 > existing_prefixes.len() {
-            return format!("{ns}-{segment_upper}");
-        }
+    if let Some((ns, &cnt)) = counts.iter().max_by_key(|(_, c)| *c)
+        && cnt * 2 > existing_prefixes.len()
+    {
+        return format!("{ns}-{segment_upper}");
     }
 
     segment_upper

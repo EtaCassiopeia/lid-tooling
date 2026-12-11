@@ -65,9 +65,10 @@ impl Check for DecisionsStructureCheck {
             }
 
             // Rule 2 — per-node docs must belong to a known segment.
-            if let DecisionScope::Node { segment } = &doc.scope {
-                if !known_segments.contains(segment.as_str()) {
-                    findings.push(Finding {
+            if let DecisionScope::Node { segment } = &doc.scope
+                && !known_segments.contains(segment.as_str())
+            {
+                findings.push(Finding {
                         related: Vec::new(),
                         check: CheckId::DecisionsStructure,
                         severity: Severity::Warning,
@@ -82,7 +83,6 @@ impl Check for DecisionsStructureCheck {
                             "add segment `{segment}` to docs/arrows/index.yaml or move the decision doc to docs/decisions/"
                         )),
                     });
-                }
             }
         }
 

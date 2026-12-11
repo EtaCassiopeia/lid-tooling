@@ -62,19 +62,19 @@ pub fn completions_at_position(
         return Some(CompletionResponse::Array(section_heading_items()));
     }
 
-    if let Some(path) = specs_file_path(repo, uri) {
-        if let Some(id_start) = new_spec_line_id_start(line, cursor_byte) {
-            let item = next_id_item(
-                repo,
-                &path,
-                text,
-                position.line,
-                line,
-                id_start,
-                snippet_support,
-            )?;
-            return Some(CompletionResponse::Array(vec![item]));
-        }
+    if let Some(path) = specs_file_path(repo, uri)
+        && let Some(id_start) = new_spec_line_id_start(line, cursor_byte)
+    {
+        let item = next_id_item(
+            repo,
+            &path,
+            text,
+            position.line,
+            line,
+            id_start,
+            snippet_support,
+        )?;
+        return Some(CompletionResponse::Array(vec![item]));
     }
 
     let typed_prefix = at_spec_prefix(prefix)?;

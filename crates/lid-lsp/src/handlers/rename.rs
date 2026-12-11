@@ -58,14 +58,15 @@ pub fn prepare_rename_at_position(
         )));
     }
     let (line, cursor_byte) = line_and_cursor(text, position)?;
-    if let Some(m) = find_spec_line_match(line) {
-        if m.id_byte_range.start <= cursor_byte && cursor_byte <= m.id_byte_range.end {
-            return Some(PrepareRenameResponse::Range(byte_range_to_lsp_range(
-                position.line,
-                line,
-                &m.id_byte_range,
-            )));
-        }
+    if let Some(m) = find_spec_line_match(line)
+        && m.id_byte_range.start <= cursor_byte
+        && cursor_byte <= m.id_byte_range.end
+    {
+        return Some(PrepareRenameResponse::Range(byte_range_to_lsp_range(
+            position.line,
+            line,
+            &m.id_byte_range,
+        )));
     }
     None
 }

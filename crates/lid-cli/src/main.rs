@@ -389,10 +389,10 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
 
     let mut findings = Vec::new();
     for check in checks::default_checks() {
-        if let Some(filter) = &only {
-            if !filter.contains(&check.id()) {
-                continue;
-            }
+        if let Some(filter) = &only
+            && !filter.contains(&check.id())
+        {
+            continue;
         }
         findings.extend(check.run(&repo));
     }
@@ -620,10 +620,11 @@ fn cmd_decisions(root: Option<&Path>, as_json: bool, args: &DecisionsArgs) -> Re
     let repo = discover_repo(root)?;
 
     let scope_filter = args.scope.as_deref();
-    if let Some(s) = scope_filter {
-        if s != "project" && s != "node" {
-            anyhow::bail!("invalid --scope value '{s}': expected 'project' or 'node'");
-        }
+    if let Some(s) = scope_filter
+        && s != "project"
+        && s != "node"
+    {
+        anyhow::bail!("invalid --scope value '{s}': expected 'project' or 'node'");
     }
 
     let docs: Vec<_> = repo

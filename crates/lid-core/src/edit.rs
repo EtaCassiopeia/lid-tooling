@@ -123,12 +123,12 @@ pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditErr
             "{seg} cannot be its own parent or child"
         )));
     }
-    if let Some(p) = parent {
-        if input.children.iter().any(|c| c.as_str() == p) {
-            return Err(EditError::InvalidRelation(format!(
-                "{p} cannot be both parent and child of {seg}"
-            )));
-        }
+    if let Some(p) = parent
+        && input.children.iter().any(|c| c.as_str() == p)
+    {
+        return Err(EditError::InvalidRelation(format!(
+            "{p} cannot be both parent and child of {seg}"
+        )));
     }
     let spec_prefix = input
         .spec_prefix
@@ -158,15 +158,16 @@ pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditErr
     }
     for child in &input.children {
         let c = child.as_str();
-        if let Some(old) = text.scalar(c, "parent")? {
-            if old != seg && text.has_segment(&old) {
-                let rest: Vec<String> = text
-                    .list(&old, "children")?
-                    .into_iter()
-                    .filter(|i| i != c)
-                    .collect();
-                text.set_list(&old, "children", &rest)?;
-            }
+        if let Some(old) = text.scalar(c, "parent")?
+            && old != seg
+            && text.has_segment(&old)
+        {
+            let rest: Vec<String> = text
+                .list(&old, "children")?
+                .into_iter()
+                .filter(|i| i != c)
+                .collect();
+            text.set_list(&old, "children", &rest)?;
         }
         text.set_scalar(c, "parent", Some(seg))?;
     }

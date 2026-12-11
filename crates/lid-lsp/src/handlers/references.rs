@@ -42,19 +42,19 @@ pub fn references_at_position(
     if include_declaration {
         for spec_file in &repo.specs {
             for line in &spec_file.specs {
-                if line.id == id {
-                    if let Some(loc) = files.id_location(&spec_file.path, line.line, &id) {
-                        locations.push(loc);
-                    }
+                if line.id == id
+                    && let Some(loc) = files.id_location(&spec_file.path, line.line, &id)
+                {
+                    locations.push(loc);
                 }
             }
         }
     }
     for citation in &repo.citations {
-        if citation.id == id {
-            if let Some(loc) = files.id_location(&citation.file, citation.line, &id) {
-                locations.push(loc);
-            }
+        if citation.id == id
+            && let Some(loc) = files.id_location(&citation.file, citation.line, &id)
+        {
+            locations.push(loc);
         }
     }
     Some(locations)
@@ -129,10 +129,11 @@ pub(crate) fn spec_id_at_cursor(path: &Path, text: &str, position: Position) -> 
         return Some(c.id);
     }
     let (line, cursor_byte) = line_and_cursor(text, position)?;
-    if let Some(m) = find_spec_line_match(line) {
-        if m.id_byte_range.start <= cursor_byte && cursor_byte <= m.id_byte_range.end {
-            return Some(m.id);
-        }
+    if let Some(m) = find_spec_line_match(line)
+        && m.id_byte_range.start <= cursor_byte
+        && cursor_byte <= m.id_byte_range.end
+    {
+        return Some(m.id);
     }
     None
 }
