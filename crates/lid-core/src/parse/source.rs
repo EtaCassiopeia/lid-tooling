@@ -546,6 +546,10 @@ struct CommentSyntax {
     /// `"""` (and `'''` where `'` delimits strings) opens a string that
     /// only the same triple closes: Python, Kotlin, Scala, Swift, Java, Groovy.
     triple_quotes: bool,
+    /// The quotes whose strings may span lines: one left open at the end of
+    /// a line continues on the next. Elsewhere a string ends with its line,
+    /// so a lone quote in a JavaScript regex (`/"/`) hides nothing after it.
+    multi_line: &'static [u8],
 }
 
 static C_LIKE: CommentSyntax = CommentSyntax {
@@ -554,6 +558,7 @@ static C_LIKE: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::CharLiteral,
     raw_strings: false,
     triple_quotes: true,
+    multi_line: b"`",
 };
 
 static RUST: CommentSyntax = CommentSyntax {
@@ -562,6 +567,7 @@ static RUST: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::CharLiteral,
     raw_strings: true,
     triple_quotes: false,
+    multi_line: b"\"",
 };
 
 static JS_LIKE: CommentSyntax = CommentSyntax {
@@ -570,6 +576,7 @@ static JS_LIKE: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::String,
     raw_strings: false,
     triple_quotes: true,
+    multi_line: b"`",
 };
 
 static HASH: CommentSyntax = CommentSyntax {
@@ -578,6 +585,7 @@ static HASH: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::String,
     raw_strings: false,
     triple_quotes: true,
+    multi_line: b"\"",
 };
 
 static ZIG: CommentSyntax = CommentSyntax {
@@ -586,6 +594,7 @@ static ZIG: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::CharLiteral,
     raw_strings: false,
     triple_quotes: false,
+    multi_line: b"",
 };
 
 static PHP: CommentSyntax = CommentSyntax {
@@ -594,6 +603,7 @@ static PHP: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::String,
     raw_strings: false,
     triple_quotes: false,
+    multi_line: b"\"",
 };
 
 static HCL: CommentSyntax = CommentSyntax {
@@ -602,6 +612,7 @@ static HCL: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::String,
     raw_strings: false,
     triple_quotes: false,
+    multi_line: b"",
 };
 
 static SQL: CommentSyntax = CommentSyntax {
@@ -610,6 +621,7 @@ static SQL: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::String,
     raw_strings: false,
     triple_quotes: false,
+    multi_line: b"",
 };
 
 static LUA: CommentSyntax = CommentSyntax {
@@ -618,6 +630,7 @@ static LUA: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::String,
     raw_strings: false,
     triple_quotes: false,
+    multi_line: b"",
 };
 
 /// `'` as char literal keeps primes (`x'`) from opening a string.
@@ -627,6 +640,7 @@ static HASKELL: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::CharLiteral,
     raw_strings: false,
     triple_quotes: false,
+    multi_line: b"",
 };
 
 static LISP: CommentSyntax = CommentSyntax {
@@ -635,6 +649,7 @@ static LISP: CommentSyntax = CommentSyntax {
     single_quote: SingleQuote::Plain,
     raw_strings: false,
     triple_quotes: false,
+    multi_line: b"\"",
 };
 
 /// Comment syntax by extension. This table is also the list of code
@@ -665,8 +680,7 @@ fn comment_syntax_for(path: &Path) -> Option<&'static CommentSyntax> {
 enum Carry {
     #[default]
     Code,
-    /// Inside a `"` or `` ` `` string. A `'` string ends at the line end:
-    /// an apostrophe in a heredoc or in prose must not swallow what follows.
+    /// Inside a string of a quote in [`CommentSyntax::multi_line`].
     Quote(u8),
     /// Inside a `"""` or `'''` string.
     Triple(u8),
@@ -792,7 +806,7 @@ fn scan_code(
             }
         }
         let Some(end) = string_end(bytes, i + 1, b) else {
-            if b != b'\'' {
+            if syntax.multi_line.contains(&b) {
                 *carry = Carry::Quote(b);
             }
             return None;
@@ -2148,11 +2162,27 @@ mod multi_line_tests {
     }
 
     #[test]
+    fn a_double_quote_carries_only_where_such_strings_span_lines() {
+        // A JavaScript regex literal with a lone quote is not a string.
+        assert_eq!(
+            cited(
+                "a.test.js",
+                "assert.equal(/<p class=\"x/.test(p));\n// @spec A-001\n"
+            ),
+            [(1, "A-001".to_owned())]
+        );
+        assert_eq!(
+            cited("a.go", "s := \"unterminated\n// @spec A-001\n"),
+            [(1, "A-001".to_owned())]
+        );
+    }
+
+    #[test]
     fn a_block_comment_that_spans_lines_is_comment_throughout() {
         assert_eq!(
             cited(
                 "a.ts",
-                "/*\n  don't forget\n  @spec A-001\n*/ const s = \"\n// @spec A-002\n\";\n// @spec A-003\n"
+                "/*\n  don't forget\n  @spec A-001\n*/ const s = `\n// @spec A-002\n`;\n// @spec A-003\n"
             ),
             [(2, "A-001".to_owned()), (6, "A-003".to_owned())]
         );
