@@ -47,24 +47,7 @@ impl RepoRegistry {
         path: &str,
     ) -> Result<PathBuf, McpToolError> {
         let rel = Path::new(path);
-        if rel
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-        {
-            return Err(McpToolError::PathOutsideProject(format!(
-                "'{path}' must be relative to the project root, without '..'"
-            )));
-        }
-        // LID never reads hidden files (docs/project-layout.md §Ignore rules),
-        // and they are where secrets live: `.env`, `.git/config`, `.npmrc`.
-        if rel
-            .components()
-            .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')))
-        {
-            return Err(McpToolError::PathOutsideProject(format!(
-                "'{path}' is a hidden file or under a hidden directory"
-            )));
-        }
+        check_relative(path)?;
         let root = self.load(project_root).await?.root;
         let root = std::fs::canonicalize(&root)?;
         let file = std::fs::canonicalize(root.join(rel))?;
@@ -72,6 +55,44 @@ impl RepoRegistry {
             return Err(McpToolError::PathOutsideProject(path.to_owned()));
         }
         Ok(file)
+    }
+
+    /// Resolve `pattern`, a root-relative path or a glob with `*` and `**`,
+    /// to the files inside the project it names, under the same rules as
+    /// [`Self::resolve_file`]: hidden files and anything a symlink leads
+    /// out of the project to are never matched.
+    pub async fn resolve_glob(
+        &self,
+        project_root: &str,
+        pattern: &str,
+    ) -> Result<Vec<PathBuf>, McpToolError> {
+        check_relative(pattern)?;
+        if !pattern.contains(['*', '?', '[', '{']) {
+            return Ok(vec![self.resolve_file(project_root, pattern).await?]);
+        }
+        let root = self.load(project_root).await?.root;
+        let root = std::fs::canonicalize(&root)?;
+        let found = lid_core::junit::expand(&root, pattern)
+            .map_err(|e| McpToolError::InvalidInput(e.to_string()))?;
+        let mut files = Vec::new();
+        for file in found {
+            let Ok(file) = std::fs::canonicalize(&file) else {
+                continue;
+            };
+            let Ok(rel) = file.strip_prefix(&root) else {
+                continue;
+            };
+            if rel.components().any(|c| is_hidden(&c)) {
+                continue;
+            }
+            files.push(file);
+        }
+        if files.is_empty() {
+            return Err(McpToolError::InvalidInput(format!(
+                "no file in the project matches `{pattern}`"
+            )));
+        }
+        Ok(files)
     }
 
     /// Load the project at `root` after a write, returning why it no longer
@@ -82,4 +103,29 @@ impl RepoRegistry {
             .err()
             .map(|e| e.to_string())
     }
+}
+
+fn is_hidden(c: &Component<'_>) -> bool {
+    matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.'))
+}
+
+/// Refuse absolute paths, `..`, and hidden files or directories.
+fn check_relative(path: &str) -> Result<(), McpToolError> {
+    let rel = Path::new(path);
+    if rel
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(McpToolError::PathOutsideProject(format!(
+            "'{path}' must be relative to the project root, without '..'"
+        )));
+    }
+    // LID never reads hidden files (docs/project-layout.md §Ignore rules),
+    // and they are where secrets live: `.env`, `.git/config`, `.npmrc`.
+    if rel.components().any(|c| is_hidden(&c)) {
+        return Err(McpToolError::PathOutsideProject(format!(
+            "'{path}' is a hidden file or under a hidden directory"
+        )));
+    }
+    Ok(())
 }

@@ -22,3 +22,5 @@ prefix: CLI
 - [x] **CLI-021**: If lidc fix is not given --apply, then it shall leave every file unchanged.
 - [x] **CLI-022**: When lidc check is given --base with a git revision, it shall also report a lost-links warning for each spec that was implemented and cited by tests or code at that revision and now is uncited and either open, deferred or deleted, without changing the repository.
 - [x] **CLI-023**: If lidc check is given --base with a revision that does not name a commit, then it shall exit 2 with an error naming the revision.
+- [x] **CLI-024**: When lidc check is given --results with a JUnit XML path or glob, it shall also report the proven-coverage findings for the test cases those files record.
+- [x] **CLI-025**: If a --results pattern matches no file, or names a file that is not JUnit XML, then lidc check shall exit 2 with an error naming it.

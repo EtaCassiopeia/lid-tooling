@@ -52,3 +52,4 @@ prefix: MCP
 - [x] **MCP-065**: The lid_fix tool shall list the spec-marker changes that resolve current findings.
 - [x] **MCP-066**: If lid_fix is not given apply true, then it shall leave every file unchanged.
 - [x] **MCP-067**: When lid_check is given a base git revision, it shall add a lost-links warning for each spec that was implemented and cited at that revision and has since lost its marker or been deleted along with its last citation, and shall return an error result for a revision that does not name a commit.
+- [x] **MCP-068**: When lid_check is given results, paths or globs of JUnit XML files inside the project, it shall add the proven-coverage findings for the test cases they record, and shall return an error result for a pattern that matches no file or leads outside the project.

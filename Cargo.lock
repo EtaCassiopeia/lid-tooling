@@ -828,6 +828,7 @@ version = "0.5.0"
 dependencies = [
  "chrono",
  "dashmap 6.2.1",
+ "globset",
  "ignore",
  "petgraph",
  "proptest",

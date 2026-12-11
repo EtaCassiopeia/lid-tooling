@@ -67,7 +67,7 @@ The file formats are described in [Project layout](project-layout.md).
 Runs the coherence checks and reports what it finds.
 
 ```sh
-lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --no-baseline | --write-baseline FILE] [--base REV]
+lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --no-baseline | --write-baseline FILE] [--base REV] [--results GLOB]...
 ```
 
 | Flag | Default | Meaning |
@@ -78,12 +78,13 @@ lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | 
 | `--no-baseline` | | Ignore `settings.baseline` and report every finding. |
 | `--write-baseline FILE` | none | Record the current findings (after `--only`) in `FILE`, replacing it, and exit 0. |
 | `--base REV` | none | Also compare with the project at git revision `REV` and report [lost links](#guarding-against-lost-links) as `lost-links` warnings. |
+| `--results GLOB` | none | Read JUnit XML test results (a path, or a glob with `*` and `**`, relative to the working directory; repeatable) and report [unproven coverage](#proving-coverage-with-test-results) as `proven-coverage` findings. |
 
-14 of the 17 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
+14 of the 18 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
 
-`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`, `lost-links`
+`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`, `lost-links`, `proven-coverage`
 
-`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`. [`lost-links`](checks.md#lost-links) reports only with `--base`.
+`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`. [`lost-links`](checks.md#lost-links) reports only with `--base`, and [`proven-coverage`](checks.md#proven-coverage) only with `--results`.
 
 Text output groups findings by severity, errors first. Each finding shows the location, the check ID, the message and, after `→`, a suggested fix:
 
@@ -193,6 +194,24 @@ record the ones you accept. They are added to the checks `--only` selects.
 The revision is read with `git archive`, so the repository, its index and its worktrees are not changed. The project
 may sit in a subdirectory of the repository. A revision that does not name a commit, a project outside a git
 repository, or a revision without the project is an error (exit 2).
+
+### Proving coverage with test results
+
+`coverage` accepts a spec once a test file cites it, even when that test is skipped, never runs, or fails. `--results`
+reads the JUnit XML reports your test runner wrote and checks each `[x]` spec against them:
+
+```sh
+pytest --junitxml=reports/unit.xml
+lidc check --results 'reports/**/*.xml'
+```
+
+A test case belongs to a cited test file when its `file` attribute is the file's path (or a `/`-bounded suffix of it),
+or, when it has no `file`, when its `classname` with `.` and `::` read as `/` ends the file's path without its
+extension, as surefire writes `com.example.AuthTest` for `src/test/java/com/example/AuthTest.java`. For each `[x]` spec
+a test cites, a failing case in one of its test files is a [`proven-coverage`](checks.md#proven-coverage) error; no
+matching case, or only skipped ones, is a warning; a passing case proves it. The findings are added to the checks
+`--only` selects and go through baselines and `--fail-on` like any other. Quote a glob so the shell does not expand it.
+A pattern that matches no file, or a file that is not JUnit XML, is an error (exit 2).
 
 ## lidc status
 
@@ -366,6 +385,7 @@ Exit 2 covers:
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
 - a `--baseline` file that cannot be read or is not a version 1 baseline;
 - a `--base` revision that does not name a commit or has no LID project at the same path, a project outside a git repository, or `git` not on PATH;
+- a `--results` pattern that matches no file, or a results file that cannot be read or holds no JUnit test case;
 - for the query commands, an unknown segment, check or status, an invalid spec ID, or an undefined ID given to `specs`;
 - `init` in a directory that already has a LID project, or with an invalid `--segment` or `--spec-prefix`.
 

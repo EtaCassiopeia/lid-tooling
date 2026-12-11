@@ -1109,3 +1109,109 @@ fn base_with_an_unknown_revision_exits_2() {
     let message = v["error"]["message"].as_str().unwrap();
     assert!(message.contains("unknown revision `no-such-branch`"), "{v}");
 }
+
+/// A project with three implemented specs, each cited from its own test
+/// file, and a JUnit report under `reports/` in which AUTH-001's test
+/// passes, AUTH-002's fails and AUTH-003's has no result.
+fn project_with_results(root: &Path) {
+    make_minimal_repo(root, "");
+    fs::write(
+        root.join("docs/intent/auth/auth-specs.md"),
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [x] **AUTH-002**: ok.\n- [x] **AUTH-003**: ok.\n",
+    )
+    .unwrap();
+    fs::write(root.join("tests/auth.test.ts"), "// @spec AUTH-001\n").unwrap();
+    fs::write(root.join("tests/session.test.ts"), "// @spec AUTH-002\n").unwrap();
+    fs::write(root.join("tests/expiry.test.ts"), "// @spec AUTH-003\n").unwrap();
+    fs::create_dir_all(root.join("reports/unit")).unwrap();
+    fs::write(
+        root.join("reports/unit/junit.xml"),
+        r#"<?xml version="1.0"?>
+<testsuites><testsuite name="unit">
+  <testcase name="logs in" classname="auth" file="./tests/auth.test.ts"/>
+  <testcase name="keeps &quot;session&quot;" file="tests/session.test.ts"><failure message="expected 1"/></testcase>
+</testsuite></testsuites>
+"#,
+    )
+    .unwrap();
+}
+
+// @spec CLI-024, CORE-027, CORE-028
+#[test]
+fn results_prove_pass_and_report_failing_and_unrun_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project_with_results(root);
+
+    // Without --results, coverage accepts all three.
+    let (code, v) = check_with(root, &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0, "{v}");
+
+    // The glob is read from the working directory.
+    let out = Command::cargo_bin("lidc")
+        .unwrap()
+        .current_dir(root)
+        .args(["--json", "check", "--results", "reports/**/*.xml"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a failing test is an error: {v}"
+    );
+    let got: Vec<(&str, &str, &str, u64)> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            assert_eq!(f["check"], "proven-coverage", "{v}");
+            (
+                f["spec"].as_str().unwrap(),
+                f["severity"].as_str().unwrap(),
+                f["message"].as_str().unwrap(),
+                f["location"]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "AUTH-002",
+                "error",
+                "spec `AUTH-002`: a test in tests/session.test.ts fails (keeps \"session\")",
+                4
+            ),
+            (
+                "AUTH-003",
+                "warning",
+                "spec `AUTH-003`: no test result covers its test citations in tests/expiry.test.ts (no result names these files)",
+                5
+            ),
+        ],
+        "{v}"
+    );
+}
+
+// @spec CLI-025
+#[test]
+fn results_matching_nothing_or_not_junit_exit_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project_with_results(root);
+    fs::write(root.join("reports/notes.txt"), "not a report\n").unwrap();
+
+    let pattern = format!("{}/reports/*.json", root.display());
+    let (code, v) = check_with(root, &["--results", &pattern]);
+    assert_eq!(code, Some(2), "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("no file matches"), "{v}");
+
+    let file = root.join("reports/notes.txt");
+    let (code, v) = check_with(root, &["--results", file.to_str().unwrap()]);
+    assert_eq!(code, Some(2), "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("not a JUnit XML report"), "{v}");
+}

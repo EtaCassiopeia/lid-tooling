@@ -22,6 +22,7 @@ pub mod lost_links;
 pub mod misplaced_ears;
 pub mod orphans;
 pub mod path_coherent_prefix;
+pub mod proven_coverage;
 pub mod references;
 pub mod reverse_orphan;
 pub mod schema;
@@ -40,6 +41,7 @@ pub use lost_links::LostLinksCheck;
 pub use misplaced_ears::MisplacedEarsCheck;
 pub use orphans::OrphanCheck;
 pub use path_coherent_prefix::{PathCoherentPrefixCheck, derive_prefix};
+pub use proven_coverage::ProvenCoverageCheck;
 pub use references::ReferenceCoherenceCheck;
 pub use reverse_orphan::ReverseOrphanCheck;
 pub use schema::SchemaCheck;
@@ -82,6 +84,7 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         Box::new(EarsLintCheck),
         Box::new(CodeCoverageCheck),
         Box::new(LostLinksCheck),
+        Box::new(ProvenCoverageCheck),
     ]
 }
 
@@ -116,6 +119,7 @@ pub enum CheckId {
     EarsLint,
     CodeCoverage,
     LostLinks,
+    ProvenCoverage,
 }
 
 impl CheckId {
@@ -142,6 +146,7 @@ impl CheckId {
             Self::EarsLint => "ears-lint",
             Self::CodeCoverage => "code-coverage",
             Self::LostLinks => "lost-links",
+            Self::ProvenCoverage => "proven-coverage",
         }
     }
 
@@ -149,7 +154,10 @@ impl CheckId {
     /// parameter or `settings.checks`, and never by default.
     #[must_use]
     pub const fn is_opt_in(self) -> bool {
-        matches!(self, Self::EarsLint | Self::CodeCoverage | Self::LostLinks)
+        matches!(
+            self,
+            Self::EarsLint | Self::CodeCoverage | Self::LostLinks | Self::ProvenCoverage
+        )
     }
 }
 
@@ -180,6 +188,7 @@ impl std::str::FromStr for CheckId {
             Self::EarsLint,
             Self::CodeCoverage,
             Self::LostLinks,
+            Self::ProvenCoverage,
         ] {
             if id.as_str() == s {
                 return Ok(id);
@@ -453,6 +462,7 @@ mod tests {
             CheckId::EarsLint,
             CheckId::CodeCoverage,
             CheckId::LostLinks,
+            CheckId::ProvenCoverage,
         ] {
             let serde_form = serde_json::to_string(&id).unwrap();
             let serde_form = serde_form.trim_matches('"');
@@ -485,6 +495,7 @@ mod tests {
             CheckId::EarsLint,
             CheckId::CodeCoverage,
             CheckId::LostLinks,
+            CheckId::ProvenCoverage,
         ] {
             let back: CheckId = id.as_str().parse().unwrap();
             assert_eq!(back, id);
