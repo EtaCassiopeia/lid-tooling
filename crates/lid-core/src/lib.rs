@@ -7,6 +7,7 @@
 //! See <https://github.com/jszmajda/lid> for the methodology this crate
 //! supports.
 
+pub mod baseline;
 pub mod checks;
 pub mod edit;
 pub mod error;

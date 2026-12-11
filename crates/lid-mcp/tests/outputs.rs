@@ -382,3 +382,58 @@ async fn impact_and_check_resources() {
     assert!(text.starts_with("# `coverage`"), "{text}");
     assert!(text.contains("**Fix:**"), "{text}");
 }
+
+// @spec MCP-064
+#[tokio::test]
+async fn check_leaves_out_what_a_baseline_records() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    write(dir.path(), "tests/ghost.rs", "// @spec AUTH-999\n");
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+    let checks = json!(["reverse-orphan"]);
+    let all = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": checks}),
+    )
+    .await;
+    assert_eq!(all["errors"], 1, "{all}");
+
+    // A baseline recording that orphan, in the file format lidc writes.
+    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let findings: Vec<_> = lid_core::checks::default_checks()
+        .iter()
+        .filter(|c| c.id() == lid_core::CheckId::ReverseOrphan)
+        .flat_map(|c| c.run(&repo))
+        .collect();
+    let baseline = lid_core::baseline::Baseline::from_findings(&findings, &repo.root);
+    write(
+        dir.path(),
+        "lid-baseline.json",
+        &baseline.to_json().unwrap(),
+    );
+    write(dir.path(), "tests/ghost2.rs", "// @spec AUTH-998\n");
+
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": checks, "baseline": "lid-baseline.json"}),
+    )
+    .await;
+    assert_eq!(v["errors"], 1, "{v}");
+    assert_eq!(v["findings"][0]["spec"], "AUTH-998", "{v}");
+    assert_eq!(v["baseline"]["baselined"], 1, "{v}");
+
+    let r = raw(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "baseline": "../outside.json"}),
+    )
+    .await;
+    assert_eq!(
+        r.is_error,
+        Some(true),
+        "a baseline outside the root was read"
+    );
+}

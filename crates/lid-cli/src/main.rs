@@ -20,6 +20,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
+use lid_core::baseline::Baseline;
 use lid_core::model::{DecisionScope, SpecStatus};
 use lid_core::{CheckId, LidError, LidRepo, Severity, checks};
 
@@ -105,6 +106,17 @@ struct CheckArgs {
     /// One of `error` (default), `warning`, or `info`.
     #[arg(long, default_value = "error")]
     fail_on: String,
+
+    /// Report, and fail on, only findings not recorded in this baseline
+    /// file. The report says how many were baselined, and how many recorded
+    /// findings no longer occur.
+    #[arg(long, value_name = "FILE", conflicts_with = "write_baseline")]
+    baseline: Option<PathBuf>,
+
+    /// Record the current findings (after `--only`) in this baseline file,
+    /// replacing it, and exit 0.
+    #[arg(long, value_name = "FILE")]
+    write_baseline: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -366,13 +378,63 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
         findings.extend(check.run(&repo));
     }
 
+    if let Some(path) = &args.write_baseline {
+        let baseline = Baseline::from_findings(&findings, &repo.root);
+        let text = baseline.to_json().context("rendering the baseline")?;
+        lid_core::edit::atomic_write(path, &text)
+            .with_context(|| format!("writing baseline {}", path.display()))?;
+        if as_json {
+            println!(
+                "{}",
+                serde_json::json!({"baseline": {"path": path, "findings": findings.len()}})
+            );
+        } else {
+            println!(
+                "Wrote a baseline of {} findings to {}",
+                findings.len(),
+                path.display()
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut summary = None;
+    if let Some(path) = &args.baseline {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("reading baseline {}", path.display()))?;
+        let baseline = Baseline::parse(&text)
+            .with_context(|| format!("reading baseline {}", path.display()))?;
+        let split = baseline.split(findings, &repo.root);
+        findings = split.new;
+        summary = Some(json::BaselineSummary {
+            path: path.clone(),
+            baselined: split.baselined,
+            resolved: split.resolved,
+        });
+    }
+
     if as_json {
-        let rendered = json::render(&findings).context("rendering JSON report")?;
+        let rendered =
+            json::render(&findings, summary.as_ref()).context("rendering JSON report")?;
         println!("{rendered}");
     } else {
         let opts = RenderOptions::from_stdout();
         let rendered = markdown::render(&repo, &findings, opts);
         print!("{rendered}");
+        if let Some(b) = &summary {
+            println!(
+                "baseline {}: {} findings baselined, {} recorded findings no longer occur",
+                b.path.display(),
+                b.baselined,
+                b.resolved
+            );
+            if b.resolved > 0 {
+                println!(
+                    "run `lidc check --write-baseline {}` to shrink it",
+                    b.path.display()
+                );
+            }
+        }
     }
 
     let any_at_or_above = findings.iter().any(|f| f.severity >= fail_threshold);

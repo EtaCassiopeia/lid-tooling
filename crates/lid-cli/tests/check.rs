@@ -879,3 +879,85 @@ fn a_load_error_names_its_cause_once() {
         assert!(text.contains("line 3"), "{text}");
     }
 }
+
+fn check_with(root: &Path, extra: &[&str]) -> (Option<i32>, serde_json::Value) {
+    let out = Command::cargo_bin("lidc")
+        .unwrap()
+        .arg("--root")
+        .arg(root)
+        .args(["--json", "check"])
+        .args(extra)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        serde_json::from_slice(&out.stdout).unwrap(),
+    )
+}
+
+// @spec CLI-019
+#[test]
+fn a_baseline_gates_only_on_new_findings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    make_minimal_repo(root, "");
+    fs::write(root.join("src.ts"), "// @spec AUTH-404\n").unwrap();
+    let baseline = root.join("lid-baseline.json");
+    let b = baseline.to_str().unwrap();
+
+    let (code, v) = check_with(root, &["--write-baseline", b]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["baseline"]["findings"], 1, "{v}");
+
+    // The recorded orphan moves down a line: still baselined.
+    fs::write(root.join("src.ts"), "\n// @spec AUTH-404\n").unwrap();
+    let (code, v) = check_with(root, &["--baseline", b]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0, "{v}");
+    assert_eq!(
+        (&v["baseline"]["baselined"], &v["baseline"]["resolved"]),
+        (&serde_json::json!(1), &serde_json::json!(0)),
+        "{v}"
+    );
+
+    // A new orphan fails the gate on its own.
+    fs::write(root.join("other.ts"), "// @spec AUTH-405\n").unwrap();
+    let (code, v) = check_with(root, &["--baseline", b]);
+    assert_eq!(code, Some(1), "{v}");
+    let specs: Vec<&str> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["spec"].as_str())
+        .collect();
+    assert_eq!(specs, ["AUTH-405"], "{v}");
+
+    // Fixing the recorded one shows the baseline can shrink.
+    fs::remove_file(root.join("src.ts")).unwrap();
+    fs::remove_file(root.join("other.ts")).unwrap();
+    let (code, v) = check_with(root, &["--baseline", b]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["baseline"]["resolved"], 1, "{v}");
+}
+
+#[test]
+fn an_unreadable_baseline_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    make_minimal_repo(dir.path(), "");
+    let bad = dir.path().join("lid-baseline.json");
+    fs::write(&bad, "{\"version\": 9, \"findings\": []}").unwrap();
+
+    let (code, v) = check_with(dir.path(), &["--baseline", bad.to_str().unwrap()]);
+
+    assert_eq!(code, Some(2), "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("version 9"),
+        "{v}"
+    );
+    let missing = dir.path().join("nope.json");
+    let (code, _) = check_with(dir.path(), &["--baseline", missing.to_str().unwrap()]);
+    assert_eq!(code, Some(2));
+}

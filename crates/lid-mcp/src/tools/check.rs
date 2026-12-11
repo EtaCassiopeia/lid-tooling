@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use lid_core::baseline::Baseline;
 use lid_core::checks::{self, CheckId};
 use rmcp::model::ErrorData;
 use schemars::JsonSchema;
@@ -17,6 +18,11 @@ pub struct CheckInput {
     /// unknown ID is an error.
     #[serde(default)]
     pub checks: Vec<String>,
+    /// Optional baseline file, relative to the project root, as
+    /// `lidc check --write-baseline` writes it. The findings it records are
+    /// left out of `findings` and the counts; `baseline` says how many.
+    #[serde(default)]
+    pub baseline: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,7 +55,18 @@ struct CheckOutput {
     errors: usize,
     warnings: usize,
     infos: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline: Option<BaselineOutput>,
     findings: Vec<FindingSummary>,
+}
+
+#[derive(Debug, Serialize)]
+struct BaselineOutput {
+    path: String,
+    /// Findings the baseline covered, left out of `findings`.
+    baselined: usize,
+    /// Recorded findings that no longer occur.
+    resolved: usize,
 }
 
 pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<String, ErrorData> {
@@ -65,8 +82,26 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         })?;
         filter.insert(id);
     }
+    let baseline = match &input.baseline {
+        Some(rel) if !rel.is_empty() => {
+            let file = registry
+                .resolve_file(&input.project_root, rel)
+                .await
+                .map_err(ErrorData::from)?;
+            let text = tokio::fs::read_to_string(&file)
+                .await
+                .map_err(McpToolError::Io)
+                .map_err(ErrorData::from)?;
+            let parsed = Baseline::parse(&text).map_err(|e| {
+                ErrorData::from(McpToolError::InvalidInput(format!("baseline {rel}: {e}")))
+            })?;
+            Some((rel.clone(), parsed))
+        }
+        _ => None,
+    };
+    let root_path = repo.root.clone();
     let root = repo.root.to_string_lossy().into_owned();
-    let findings = tokio::task::spawn_blocking(move || {
+    let mut findings = tokio::task::spawn_blocking(move || {
         let mut all = Vec::new();
         for check in checks::default_checks() {
             if !filter.is_empty() && !filter.contains(&check.id()) {
@@ -78,6 +113,16 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
     })
     .await
     .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+
+    let baseline = baseline.map(|(path, b)| {
+        let split = b.split(std::mem::take(&mut findings), &root_path);
+        findings = split.new;
+        BaselineOutput {
+            path,
+            baselined: split.baselined,
+            resolved: split.resolved,
+        }
+    });
 
     let errors = findings
         .iter()
@@ -123,6 +168,7 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         errors,
         warnings,
         infos,
+        baseline,
         findings: summaries,
     };
     serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
