@@ -39,29 +39,19 @@ pub fn load_from_str(content: &str, source_path: &Path) -> Result<ArrowIndex> {
     };
     let mut value: Value = serde_yaml_ng::from_str(content).map_err(located)?;
     let problems = repair(&mut value);
-    match serde_yaml_ng::from_value::<ArrowIndex>(value) {
-        Ok(mut index) => {
-            index.problems = problems;
-            Ok(index)
-        }
-        // Parse the text again for the error: it carries the line and column
-        // that a parse of the repaired value would lose. The text may fail
-        // first on something the repair fixed, so only the same error counts.
-        Err(e) => {
-            let message = e.to_string();
-            Err(serde_yaml_ng::from_str::<ArrowIndex>(content)
-                .err()
-                .filter(|orig| orig.to_string().contains(&message))
-                .map_or_else(|| located(e), located))
-        }
-    }
+    // The data comes from the text: a parsed `Value` would turn an unquoted
+    // `audited_sha: 8527123` into a number, and lose the error's line.
+    let mut index: ArrowIndex = serde_yaml_ng::from_str(content).map_err(located)?;
+    index.problems = problems;
+    Ok(index)
 }
 
 const STATUSES: [&str; 9] = [
     "UNMAPPED", "MAPPED", "AUDITED", "OK", "PARTIAL", "BROKEN", "STALE", "OBSOLETE", "MERGED",
 ];
 
-/// Repair what would otherwise refuse the whole index, recording each repair:
+/// Find what the lenient fields of [`ArrowIndex`] repair, so each repair is
+/// reported. The rules here and there must agree:
 ///
 /// - `taxonomy.<cluster>: standalone` is a single-segment cluster (upstream
 ///   LID's index schema) and becomes `[<cluster>]`;
@@ -273,6 +263,45 @@ arrows:
         let text = err.to_string();
         assert!(text.contains("expected a sequence"), "{text}");
         assert!(!text.contains("BOGUS"), "{text}");
+    }
+
+    #[test]
+    fn scalars_that_look_like_numbers_keep_their_text() {
+        for sha in ["8527123", "1234e56", "0012345"] {
+            let idx = parse(&format!(
+                "schema_version: 2\narrows:\n  auth:\n    status: OK\n    detail: auth.md\n    audited_sha: {sha}\n    next: 12\n"
+            ))
+            .unwrap();
+            let auth = &idx.arrows[&SegmentId::parse("auth").unwrap()];
+            assert_eq!(auth.audited_sha.as_ref().unwrap().as_str(), sha);
+            assert_eq!(auth.next.as_deref(), Some("12"));
+            assert!(idx.problems.is_empty(), "{:?}", idx.problems);
+        }
+    }
+
+    #[test]
+    fn the_data_and_the_reported_repairs_agree() {
+        let idx = parse(
+            "schema_version: 2\ntaxonomy:\n  core: [auth]\n  solo: standalone\n  empty:\n  mixed: [auth, Bad]\n  odd: 3\narrows:\n  auth:\n    status: ok\n    detail: auth.md\n    audited_sha: 8527123\n  solo:\n    status: {x: 1}\n    detail: solo.md\n",
+        )
+        .unwrap();
+        let st = |s: &str| idx.arrows[&SegmentId::parse(s).unwrap()].status;
+        assert_eq!(
+            (st("auth"), st("solo")),
+            (Status::Unmapped, Status::Unmapped)
+        );
+        let clusters: Vec<&str> = idx.taxonomy.keys().map(String::as_str).collect();
+        assert_eq!(clusters, ["core", "empty", "solo"]);
+        let keys: Vec<&str> = idx.problems.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "taxonomy.mixed",
+                "taxonomy.odd",
+                "arrows.auth.status",
+                "arrows.solo.status"
+            ]
+        );
     }
 
     #[test]
