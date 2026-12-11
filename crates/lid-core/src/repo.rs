@@ -709,6 +709,7 @@ arrows:
             matches!(err, LidError::UnsupportedSchemaVersion { found: 1, .. }),
             "got {err:?}"
         );
+        assert!(err.to_string().contains("/update-lid"), "{err}");
     }
 
     #[test]

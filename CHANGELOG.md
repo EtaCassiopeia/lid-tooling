@@ -33,6 +33,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- A `schema_version: 1` project is still refused, and the error now says why (the old `docs/llds/` and
+  `docs/specs/` layout) and how to migrate (LID's `/update-lid`), in `lidc`, `lid-mcp` and `lid-lsp`.
 - `lid_find_spec_references` rejects an invalid spec ID instead of returning no citations.
 - `lid_next_spec_id` requires the segment to be registered in `index.yaml`.
 - An `index.yaml` with a bad value still loads. An unknown or missing segment `status` is read as `UNMAPPED` and a
