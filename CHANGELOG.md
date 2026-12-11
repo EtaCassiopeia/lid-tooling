@@ -6,6 +6,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A `@spec` on a line inside a string that spans lines (`"""…"""`, a Rust raw string, a `"…"` string left open where
+  the language allows it, a Go or JavaScript `` `…` `` string, following `${…}` and regex literals) is no longer read
+  as a citation. A `# @spec` line in a Python docstring still cites, as before, and every line of a `/* … */`
+  comment counts whether or not it starts with `*`. Editor highlighting follows the same rule.
+
 ## [0.5.0]
 
 ### Security

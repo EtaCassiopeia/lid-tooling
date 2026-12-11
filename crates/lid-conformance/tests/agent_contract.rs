@@ -897,6 +897,35 @@ fn core_raw_string_mentions_are_not_citations() {
     );
 }
 
+// @spec CORE-018
+#[test]
+fn core_mentions_inside_multi_line_strings_are_not_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    write(
+        dir.path(),
+        "tests/fixture.rs",
+        "#[test]\nfn t() {\n    let s = \"\\\n// @spec TASK-404\n\";\n    // @spec TASK-001\n    assert!(!s.is_empty());\n}\n",
+    );
+    write(
+        dir.path(),
+        "tests/demo.kt",
+        "val demo = \"\"\"\n    // @spec TASK-405\n\"\"\"\n",
+    );
+    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let ids: Vec<&str> = repo
+        .citations
+        .iter()
+        .filter(|c| c.file.ends_with("fixture.rs") || c.file.ends_with("demo.kt"))
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["TASK-001"],
+        "multi-line string text was read as a citation"
+    );
+}
+
 // @spec CORE-013
 #[test]
 fn core_nested_project_is_not_scanned() {

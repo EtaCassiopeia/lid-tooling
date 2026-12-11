@@ -2,7 +2,7 @@
 //! same parsers the checks use.
 //!
 //! - In every document, each `@spec` keyword is a `keyword` and each ID
-//!   cited after it a `type`, found with `find_citation_lists_in_source_line`
+//!   cited after it a `type`, found with `find_citation_lists_in_source_text`
 //!   (as the source scanner does, so the editor shows exactly what the checks
 //!   count: in a source file only a mention inside a comment, and in a JSON
 //!   file none).
@@ -24,7 +24,7 @@ use std::path::Path;
 use super::position::byte_range_to_lsp_range;
 use lid_core::parse::markdown::spec_line_matches;
 use lid_core::parse::source::{
-    find_citation_lists_in_source_line, find_spec_ids_citations, is_json,
+    find_citation_lists_in_source_text, find_spec_ids_citations, is_json,
 };
 use tower_lsp::lsp_types::{
     Range, SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens,
@@ -85,12 +85,10 @@ fn tokens_for(path: &Path, text: &str, spec_buffer: bool) -> Vec<RawToken> {
             mods,
         });
     };
-    for (idx, line) in lines.iter().enumerate() {
-        for list in find_citation_lists_in_source_line(path, line) {
-            push(idx, &list.keyword, KEYWORD, LID_SPEC);
-            for c in &list.ids {
-                push(idx, &c.byte_range, TYPE, LID_SPEC);
-            }
+    for (idx, list) in find_citation_lists_in_source_text(path, text) {
+        push(idx, &list.keyword, KEYWORD, LID_SPEC);
+        for c in &list.ids {
+            push(idx, &c.byte_range, TYPE, LID_SPEC);
         }
     }
     if is_json(path) {

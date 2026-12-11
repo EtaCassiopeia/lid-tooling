@@ -251,10 +251,11 @@ pub fn find_citations_in_text(path: &Path, text: &str) -> Vec<TextCitation> {
         return find_spec_ids_citations(text);
     }
     let syntax = comment_syntax_for(path);
+    let mut carry = Carry::Code;
     text.lines()
         .enumerate()
         .flat_map(|(line, l)| {
-            citation_lists_with(l, syntax)
+            citation_lists_carried(l, syntax, &mut carry)
                 .into_iter()
                 .flat_map(|list| list.ids)
                 .map(move |c| TextCitation {
@@ -413,6 +414,26 @@ pub fn find_citation_lists_in_source_line(path: &Path, line: &str) -> Vec<Citati
     citation_lists_with(line, comment_syntax_for(path))
 }
 
+/// Every citation list in `text`, the content of the file at `path`, with
+/// its 0-based line: [`find_citation_lists_in_source_line`] on each line,
+/// following strings and block comments that span lines.
+#[must_use]
+pub fn find_citation_lists_in_source_text(path: &Path, text: &str) -> Vec<(usize, CitationList)> {
+    if is_json(path) {
+        return Vec::new();
+    }
+    let syntax = comment_syntax_for(path);
+    let mut carry = Carry::Code;
+    text.lines()
+        .enumerate()
+        .flat_map(|(line, l)| {
+            citation_lists_carried(l, syntax, &mut carry)
+                .into_iter()
+                .map(move |list| (line, list))
+        })
+        .collect()
+}
+
 /// [`find_citations_in_line`] for a line of the file at `path`, with the
 /// comment rule of [`find_citation_lists_in_source_line`].
 #[must_use]
@@ -424,14 +445,26 @@ pub fn find_citations_in_source_line(path: &Path, line: &str) -> Vec<LineCitatio
 }
 
 fn citation_lists_with(line: &str, syntax: Option<&CommentSyntax>) -> Vec<CitationList> {
-    let lists = find_citation_lists_in_line(line);
+    citation_lists_carried(line, syntax, &mut Carry::Code)
+}
+
+/// [`citation_lists_with`] for a line that starts in state `carry`, leaving
+/// in `carry` the state the line ends in.
+fn citation_lists_carried(
+    line: &str,
+    syntax: Option<&CommentSyntax>,
+    carry: &mut Carry,
+) -> Vec<CitationList> {
     let Some(syntax) = syntax else {
-        return lists;
+        return find_citation_lists_in_line(line);
     };
+    // The state must advance on every line, cited or not.
+    let start = comment_start_carried(line, syntax, carry);
+    let lists = find_citation_lists_in_line(line);
     if lists.is_empty() {
         return lists;
     }
-    let Some(start) = comment_start(line, syntax) else {
+    let Some(start) = start else {
         return Vec::new();
     };
     let spans = code_spans(&line[start..]);
@@ -510,6 +543,9 @@ struct CommentSyntax {
     /// Rust raw strings (`r"…"`, `r#"…"#`, `br#"…"#`): no escapes, and
     /// closed only by a `"` followed by as many `#` as opened them.
     raw_strings: bool,
+    /// `"""` (and `'''` where `'` delimits strings) opens a string that
+    /// only the same triple closes: Python, Kotlin, Scala, Swift, Java, Groovy.
+    triple_quotes: bool,
 }
 
 static C_LIKE: CommentSyntax = CommentSyntax {
@@ -517,6 +553,7 @@ static C_LIKE: CommentSyntax = CommentSyntax {
     block_comments: true,
     single_quote: SingleQuote::CharLiteral,
     raw_strings: false,
+    triple_quotes: true,
 };
 
 static RUST: CommentSyntax = CommentSyntax {
@@ -524,6 +561,7 @@ static RUST: CommentSyntax = CommentSyntax {
     block_comments: true,
     single_quote: SingleQuote::CharLiteral,
     raw_strings: true,
+    triple_quotes: false,
 };
 
 static JS_LIKE: CommentSyntax = CommentSyntax {
@@ -531,6 +569,7 @@ static JS_LIKE: CommentSyntax = CommentSyntax {
     block_comments: true,
     single_quote: SingleQuote::String,
     raw_strings: false,
+    triple_quotes: true,
 };
 
 static HASH: CommentSyntax = CommentSyntax {
@@ -538,6 +577,7 @@ static HASH: CommentSyntax = CommentSyntax {
     block_comments: false,
     single_quote: SingleQuote::String,
     raw_strings: false,
+    triple_quotes: true,
 };
 
 static ZIG: CommentSyntax = CommentSyntax {
@@ -545,6 +585,7 @@ static ZIG: CommentSyntax = CommentSyntax {
     block_comments: false,
     single_quote: SingleQuote::CharLiteral,
     raw_strings: false,
+    triple_quotes: false,
 };
 
 static PHP: CommentSyntax = CommentSyntax {
@@ -552,6 +593,7 @@ static PHP: CommentSyntax = CommentSyntax {
     block_comments: true,
     single_quote: SingleQuote::String,
     raw_strings: false,
+    triple_quotes: false,
 };
 
 static HCL: CommentSyntax = CommentSyntax {
@@ -559,6 +601,7 @@ static HCL: CommentSyntax = CommentSyntax {
     block_comments: true,
     single_quote: SingleQuote::String,
     raw_strings: false,
+    triple_quotes: false,
 };
 
 static SQL: CommentSyntax = CommentSyntax {
@@ -566,6 +609,7 @@ static SQL: CommentSyntax = CommentSyntax {
     block_comments: true,
     single_quote: SingleQuote::String,
     raw_strings: false,
+    triple_quotes: false,
 };
 
 static LUA: CommentSyntax = CommentSyntax {
@@ -573,6 +617,7 @@ static LUA: CommentSyntax = CommentSyntax {
     block_comments: false,
     single_quote: SingleQuote::String,
     raw_strings: false,
+    triple_quotes: false,
 };
 
 /// `'` as char literal keeps primes (`x'`) from opening a string.
@@ -581,6 +626,7 @@ static HASKELL: CommentSyntax = CommentSyntax {
     block_comments: false,
     single_quote: SingleQuote::CharLiteral,
     raw_strings: false,
+    triple_quotes: false,
 };
 
 static LISP: CommentSyntax = CommentSyntax {
@@ -588,6 +634,7 @@ static LISP: CommentSyntax = CommentSyntax {
     block_comments: false,
     single_quote: SingleQuote::Plain,
     raw_strings: false,
+    triple_quotes: false,
 };
 
 /// Comment syntax by extension. This table is also the list of code
@@ -613,74 +660,175 @@ fn comment_syntax_for(path: &Path) -> Option<&'static CommentSyntax> {
     }
 }
 
+/// What a line leaves open for the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Carry {
+    #[default]
+    Code,
+    /// Inside a `"` or `` ` `` string. A `'` string ends at the line end:
+    /// an apostrophe in a heredoc or in prose must not swallow what follows.
+    Quote(u8),
+    /// Inside a `"""` or `'''` string.
+    Triple(u8),
+    /// Inside a Rust raw string opened with this many `#`.
+    Raw(usize),
+    /// Inside a `/* */` comment.
+    Block,
+}
+
 /// Byte offset where the comment on `line` starts, if it has one: the
 /// first opener outside a string literal. A string still open at the end
 /// of the line swallows the rest of it.
+#[cfg(test)]
 fn comment_start(line: &str, syntax: &CommentSyntax) -> Option<usize> {
-    if syntax.block_comments {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('*') && !trimmed.starts_with("*/") {
-            return Some(line.len() - trimmed.len());
-        }
-    }
+    comment_start_carried(line, syntax, &mut Carry::Code)
+}
+
+/// [`comment_start`] for a line that starts in state `carry`, leaving in
+/// `carry` the state the line ends in.
+fn comment_start_carried(line: &str, syntax: &CommentSyntax, carry: &mut Carry) -> Option<usize> {
     let bytes = line.as_bytes();
-    let mut open_quote: Option<u8> = None;
-    let mut i = 0;
+    let from = match *carry {
+        Carry::Code => {
+            if syntax.block_comments {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with('*') && !trimmed.starts_with("*/") {
+                    return Some(line.len() - trimmed.len());
+                }
+            }
+            0
+        }
+        Carry::Block => {
+            // The whole line is comment up to the close; what follows it
+            // only matters for the state the line ends in.
+            if let Some(k) = find(bytes, 0, b"*/") {
+                *carry = Carry::Code;
+                let _ = scan_code(bytes, k + 2, syntax, carry);
+            }
+            return Some(0);
+        }
+        Carry::Quote(q) => string_end(bytes, 0, q)?,
+        Carry::Triple(q) => find(bytes, 0, &[q, q, q])? + 3,
+        Carry::Raw(hashes) => raw_string_close(bytes, 0, hashes)?,
+    };
+    *carry = Carry::Code;
+    scan_code(bytes, from, syntax, carry)
+}
+
+/// The first comment opener in `bytes[from..]`, outside strings, setting
+/// `carry` to what is still open at the end of the line.
+fn scan_code(
+    bytes: &[u8],
+    from: usize,
+    syntax: &CommentSyntax,
+    carry: &mut Carry,
+) -> Option<usize> {
+    let mut i = from;
     while i < bytes.len() {
         let b = bytes[i];
-        if let Some(q) = open_quote {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == q {
-                open_quote = None;
-            }
-            i += 1;
-            continue;
-        }
         // Byte-wise: `i` may sit inside a multi-byte character here.
         let rest = &bytes[i..];
         if syntax
             .line_openers
             .iter()
             .any(|o| rest.starts_with(o.as_bytes()))
-            || (syntax.block_comments && rest.starts_with(b"/*"))
         {
             return Some(i);
         }
+        if syntax.block_comments && rest.starts_with(b"/*") {
+            if let Some(k) = find(bytes, i + 2, b"*/") {
+                let _ = scan_code(bytes, k + 2, syntax, carry);
+            } else {
+                *carry = Carry::Block;
+            }
+            return Some(i);
+        }
         if syntax.raw_strings
-            && let Some(len) = raw_string_len(bytes, i)
+            && let Some((body, hashes)) = raw_string_open(bytes, i)
         {
-            i += len;
+            let Some(end) = raw_string_close(bytes, body, hashes) else {
+                *carry = Carry::Raw(hashes);
+                return None;
+            };
+            i = end;
             continue;
         }
+        let triple = |q: u8| syntax.triple_quotes && rest.starts_with(&[q, q, q]);
         match b {
-            b'"' => open_quote = Some(b),
-            b'`' if syntax.single_quote != SingleQuote::Plain => open_quote = Some(b),
+            b'"' | b'\''
+                if triple(b) && (b == b'"' || syntax.single_quote == SingleQuote::String) =>
+            {
+                let Some(k) = find(bytes, i + 3, &[b, b, b]) else {
+                    *carry = Carry::Triple(b);
+                    return None;
+                };
+                i = k + 3;
+                continue;
+            }
+            b'"' => {}
+            b'`' if syntax.single_quote != SingleQuote::Plain => {}
             b'\'' => match syntax.single_quote {
-                SingleQuote::String => open_quote = Some(b),
-                SingleQuote::Plain => {}
+                SingleQuote::String => {}
+                SingleQuote::Plain => {
+                    i += 1;
+                    continue;
+                }
                 SingleQuote::CharLiteral => {
                     // `'` is ASCII, so `i` is a character boundary.
-                    if let Some(len) = char_literal_len(&line[i..]) {
+                    if let Some(len) = std::str::from_utf8(&bytes[i..])
+                        .ok()
+                        .and_then(char_literal_len)
+                    {
                         i += len;
-                        continue;
+                    } else {
+                        i += 1;
                     }
+                    continue;
                 }
             },
-            _ => {}
+            _ => {
+                i += 1;
+                continue;
+            }
         }
-        i += 1;
+        let Some(end) = string_end(bytes, i + 1, b) else {
+            if b != b'\'' {
+                *carry = Carry::Quote(b);
+            }
+            return None;
+        };
+        i = end;
     }
     None
 }
 
-/// Length in bytes of the Rust raw string starting at `i` (`r"…"`,
-/// `r#"…"#`, `br"…"`), up to the end of the line when it does not close on
-/// it. `None` when no raw string starts there, including when the `r` ends
-/// an identifier (`for"`).
-fn raw_string_len(bytes: &[u8], i: usize) -> Option<usize> {
+/// The index just past the unescaped `q` that closes a string whose body
+/// starts at `from`, if the line has one.
+fn string_end(bytes: &[u8], from: usize, q: u8) -> Option<usize> {
+    let mut i = from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b if b == q => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn find(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    bytes
+        .get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|k| from + k)
+}
+
+/// Where the body of the Rust raw string starting at `i` begins (`r"…"`,
+/// `r#"…"#`, `br"…"`), and how many `#` close it. `None` when no raw
+/// string starts there, including when the `r` ends an identifier
+/// (`for"`).
+fn raw_string_open(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     if i > 0 && ident(bytes[i - 1]) {
         return None;
@@ -698,18 +846,19 @@ fn raw_string_len(bytes: &[u8], i: usize) -> Option<usize> {
     if bytes.get(j) != Some(&b'"') {
         return None;
     }
-    j += 1;
-    while j < bytes.len() {
+    Some((j + 1, hashes))
+}
+
+/// The index just past the `"` and `hashes` `#` that close a raw string
+/// whose body starts at `from`, if the line has them.
+fn raw_string_close(bytes: &[u8], from: usize, hashes: usize) -> Option<usize> {
+    (from..bytes.len()).find_map(|j| {
         let closes = bytes[j] == b'"'
             && bytes
                 .get(j + 1..j + 1 + hashes)
                 .is_some_and(|h| h.iter().all(|&b| b == b'#'));
-        if closes {
-            return Some(j + 1 + hashes - i);
-        }
-        j += 1;
-    }
-    Some(bytes.len() - i)
+        closes.then_some(j + 1 + hashes)
+    })
 }
 
 /// Length in bytes of the char literal `rest` starts with (`'x'`,
@@ -1938,5 +2087,85 @@ mod code_span_tests {
         assert_eq!(cited("a.rs", "// @spec A-001 — see `docs`"), ["A-001"]);
         assert_eq!(cited("a.rs", "// `x` then @spec A-002"), ["A-002"]);
         assert_eq!(cited("a.rs", "// unclosed ` @spec A-003"), ["A-003"]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod multi_line_tests {
+    use super::*;
+
+    fn cited(path: &str, text: &str) -> Vec<(usize, String)> {
+        find_citations_in_text(Path::new(path), text)
+            .into_iter()
+            .map(|c| (c.line, c.id.to_string()))
+            .collect()
+    }
+
+    // @spec CORE-018
+    #[test]
+    fn a_string_that_spans_lines_cites_nothing() {
+        let cases = [
+            (
+                "a.rs",
+                "let s = \"\\\nfn one() {}\n// @spec A-001\n\";\n// @spec A-002\n",
+            ),
+            (
+                "a.rs",
+                "let s = r#\"\n// @spec A-001\n\"#;\n// @spec A-002\n",
+            ),
+            (
+                "a.kt",
+                "val s = \"\"\"\n    // @spec A-001 \"quoted\"\n\"\"\"\n// @spec A-002\n",
+            ),
+            ("a.py", "DOC = '''\n# @spec A-001\n'''\n# @spec A-002\n"),
+            ("a.go", "var s = `\n// @spec A-001\n`\n// @spec A-002\n"),
+            ("a.ts", "const s = `\n// @spec A-001\n`;\n// @spec A-002\n"),
+            ("a.sh", "msg=\"line one\n# @spec A-001\n\"\n# @spec A-002\n"),
+        ];
+        for (path, text) in cases {
+            let last = text.lines().count() - 1;
+            assert_eq!(
+                cited(path, text),
+                [(last, "A-002".to_owned())],
+                "{path}: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_quote_does_not_carry_to_the_next_line() {
+        // An apostrophe in a heredoc, or in unmarked block-comment prose,
+        // would otherwise hide every citation after it.
+        assert_eq!(
+            cited("a.sh", "cat <<EOF\nit's here\nEOF\n# @spec A-001\n"),
+            [(3, "A-001".to_owned())]
+        );
+        assert_eq!(
+            cited("a.py", "x = 1  # don't\n# @spec A-001\n"),
+            [(1, "A-001".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_block_comment_that_spans_lines_is_comment_throughout() {
+        assert_eq!(
+            cited(
+                "a.ts",
+                "/*\n  don't forget\n  @spec A-001\n*/ const s = \"\n// @spec A-002\n\";\n// @spec A-003\n"
+            ),
+            [(2, "A-001".to_owned()), (6, "A-003".to_owned())]
+        );
+    }
+
+    #[test]
+    fn closed_strings_and_comments_leave_the_next_line_alone() {
+        let text =
+            "let a = \"x\"; let b = r#\"y\"#; /* z */\n// @spec A-001\nval c = \"\"\"q\"\"\"\n";
+        assert_eq!(cited("a.rs", text), [(1, "A-001".to_owned())]);
+        assert_eq!(
+            cited("a.kt", "val c = \"\"\"q\"\"\"\n// @spec A-001\n"),
+            [(1, "A-001".to_owned())]
+        );
     }
 }
