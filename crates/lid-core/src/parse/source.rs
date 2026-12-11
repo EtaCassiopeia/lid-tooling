@@ -892,14 +892,8 @@ mod tests {
 
     #[test]
     fn captures_correct_line_numbers() {
-        let content = "\
-fn one() {}
-// @spec AUTH-001
-fn two() {}
-
-// @spec AUTH-002
-fn three() {}
-";
+        let content =
+            "fn one() {}\n// @spec AUTH-001\nfn two() {}\n\n// @spec AUTH-002\nfn three() {}\n";
         let out = scan(content, "src/auth.rs");
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].line, 2);

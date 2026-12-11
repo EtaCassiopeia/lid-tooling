@@ -6,6 +6,10 @@ import com.intellij.openapi.options.colors.AttributesDescriptor
 import com.intellij.openapi.options.colors.ColorDescriptor
 import com.intellij.openapi.options.colors.ColorSettingsPage
 
+// Spelled out of the demo literal so lidc does not read the demo as citations
+// of AUTH-001/AUTH-002, which this repository does not define.
+private const val AT_SPEC = "@spec"
+
 class LidColorSettingsPage : ColorSettingsPage {
 
     override fun getDisplayName(): String = "LID"
@@ -13,9 +17,9 @@ class LidColorSettingsPage : ColorSettingsPage {
     override fun getHighlighter() = PlainSyntaxHighlighter()
 
     override fun getDemoText(): String = """
-        // @spec AUTH-001 validate password on login
+        // $AT_SPEC AUTH-001 validate password on login
         fun authenticate(user: String, pass: String): Boolean {
-            // @spec AUTH-002 sessions expire after 30 minutes
+            // $AT_SPEC AUTH-002 sessions expire after 30 minutes
             return checkCredentials(user, pass)
         }
 
