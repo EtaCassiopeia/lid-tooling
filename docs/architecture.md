@@ -20,7 +20,7 @@ over it, each speaking a different protocol:
 A fifth crate, `lid-conformance`, is not shipped: it is the test harness that checks the three binaries against one
 contract (see [below](#lid-conformance)).
 
-`lid-core` does five things:
+`lid-core` does six things:
 
 - **Discover and parse** the project: find `docs/arrows/index.yaml` by walking up from a directory, then load
   segments, arrow docs, design docs, spec files, decision docs and every citation in the source tree, respecting
@@ -30,6 +30,9 @@ contract (see [below](#lid-conformance)).
 - **Answer queries**: specs by segment, prefix, status or ID, the citations of an ID, the next free ID, the specs and
   segments a set of changed files touches, and what each check guards. `lidc specs`, `refs`, `next-id`, `impact` and
   `explain` and their `lid-mcp` twins all call these.
+- **Baseline and fix** findings: record the findings a project accepts for now and split new ones from them
+  (`lidc check --baseline`, `lid_check`), and turn fixable findings into spec-marker changes (`lidc fix`, `lid_fix`,
+  the same changes as `lid-lsp`'s quick fixes).
 - **Edit** it: add segments and specs, change statuses and notes. Every edit is validated first, and `index.yaml` is
   rewritten in place so that its comments and formatting survive.
 
@@ -99,9 +102,9 @@ show a web page and talk to a language server can host it. `extensions/navigator
 
 ## lid-mcp
 
-`lid-mcp` exposes the project to agents as [20 MCP tools](mcp.md): read the status, segments, specs and decisions,
-search, find citations, get the next free spec ID, map changed files to the specs they touch, run the checks, and add
-or update segments and specs. Each check's explanation is also served as a `lid://checks/<id>` resource.
+`lid-mcp` exposes the project to agents as [21 MCP tools](mcp.md): read the status, segments, specs and decisions,
+search, find citations, get the next free spec ID, map changed files to the specs they touch, run the checks, apply their
+marker fixes, and add or update segments and specs. Each check's explanation is also served as a `lid://checks/<id>` resource.
 
 Every tool call reads the project from disk, so files an agent edits with its own tools are seen by the next
 `lid_check`. [MCP server](mcp.md) has the details.

@@ -21,6 +21,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use lid_core::baseline::Baseline;
+use lid_core::fix;
 use lid_core::model::{DecisionScope, SpecStatus};
 use lid_core::{CheckId, LidError, LidRepo, Severity, checks};
 
@@ -68,6 +69,12 @@ enum Cmd {
     Refs(query::RefsArgs),
     /// Explain a check: what it guards, its severity and how to fix its findings.
     Explain(query::ExplainArgs),
+    /// List, or with --apply write, the spec-marker fixes for current findings.
+    ///
+    /// Covers the quick fixes lid-lsp offers: an open or deferred spec cited
+    /// from code or tests is marked implemented, and an implemented spec
+    /// nothing cites is marked open. Without --apply nothing is changed.
+    Fix(FixArgs),
     /// Map changed files to the specs, segments and dependent segments they touch.
     Impact(query::ImpactArgs),
 }
@@ -119,6 +126,17 @@ struct CheckArgs {
     write_baseline: Option<PathBuf>,
 }
 
+#[derive(Args)]
+struct FixArgs {
+    /// Only fix findings of the listed checks (comma-separated check IDs).
+    #[arg(long, value_delimiter = ',')]
+    only: Vec<String>,
+
+    /// Write the fixes. Without it the fixes are only listed.
+    #[arg(long)]
+    apply: bool,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
@@ -166,6 +184,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Cmd::NextId(args) => query::cmd_next_id(cli.root.as_deref(), cli.json, args),
         Cmd::Refs(args) => query::cmd_refs(cli.root.as_deref(), cli.json, args),
         Cmd::Explain(args) => query::cmd_explain(cli.json, args),
+        Cmd::Fix(args) => cmd_fix(cli.root.as_deref(), cli.json, args),
         Cmd::Impact(args) => query::cmd_impact(cli.root.as_deref(), cli.json, args),
     }
 }
@@ -443,6 +462,64 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
     } else {
         ExitCode::SUCCESS
     })
+}
+
+fn cmd_fix(root: Option<&Path>, as_json: bool, args: &FixArgs) -> Result<ExitCode> {
+    let only = parse_only(&args.only)?;
+    let repo = discover_repo(root)?;
+    let findings: Vec<_> = checks::default_checks()
+        .iter()
+        .filter(|c| only.as_ref().is_none_or(|o| o.contains(&c.id())))
+        .flat_map(|c| c.run(&repo))
+        .collect();
+    let planned = fix::fixes(&repo, &findings);
+    if args.apply {
+        fix::apply(&repo, &planned).context("writing fixes")?;
+    }
+
+    if as_json {
+        let items: Vec<_> = planned
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "check": f.check.as_str(),
+                    "spec": f.spec.as_str(),
+                    "path": f.path,
+                    "line": f.line,
+                    "from": fix::status_word(f.from),
+                    "to": fix::status_word(f.to),
+                    "title": f.title(),
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({"applied": args.apply, "fixes": items})
+            )?
+        );
+    } else if planned.is_empty() {
+        println!("no fixes");
+    } else {
+        for f in &planned {
+            println!(
+                "{}:{}  {}  ({})",
+                f.path.display(),
+                f.line,
+                f.title(),
+                f.check
+            );
+        }
+        if args.apply {
+            println!("applied {} fixes", planned.len());
+        } else {
+            println!(
+                "{} fixes; run `lidc fix --apply` to write them",
+                planned.len()
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_status(root: Option<&Path>, as_json: bool) -> Result<ExitCode> {

@@ -20,7 +20,8 @@ Your editor
 Your CI
 :   [`lidc check`](cli.md) runs the same [checks](checks.md) as the editor and fails the build when a link breaks.
     `lidc init` sets up a new project, `lidc status` shows how many specs are implemented, and `lidc specs`, `refs`
-    and `impact` answer questions about specs, citations and changed files.
+    and `impact` answer questions about specs, citations and changed files. A baseline lets a project with existing
+    findings gate only on new ones, and `lidc fix` applies the editor's marker fixes in bulk.
 
 Your AI coding agents
 :   The [`lid-mcp` server](mcp.md) gives agents tools to read the project, add and update segments and specs, and run

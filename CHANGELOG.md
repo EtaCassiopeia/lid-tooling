@@ -8,6 +8,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- `lidc fix` and the `lid_fix` MCP tool list the spec-marker changes that resolve current `spec-status-counts` and
+  `coverage` findings, the quick fixes `lid-lsp` offers, and write them with `--apply` / `apply: true`.
 - `lidc check --baseline FILE` reports and gates on only the findings a baseline does not record, and
   `--write-baseline FILE` records the current ones, so a project with existing findings can turn the gate on and
   fix them over time. A finding that moves to another line stays baselined. `lid_check` takes the same file as

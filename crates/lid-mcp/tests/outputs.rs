@@ -437,3 +437,47 @@ async fn check_leaves_out_what_a_baseline_records() {
         "a baseline outside the root was read"
     );
 }
+
+// @spec MCP-065
+#[tokio::test]
+async fn fix_lists_marker_changes_and_writes_them_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    // AUTH-002 is open and cited from code: it looks implemented.
+    let root = dir.path().to_string_lossy().into_owned();
+    let specs = dir.path().join("docs/intent/auth/auth-specs.md");
+    let before = fs::read_to_string(&specs).unwrap();
+    let c = connect().await;
+
+    let v = ok(
+        &c,
+        "lid_fix",
+        json!({"project_root": root, "checks": ["spec-status-counts"]}),
+    )
+    .await;
+    assert_eq!(v["applied"], false, "{v}");
+    assert_eq!(v["fixes"][0]["title"], "Mark AUTH-002 implemented", "{v}");
+    assert_eq!(
+        v["fixes"][0]["path"], "docs/intent/auth/auth-specs.md",
+        "{v}"
+    );
+    assert_eq!(fs::read_to_string(&specs).unwrap(), before);
+
+    let v = ok(
+        &c,
+        "lid_fix",
+        json!({"project_root": root, "checks": ["spec-status-counts"], "apply": true}),
+    )
+    .await;
+    assert_eq!(v["applied"], true, "{v}");
+    let after = fs::read_to_string(&specs).unwrap();
+    assert!(after.contains("- [x] **AUTH-002**"), "{after}");
+
+    let r = raw(
+        &c,
+        "lid_fix",
+        json!({"project_root": root, "checks": ["no-such-check"]}),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true));
+}

@@ -17,6 +17,7 @@ use crate::tools::{
     check::CheckInput,
     discover::DiscoverInput,
     find_refs::FindRefsInput,
+    fix::FixInput,
     get_segment::GetSegmentInput,
     impact::ImpactInput,
     init::InitInput,
@@ -109,6 +110,15 @@ impl LidMcpServer {
         Parameters(input): Parameters<ImpactInput>,
     ) -> Result<String, String> {
         crate::tools::impact::lid_impact(&self.registry, input)
+            .await
+            .map_err(|e| format!("error: {}", e.message))
+    }
+
+    #[tool(
+        description = "List, or with `apply: true` write, the spec-marker fixes for current findings, as lid-lsp offers them as quick fixes: an open or deferred spec cited from code or tests is marked implemented, and an implemented spec nothing cites is marked open. Optionally limit to some check IDs. Without `apply` nothing is changed."
+    )]
+    async fn lid_fix(&self, Parameters(input): Parameters<FixInput>) -> Result<String, String> {
+        crate::tools::fix::lid_fix(&self.registry, input)
             .await
             .map_err(|e| format!("error: {}", e.message))
     }

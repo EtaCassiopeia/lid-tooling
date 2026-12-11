@@ -311,11 +311,26 @@ Maps changed files to what they touch. Paths may be root-relative or absolute; `
 
 `--json` prints `{files: [{path, specs, segments}], specs, segments, dependents, unmapped}`, the same document as the `lid_impact` MCP tool. Files that map to nothing are listed under `unmapped`, never dropped. Any result is success.
 
+## lidc fix
+
+```text
+lidc fix [--only ID,ID,...] [--apply]
+```
+
+Lists the spec-marker changes that resolve current findings, the quick fixes `lid-lsp` offers, and with `--apply` writes them:
+
+- `spec-status-counts`: an open (`[ ]`) or deferred (`[D]`) spec cited from code or tests is marked implemented (`[x]`).
+- `coverage`: an implemented spec that nothing cites, not even code, is marked open. A spec cited only from code keeps its `[x]`: marking it open would only trade one finding for another.
+
+Without `--apply` no file is changed. Both checks call their findings a judgement (was the work really done, or is the citation stale?), so review the list before applying it. `--only` limits the fixes to some checks. A spec ID defined more than once gets no fix, and neither does an undefined citation (`reverse-orphan`), whose fix is a requirement to write or a typo to correct.
+
+Text output is one row per fix, `file:line  Mark AUTH-001 implemented  (check)`. `--json` prints `{applied, fixes}`, each fix `{check, spec, path, line, from, to, title}` with `path` relative to the root, the result of the `lid_fix` MCP tool. The exit code is 0 whether or not there are fixes.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| `0` | Success. For `check`, no finding at or above `--fail-on`. For the query commands (`specs`, `next-id`, `refs`, `explain`, `impact`), any result, including an empty one. |
+| `0` | Success. For `check`, no finding at or above `--fail-on`. For the query commands (`specs`, `next-id`, `refs`, `explain`, `impact`) and `fix`, any result, including an empty one. |
 | `1` | `check` found at least one finding at or above `--fail-on`. |
 | `2` | The command could not run. See below. |
 

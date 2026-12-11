@@ -11,6 +11,7 @@ pub mod baseline;
 pub mod checks;
 pub mod edit;
 pub mod error;
+pub mod fix;
 pub mod model;
 pub mod navigator;
 pub mod parse;

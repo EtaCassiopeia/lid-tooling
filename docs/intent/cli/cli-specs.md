@@ -18,3 +18,4 @@ prefix: CLI
 - [x] **CLI-017**: When lidc init has scaffolded a project, lidc check --fail-on warning on it shall exit 0.
 - [x] **CLI-018**: If lidc init is given a segment ID or spec prefix that could not load, then it shall exit 2 and write nothing.
 - [x] **CLI-019**: When lidc check is given a baseline file, it shall report and gate on only the findings the baseline does not record, matching a recorded finding even after it moves to another line.
+- [x] **CLI-020**: The lidc fix command shall list the spec-marker changes that resolve current spec-status-counts and coverage findings, and shall write them only when given --apply.
