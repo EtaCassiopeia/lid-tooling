@@ -28,10 +28,10 @@ impl Check for OrphanCheck {
     fn run(&self, repo: &LidRepo) -> Vec<Finding> {
         let referenced_llds = collect_referenced_paths(repo, |refs| &refs.lld);
         let referenced_specs = collect_referenced_paths(repo, |refs| &refs.ears);
-        let unmapped_llds = unmapped_paths(repo, |u| &u.docs.llds);
-        let unmapped_specs = unmapped_paths(repo, |u| &u.docs.specs);
+        let unmapped_llds = unmapped_paths(repo, "llds", |u| &u.docs.llds);
+        let unmapped_specs = unmapped_paths(repo, "specs", |u| &u.docs.specs);
         // schema v2: unmapped.docs.intent lists intent-tree files not yet attached to a segment.
-        let unmapped_intent = unmapped_paths(repo, |u| &u.docs.intent);
+        let unmapped_intent = unmapped_paths(repo, "intent", |u| &u.docs.intent);
         // schema v2 sub-HLD pattern: a segment whose detail: points to ../intent/... has no
         // arrow doc; the design doc is directly referenced via the detail field, so it must
         // not be flagged as an orphan.
@@ -72,15 +72,21 @@ where
         .collect()
 }
 
-fn unmapped_paths<F>(repo: &LidRepo, select: F) -> BTreeSet<PathBuf>
+/// The `unmapped` entries `select` picks, as paths. A schema-1 project lists
+/// bare file names, relative to `docs/<dir>/`; otherwise paths are
+/// relative to the root.
+fn unmapped_paths<F>(repo: &LidRepo, dir: &str, select: F) -> BTreeSet<PathBuf>
 where
     F: Fn(&crate::model::Unmapped) -> &Vec<PathBuf>,
 {
+    let flat = repo.layout() == crate::repo::Layout::Flat;
     select(&repo.index.unmapped)
         .iter()
         .map(|p| {
             if p.is_absolute() {
                 p.clone()
+            } else if flat && p.components().count() == 1 {
+                repo.root.join("docs").join(dir).join(p)
             } else {
                 repo.root.join(p)
             }

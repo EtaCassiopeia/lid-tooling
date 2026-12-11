@@ -54,6 +54,13 @@ static SPEC_SHAPED_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("SPEC_SHAPED_RE compiles")
 });
 
+/// A spec line whose ID is not in bold: `- [x] AUTH-001: text`.
+#[allow(clippy::expect_used)] // constant pattern; compilation is infallible
+static UNBOLD_SPEC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^- \[[ xD]\] (?P<id>[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+): \S")
+        .expect("UNBOLD_SPEC_RE compiles")
+});
+
 /// Why `line`, which [`SPEC_LINE_RE`] rejected, is still meant as a spec, or
 /// `None` when it is not. The ID must contain a digit and be all upper or
 /// all lower case, so task-list labels such as `**Follow-up**` or
@@ -61,7 +68,13 @@ static SPEC_SHAPED_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// order: the first reason that applies is the one reported.
 fn classify_near_miss(line: &str) -> Option<MalformedSpecReason> {
     use MalformedSpecReason as R;
-    let caps = SPEC_SHAPED_RE.captures(line)?;
+    let Some(caps) = SPEC_SHAPED_RE.captures(line) else {
+        let id = &UNBOLD_SPEC_RE.captures(line)?["id"];
+        return id
+            .bytes()
+            .any(|b| b.is_ascii_digit())
+            .then(|| R::IdNotBold { id: id.to_owned() });
+    };
     let id = &caps["id"];
     let upper = !id.bytes().any(|b| b.is_ascii_lowercase());
     let lower = !id.bytes().any(|b| b.is_ascii_uppercase());
@@ -110,6 +123,24 @@ static IMPL_ARTIFACTS_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
 #[allow(clippy::expect_used)]
 static BULLET_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^- (.+?)\s*$").expect("BULLET_LINE_RE compiles"));
+
+/// The paths in an implementing-artifacts bullet: each code span that looks
+/// like a path when it has spans, as in a labelled bullet listing several
+/// files, else the whole bullet.
+fn artifact_paths(item: &str) -> impl Iterator<Item = &str> {
+    let spans: Vec<&str> = item
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has_spans = !spans.is_empty();
+    // Spans that are prose (`clubs.members.*`, `@spec X-001`) are not paths.
+    let spans: Vec<&str> = spans.into_iter().filter(|s| looks_like_path(s)).collect();
+    let whole = (!has_spans).then_some(item);
+    spans.into_iter().chain(whole)
+}
 
 /// One spec-shaped line, parsed from a single source-file line. Used
 /// by the LSP server to identify when the cursor is positioned on a
@@ -540,7 +571,7 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> SpecFile {
 
         if in_artifacts_section {
             if let Some(caps) = BULLET_LINE_RE.captures(raw_line) {
-                implementing_artifacts.push(PathBuf::from(&caps[1]));
+                implementing_artifacts.extend(artifact_paths(&caps[1]).map(PathBuf::from));
                 continue;
             }
             // First non-bullet, non-blank line ends the artifacts list.
@@ -664,7 +695,7 @@ pub fn parse_arrow_doc(content: &str, source_path: &Path) -> ArrowDoc {
 /// Bullets may be decorated: `docs/llds/auth.md`, `` `docs/llds/auth.md` ``,
 /// `` `docs/llds/auth.md` § Section ``, `` `docs/llds/auth.md` — note ``.
 /// Takes the first code span if there is one, otherwise the text before the
-/// first `§`, em dash or `;`, and keeps it only if it looks like a path (has
+/// first `§`, dash, `;` or ` (`, and keeps it only if it looks like a path (has
 /// a `/` or a known extension). Shared by the reference checks and the
 /// editor's links, so both agree on what the path is.
 #[must_use]
@@ -673,9 +704,10 @@ pub fn arrow_ref_path(raw: &str) -> Option<&str> {
     let candidate = if let Some(span) = extract_first_code_span(trimmed) {
         span.trim()
     } else {
-        let stop = ['§', '—', ';']
+        // A note after the path: `§ …`, `— …`, `; …`, ` (12 specs)`, ` - …`.
+        let stop = ["§", "—", "–", ";", " (", " - "]
             .iter()
-            .filter_map(|c| trimmed.find(*c))
+            .filter_map(|c| trimmed.find(c))
             .min();
         match stop {
             Some(i) => trimmed[..i].trim(),
@@ -1009,6 +1041,30 @@ mod tests {
         assert_eq!(arrow_ref_path("docs/a.md — note"), Some("docs/a.md"));
         assert_eq!(arrow_ref_path("`a.md` (12 specs)"), Some("a.md"));
         assert_eq!(arrow_ref_path("just prose"), None);
+        // A note after a bare path, as real arrow docs write them.
+        assert_eq!(
+            arrow_ref_path("docs/high-level-design.md (System Design)"),
+            Some("docs/high-level-design.md")
+        );
+        assert_eq!(
+            arrow_ref_path("docs/specs/chat-specs.md (39 specs: 35 active)"),
+            Some("docs/specs/chat-specs.md")
+        );
+        assert_eq!(
+            arrow_ref_path("docs/llds/chat.md - created 2026-03-14"),
+            Some("docs/llds/chat.md")
+        );
+    }
+
+    #[test]
+    fn task_list_lines_without_a_spec_id_are_not_near_misses() {
+        for line in [
+            "- [x] TODO: tidy up",
+            "- [ ] Phase-1: plan",
+            "- AUTH-001: no marker",
+        ] {
+            assert!(near_miss(line).is_empty(), "{line}");
+        }
     }
 
     #[test]
@@ -1107,6 +1163,21 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
         assert_eq!(
             f.implementing_artifacts[0],
             PathBuf::from("plugins/arrow-maintenance/skills/arrow-maintenance/SKILL.md")
+        );
+    }
+
+    #[test]
+    fn labelled_artifact_bullets_list_each_code_span() {
+        let content = "# s\n\n**Implementing artifacts**:\n- API: `src/api.ts`\n- UI: `src/a.tsx`, `src/b.tsx` (landing)\n- Data: `clubs.members.*` and `@spec S-002`\n- src/plain.rs\n\n- [x] **S-001**: The system shall x.\n";
+        let f = parse_spec_file(content, std::path::Path::new("s-specs.md"));
+        let got: Vec<String> = f
+            .implementing_artifacts
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        assert_eq!(
+            got,
+            ["src/api.ts", "src/a.tsx", "src/b.tsx", "src/plain.rs"]
         );
     }
 
@@ -1274,6 +1345,12 @@ some prose
                 R::NoColonAfterId,
             ),
             ("- [x] ** CORE-040 **: spaces inside bold", R::NotCanonical),
+            (
+                "- [x] AUTH-001: The system shall log in.",
+                R::IdNotBold {
+                    id: "AUTH-001".into(),
+                },
+            ),
         ];
         for (line, reason) in cases {
             assert_eq!(near_miss(line), vec![(2, reason)], "{line}");

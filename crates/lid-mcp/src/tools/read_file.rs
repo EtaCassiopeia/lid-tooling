@@ -64,6 +64,11 @@ pub async fn lid_append_to_design_doc(
             .map_err(ErrorData::from)?;
         let path = match repo.segment_design_docs(&seg).as_slice() {
             [doc] => repo.root.join(&doc.path),
+            [] if repo.layout() == lid_core::repo::Layout::Flat => {
+                return Err(ErrorData::from(McpToolError::from(
+                    lid_core::edit::EditError::NeedsSchema2("creating a design doc"),
+                )));
+            }
             [] => {
                 let intent = repo.root.join("docs").join("intent");
                 let dir = match repo.index.arrows.get(&id).and_then(|s| s.parent.as_ref()) {

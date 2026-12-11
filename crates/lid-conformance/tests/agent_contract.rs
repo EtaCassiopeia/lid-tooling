@@ -1322,3 +1322,70 @@ fn opt_in_checks_report_at_the_spec_line() {
             .all(|f| f.0 != "code-coverage"),
     );
 }
+
+// ── Schema 1 projects ─────────────────────────────────────────────────
+
+fn schema_1_project(root: &Path) {
+    write(
+        root,
+        "docs/arrows/index.yaml",
+        "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\nunmapped:\n  docs:\n    llds: [notes.md]\n",
+    );
+    write(
+        root,
+        "docs/arrows/auth.md",
+        "# auth\n\n## References\n\n### LLD\n- docs/llds/auth.md (the design)\n\n### EARS\n- docs/specs/auth-specs.md (2 specs)\n",
+    );
+    // LID 1.1 already asked design docs for a decisions table.
+    let lld = "# Design\n\n## Decisions & Alternatives\n\n| Decision | Chosen | Alternatives | Rationale |\n| --- | --- | --- | --- |\n| Store | Redis | Postgres | latency |\n";
+    write(root, "docs/llds/auth.md", lld);
+    write(root, "docs/llds/notes.md", lld);
+    write(
+        root,
+        "docs/specs/auth-specs.md",
+        "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n- [ ] **AUTH-002**: The system shall log out.\n",
+    );
+    write(root, "tests/login.rs", "// @spec AUTH-001\n");
+    write(root, "src/ghost.rs", "// @spec AUTH-404\n");
+}
+
+// @spec CORE-032
+#[test]
+fn a_schema_1_project_is_checked_like_a_schema_2_one_on_every_surface() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    schema_1_project(root);
+
+    // The flat specs load: AUTH-001 is covered and only the ghost is an orphan.
+    let expected = lid_conformance::norm::bag([(
+        "reverse-orphan".to_owned(),
+        "error".to_owned(),
+        Some("src/ghost.rs".to_owned()),
+        Some(1),
+    )]);
+    let cli = cli::findings(root);
+    assert_eq!(cli, expected, "lidc");
+    assert_eq!(Mcp::start().findings(root), expected, "lid-mcp");
+    let lsp = lid_conformance::surfaces::lsp::findings(root).diagnostics;
+    assert_eq!(
+        lid_conformance::norm::without_lines(&lsp),
+        lid_conformance::norm::without_lines(&expected),
+        "lid-lsp"
+    );
+}
+
+// @spec MCP-070
+#[test]
+fn scaffolding_tools_refuse_a_schema_1_project() {
+    let dir = tempfile::tempdir().unwrap();
+    schema_1_project(dir.path());
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_segment",
+        &serde_json::json!({"project_root": dir.path(), "segment_id": "billing",
+            "status": "MAPPED", "detail": "billing.md", "blocks": [], "children": []}),
+    );
+    assert!(r.failed(), "{}", r.text);
+    assert!(r.text.contains("schema_version 2"), "{}", r.text);
+    assert!(!dir.path().join("docs/intent").exists());
+}

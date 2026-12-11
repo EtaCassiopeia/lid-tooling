@@ -396,7 +396,7 @@ fn check_exits_two_on_unsupported_schema_version() {
     fs::create_dir_all(dir.path().join("docs/arrows")).unwrap();
     fs::write(
         dir.path().join("docs/arrows/index.yaml"),
-        "schema_version: 1\narrows: {}\n",
+        "schema_version: 3\narrows: {}\n",
     )
     .unwrap();
 
@@ -406,8 +406,8 @@ fn check_exits_two_on_unsupported_schema_version() {
         .arg(dir.path())
         .assert()
         .code(2)
-        .stderr(contains("schema_version 1 is not supported"))
-        .stderr(contains("supported: [2]"));
+        .stderr(contains("schema_version 3 is not supported"))
+        .stderr(contains("supported: [1, 2]"));
 }
 
 #[test]

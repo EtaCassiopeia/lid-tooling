@@ -133,6 +133,7 @@ lid-tooling is versioned independently of the LID methodology.
 | lid-tooling | `schema_version` |
 |---|---|
 | 0.4.x | 2 |
+| 0.5.x | 1, 2 |
 
 Patch releases are tooling fixes with no schema change. All crates, the VS Code extension, the IntelliJ plugin and the Orca plugin share one version. CI fails when the version in `orca-plugin.json`, `extensions/vscode/package.json` or `build.gradle.kts` differs from `Cargo.toml`.
 

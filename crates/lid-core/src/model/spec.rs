@@ -138,6 +138,8 @@ pub enum MalformedSpecReason {
     ColonInsideBold,
     /// The bold ID is not followed directly by its colon.
     NoColonAfterId,
+    /// The ID is not in bold: `- [x] AUTH-001: text`.
+    IdNotBold { id: String },
     /// Spec-shaped, but differs from `- [x] **ID**: text` in some other
     /// way, such as extra spaces or no text after the colon.
     NotCanonical,
@@ -157,6 +159,7 @@ impl std::fmt::Display for MalformedSpecReason {
             Self::LowercaseId { id } => write!(f, "spec ID `{id}` is in lower case"),
             Self::ColonInsideBold => f.write_str("the colon is inside the bold ID"),
             Self::NoColonAfterId => f.write_str("the bold ID is not followed directly by `:`"),
+            Self::IdNotBold { id } => write!(f, "the ID is not in bold: write `**{id}**`"),
             Self::NotCanonical => f.write_str("unexpected spacing, or no text after the colon"),
         }
     }

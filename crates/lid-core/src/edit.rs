@@ -43,6 +43,10 @@ pub enum EditError {
     DuplicateSegment(String),
     #[error("spec already exists: {0}")]
     DuplicateSpec(String),
+    /// Scaffolding writes the schema-2 `docs/intent/` tree, which a
+    /// schema-1 project does not use.
+    #[error("{0} needs a schema_version 2 project; migrate this one with LID's /update-lid")]
+    NeedsSchema2(&'static str),
     #[error("segment not found: {0}")]
     SegmentNotFound(String),
     #[error("spec not found: {0}")]
@@ -112,6 +116,9 @@ pub enum ConnectionKind {
 /// [`EditError::SegmentNotFound`] when the parent or a child is not in
 /// `index.yaml`, or [`EditError::Io`].
 pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditError> {
+    if repo.layout() == crate::repo::Layout::Flat {
+        return Err(EditError::NeedsSchema2("adding a segment"));
+    }
     let seg = input.segment_id.as_str();
     if repo.index.arrows.contains_key(&input.segment_id) {
         return Err(EditError::DuplicateSegment(seg.to_owned()));

@@ -8,6 +8,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- `schema_version: 1` projects (LID 1.0 and 1.1's flat `docs/specs/` and `docs/llds/` layout) load and are checked
+  like version 2 ones, instead of being refused. Adding a segment or creating a design doc still needs version 2.
 - `lidc stamp [ID…] [--verdict TEXT]` (and the `lid_stamp` MCP tool) records, in `docs/arrows/stamps.yaml`, a hash
   of each implemented spec's text and of the block of every test citing it, with a verdict. A new `staleness` check
   (on by default, silent without the file) warns when a stamped spec or one of its test blocks has changed since,
@@ -37,6 +39,12 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- An arrow-doc reference with a note after a bare path (`docs/high-level-design.md (System Design)`) resolves to
+  the path, instead of being reported as missing by `reference-coherence`.
+- A spec line whose ID is not in bold (`- [x] AUTH-001: …`) is reported by `spec-id-format`, instead of being dropped
+  silently, which left every citation of it an orphan.
+- An implementing-artifacts bullet that is labelled or lists several files (`- UI: `a.tsx`, `b.tsx``) names each
+  file, instead of being read as one path that does not exist.
 - A `@spec` on a line inside a string that spans lines (`"""…"""`, a Rust raw string, a `"…"` string left open where
   the language allows it, a Go or JavaScript `` `…` `` string, following `${…}` and regex literals) is no longer read
   as a citation. A `# @spec` line in a Python docstring still cites, as before, and every line of a `/* … */`

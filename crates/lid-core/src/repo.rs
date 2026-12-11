@@ -29,9 +29,33 @@ use crate::parse;
 
 /// Schema versions this build of lid-tooling can parse correctly.
 ///
-/// Minimum supported: 2 (LID v1.2.0, `docs/intent/` tree layout).
+/// 1 is LID's flat layout (`docs/specs/`, `docs/llds/`), 2 the `docs/intent/`
+/// tree of LID v1.2.0 and later. See [`Layout`].
 /// When a new LID schema ships, add its version here alongside the new loader.
-const SUPPORTED_SCHEMA_VERSIONS: &[u32] = &[2];
+const SUPPORTED_SCHEMA_VERSIONS: &[u32] = &[1, 2];
+
+/// Where a project keeps its intent documents, set by its `schema_version`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Schema 2: one folder per node under `docs/intent/`, with
+    /// `<node>-specs.md` and `<node>-design.md`.
+    Tree,
+    /// Schema 1: flat `docs/specs/*.md` spec files and `docs/llds/*.md`
+    /// design docs, plus any file an arrow doc lists under EARS or LLD.
+    Flat,
+}
+
+impl Layout {
+    /// The layout of `schema_version`, if it is supported.
+    #[must_use]
+    pub fn for_schema(version: u32) -> Option<Self> {
+        match version {
+            1 => Some(Self::Flat),
+            2 => Some(Self::Tree),
+            _ => None,
+        }
+    }
+}
 
 /// Aggregate state for one LID-shaped project.
 #[derive(Debug, Clone)]
@@ -96,21 +120,40 @@ impl LidRepo {
             });
         }
 
-        let specs = load_md_tree(
-            &root.join("docs").join("intent"),
-            "-specs.md",
-            parse::markdown::load_spec_file,
-        )?;
-        let llds = load_md_tree(
-            &root.join("docs").join("intent"),
-            "-design.md",
-            parse::markdown::load_lld,
-        )?;
         let arrow_docs = load_md_tree(
             &root.join("docs").join("arrows"),
             ".md",
             parse::markdown::load_arrow_doc,
         )?;
+        let (specs, llds) = match Layout::for_schema(index.schema_version) {
+            Some(Layout::Flat) => {
+                let docs = root.join("docs");
+                let ears = arrow_docs.iter().flat_map(|a| &a.references.ears);
+                let lld = arrow_docs.iter().flat_map(|a| &a.references.lld);
+                (
+                    load_paths(
+                        &flat_paths(&root, &docs.join("specs"), ears)?,
+                        parse::markdown::load_spec_file,
+                    )?,
+                    load_paths(
+                        &flat_paths(&root, &docs.join("llds"), lld)?,
+                        parse::markdown::load_lld,
+                    )?,
+                )
+            }
+            _ => (
+                load_md_tree(
+                    &root.join("docs").join("intent"),
+                    "-specs.md",
+                    parse::markdown::load_spec_file,
+                )?,
+                load_md_tree(
+                    &root.join("docs").join("intent"),
+                    "-design.md",
+                    parse::markdown::load_lld,
+                )?,
+            ),
+        };
 
         let citations = parse::source::scan_path_with(
             &root,
@@ -134,6 +177,14 @@ impl LidRepo {
             decision_docs,
             root_hld,
         })
+    }
+}
+
+impl LidRepo {
+    /// The project's [`Layout`], from its `schema_version`.
+    #[must_use]
+    pub fn layout(&self) -> Layout {
+        Layout::for_schema(self.index.schema_version).unwrap_or(Layout::Tree)
     }
 }
 
@@ -165,6 +216,43 @@ fn find_root(start: &Path) -> Result<PathBuf> {
 /// Recursively walk `dir`, loading every `*.md` file whose name ends with
 /// `suffix` (pass `".md"` to match all markdown files). Skips README.md and
 /// `_`-prefixed files. Results are sorted by path for deterministic ordering.
+/// A schema-1 project's files of one kind: every Markdown file under `dir`,
+/// and every existing Markdown file inside the project that an arrow doc
+/// lists in `refs`, sorted and without duplicates.
+fn flat_paths<'a>(
+    root: &Path,
+    dir: &Path,
+    refs: impl Iterator<Item = &'a String>,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    if dir.is_dir() {
+        collect_md_paths(dir, ".md", &mut paths)?;
+    }
+    for raw in refs {
+        let Some(rel) = parse::markdown::arrow_ref_path(raw) else {
+            continue;
+        };
+        let p = root.join(rel);
+        if p.is_file()
+            && p.starts_with(root)
+            && p.extension().and_then(|e| e.to_str()) == Some("md")
+            && !is_non_artifact_filename(&p)
+        {
+            paths.push(p);
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+fn load_paths<T, F>(paths: &[PathBuf], load: F) -> Result<Vec<T>>
+where
+    F: Fn(&Path) -> Result<T>,
+{
+    paths.iter().map(|p| load(p)).collect()
+}
+
 fn load_md_tree<T, F>(dir: &Path, suffix: &str, load: F) -> Result<Vec<T>>
 where
     F: Fn(&Path) -> Result<T>,
@@ -701,15 +789,59 @@ arrows:
         fs::create_dir_all(root.join("docs/arrows")).unwrap();
         fs::write(
             root.join("docs/arrows/index.yaml"),
-            "schema_version: 1\narrows: {}\n",
+            "schema_version: 3\narrows: {}\n",
         )
         .unwrap();
         let err = LidRepo::discover(root).unwrap_err();
         assert!(
-            matches!(err, LidError::UnsupportedSchemaVersion { found: 1, .. }),
+            matches!(err, LidError::UnsupportedSchemaVersion { found: 3, .. }),
             "got {err:?}"
         );
-        assert!(err.to_string().contains("/update-lid"), "{err}");
+    }
+
+    #[test]
+    fn a_schema_1_project_loads_its_flat_specs_and_llds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let w = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        w(
+            "docs/arrows/index.yaml",
+            "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+        );
+        w(
+            "docs/arrows/auth.md",
+            "# auth\n\n## References\n\n### LLD\n- docs/llds/auth.md (the design)\n\n### EARS\n- docs/specs/auth-specs.md (2 specs)\n- docs/other/extra.md\n",
+        );
+        w("docs/llds/auth.md", "# Auth design\n");
+        w(
+            "docs/specs/auth-specs.md",
+            "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n",
+        );
+        // A spec file without the suffix, as some schema-1 projects name them.
+        w(
+            "docs/specs/billing.md",
+            "# billing\n\n- [ ] **BILL-001**: The system shall bill.\n",
+        );
+        w(
+            "docs/other/extra.md",
+            "# extra\n\n- [ ] **AUTH-002**: The system shall log out.\n",
+        );
+        w("docs/specs/README.md", "notes\n");
+
+        let repo = LidRepo::discover(root).unwrap();
+
+        assert_eq!(repo.layout(), Layout::Flat);
+        let ids: Vec<String> = repo
+            .specs
+            .iter()
+            .flat_map(|f| f.specs.iter().map(|s| s.id.to_string()))
+            .collect();
+        assert_eq!(ids, ["AUTH-002", "AUTH-001", "BILL-001"]);
+        assert_eq!(repo.llds.len(), 1);
     }
 
     #[test]

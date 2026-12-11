@@ -400,7 +400,7 @@ stamped 1 specs in docs/arrows/stamps.yaml
 Exit 2 covers:
 
 - no `docs/arrows/index.yaml` at or above `--root`;
-- a `schema_version` other than `2`;
+- a `schema_version` other than `1` or `2`;
 - a file that cannot be read, or invalid YAML;
 - an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line;
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
