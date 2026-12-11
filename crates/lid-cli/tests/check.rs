@@ -1096,6 +1096,43 @@ fn base_reports_specs_downgraded_or_deleted_with_their_last_citation() {
 }
 
 // @spec CLI-023
+// @spec CORE-026
+#[test]
+fn base_reads_the_project_as_discovery_would_at_that_revision() {
+    if !have_git() {
+        eprintln!("git is not on PATH; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    make_minimal_repo(&root, "");
+    fs::write(
+        root.join("docs/intent/auth/auth-specs.md"),
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [x] **AUTH-002**: ok.\n- [x] **AUTH-003**: ok.\n",
+    )
+    .unwrap();
+    // At the base, AUTH-002 is cited only from a hidden directory and AUTH-003
+    // only from a path `.ignore` excludes: discovery sees neither citation.
+    fs::create_dir_all(root.join(".cache")).unwrap();
+    fs::write(root.join(".cache/x.ts"), "// @spec AUTH-002\n").unwrap();
+    fs::create_dir_all(root.join("vendor")).unwrap();
+    fs::write(root.join("vendor/t.ts"), "// @spec AUTH-003\n").unwrap();
+    fs::write(root.join(".ignore"), "vendor/\n").unwrap();
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "base"]);
+    fs::write(
+        root.join("docs/intent/auth/auth-specs.md"),
+        "# auth\n\n- [x] **AUTH-001**: ok.\n",
+    )
+    .unwrap();
+    git(dir.path(), &["commit", "-q", "-am", "drop two specs"]);
+
+    let (_, v) = check_with(&root, &["--only", "lost-links", "--base", "HEAD~1"]);
+
+    assert_eq!(v["findings"], serde_json::json!([]), "{v}");
+}
+
 #[test]
 fn base_with_an_unknown_revision_exits_2() {
     if !have_git() {
