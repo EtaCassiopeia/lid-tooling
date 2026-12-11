@@ -1,0 +1,319 @@
+//! What each tool returns, field by field, on one fixture. cargo-mutants
+//! showed whole tools could be replaced by `Ok("")` without the other suites
+//! noticing; these pin their output.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation
+)]
+
+use std::fs;
+use std::path::Path;
+
+use lid_mcp::server::LidMcpServer;
+use rmcp::{
+    RoleClient, ServiceExt,
+    model::{CallToolRequestParams, CallToolResult},
+    service::RunningService,
+};
+use serde_json::{Value, json};
+
+async fn connect() -> RunningService<RoleClient, ()> {
+    let (server_end, client_end) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let server = LidMcpServer::new().serve(server_end).await.unwrap();
+        server.waiting().await.unwrap();
+    });
+    ().serve(client_end).await.unwrap()
+}
+
+/// The tool's result as JSON; panics when the call failed.
+async fn ok(client: &RunningService<RoleClient, ()>, name: &'static str, args: Value) -> Value {
+    let r = raw(client, name, args).await;
+    assert_ne!(r.is_error, Some(true), "{name} failed: {r:?}");
+    let text = r
+        .content
+        .first()
+        .and_then(|c| c.as_text())
+        .map(|t| t.text.clone())
+        .unwrap();
+    serde_json::from_str(&text).unwrap_or(Value::String(text))
+}
+
+async fn raw(
+    client: &RunningService<RoleClient, ()>,
+    name: &'static str,
+    args: Value,
+) -> CallToolResult {
+    let Value::Object(arguments) = args else {
+        panic!("object")
+    };
+    client
+        .call_tool(CallToolRequestParams::new(name).with_arguments(arguments))
+        .await
+        .unwrap()
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// `auth` (two specs, one cited from a test and one from code) blocks
+/// `billing`; a project decision and a node decision.
+fn fixture(root: &Path) {
+    write(
+        root,
+        "docs/arrows/index.yaml",
+        "schema_version: 2\narrows:\n  auth:\n    status: OK\n    detail: auth/overview.md\n    blocks: [billing]\n    next: Add MFA\n  billing:\n    status: MAPPED\n    detail: billing/overview.md\n",
+    );
+    write(root, "docs/arrows/auth/overview.md", "# auth\n");
+    write(root, "docs/arrows/billing/overview.md", "# billing\n");
+    write(
+        root,
+        "docs/intent/auth/auth-specs.md",
+        "---\nprefix: AUTH\n---\n\n# auth\n\n- [x] **AUTH-001**: The system shall log users in.\n- [ ] **AUTH-002**: The system shall expire sessions.\n- [D] **AUTH-003**: The system shall support passkeys.\n",
+    );
+    write(
+        root,
+        "docs/intent/billing/billing-specs.md",
+        "# billing\n\n- [ ] **BILLING-001**: The system shall bill.\n",
+    );
+    write(root, "docs/intent/auth/auth-design.md", "# auth design\n");
+    write(
+        root,
+        "docs/decisions/0001-storage.md",
+        "# Store sessions in Redis\n",
+    );
+    write(
+        root,
+        "docs/intent/auth/decisions/tokens.md",
+        "# Opaque tokens\n",
+    );
+    write(root, "tests/login.rs", "// @spec AUTH-001\n");
+    write(root, "src/session.rs", "// @spec AUTH-002\n");
+}
+
+fn ids(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn read_tools_return_their_documented_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+    let p = || json!({"project_root": root});
+
+    let status = ok(&c, "lid_status", p()).await;
+    assert_eq!(
+        (
+            status["total_segments"].as_u64(),
+            status["total_specs"].as_u64()
+        ),
+        (Some(2), Some(4)),
+        "{status}"
+    );
+    assert_eq!(
+        (
+            status["implemented_specs"].as_u64(),
+            status["open_specs"].as_u64(),
+            status["deferred_specs"].as_u64()
+        ),
+        (Some(1), Some(2), Some(1)),
+        "{status}"
+    );
+
+    let segs = ok(&c, "lid_list_segments", p()).await;
+    assert_eq!(ids(&segs), ["auth", "billing"]);
+    assert_eq!(segs[0]["blocks"], json!(["billing"]));
+    // `blocked_by` is what index.yaml declares; it is not inferred from `blocks`.
+    assert_eq!(segs[1]["blocked_by"], json!([]), "{segs}");
+    assert_eq!(segs[0]["next"], "Add MFA");
+
+    let auth = ok(
+        &c,
+        "lid_get_segment",
+        json!({"project_root": root, "segment_id": "auth"}),
+    )
+    .await;
+    assert_eq!(auth["status"], "OK");
+    assert_eq!(ids(&auth["specs"]), ["AUTH-001", "AUTH-002", "AUTH-003"]);
+    assert_eq!(auth["decision_docs"][0]["title"], "Opaque tokens", "{auth}");
+
+    let specs = ok(
+        &c,
+        "lid_list_specs",
+        json!({"project_root": root, "status": "open"}),
+    )
+    .await;
+    assert_eq!(ids(&specs), ["AUTH-002", "BILLING-001"]);
+    assert_eq!(specs[0]["line"], 8);
+    assert_eq!(specs[0]["prefix"], "AUTH");
+
+    let refs = ok(
+        &c,
+        "lid_find_spec_references",
+        json!({"project_root": root, "spec_id": "auth-001"}),
+    )
+    .await;
+    assert_eq!(refs.as_array().unwrap().len(), 1, "{refs}");
+    assert_eq!(refs[0]["kind"], "test");
+    assert_eq!(refs[0]["line"], 1);
+
+    let hits = ok(
+        &c,
+        "lid_search",
+        json!({"project_root": root, "query": "expire"}),
+    )
+    .await;
+    let hit_ids: Vec<&str> = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["id"].as_str())
+        .collect();
+    assert_eq!(hit_ids, ["AUTH-002"], "{hits}");
+    let hits = ok(
+        &c,
+        "lid_search",
+        json!({"project_root": root, "query": "bill"}),
+    )
+    .await;
+    assert!(
+        hits.as_array().unwrap().len() >= 2,
+        "segment and spec match: {hits}"
+    );
+
+    let decisions = ok(&c, "lid_list_decisions", p()).await;
+    assert_eq!(decisions.as_array().unwrap().len(), 2, "{decisions}");
+    let project = ok(
+        &c,
+        "lid_list_decisions",
+        json!({"project_root": root, "scope_filter": "project"}),
+    )
+    .await;
+    assert_eq!(project.as_array().unwrap().len(), 1, "{project}");
+    assert_eq!(project[0]["title"], "Store sessions in Redis");
+    let node = ok(
+        &c,
+        "lid_list_decisions",
+        json!({"project_root": root, "scope_filter": "node"}),
+    )
+    .await;
+    assert_eq!(node[0]["title"], "Opaque tokens", "{node}");
+
+    let doc = ok(
+        &c,
+        "lid_get_decision",
+        json!({"project_root": root, "path": "docs/decisions/0001-storage.md"}),
+    )
+    .await;
+    assert_eq!(doc, "# Store sessions in Redis\n");
+
+    let next = ok(
+        &c,
+        "lid_next_spec_id",
+        json!({"project_root": root, "segment_id": "auth"}),
+    )
+    .await;
+    assert_eq!(next["spec_id"], "AUTH-004");
+}
+
+#[tokio::test]
+async fn check_counts_each_severity() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    // An orphan citation (error), and AUTH-002, open but cited from code
+    // (spec-status-counts warning). BILLING-001 is open and uncited: no finding.
+    write(dir.path(), "tests/ghost.rs", "// @spec AUTH-999\n");
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+    let v = ok(&c, "lid_check", json!({"project_root": root, "checks": ["reverse-orphan", "spec-status-counts", "arrow-doc-structure"]})).await;
+    let count = |sev: &str| {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["severity"] == sev)
+            .count()
+    };
+    assert_eq!(v["errors"].as_u64().unwrap() as usize, count("error"));
+    assert_eq!(v["warnings"].as_u64().unwrap() as usize, count("warning"));
+    assert_eq!(v["infos"].as_u64().unwrap() as usize, count("info"));
+    assert_eq!((count("error"), count("warning")), (1, 1), "{v}");
+    assert_eq!(
+        v["total"].as_u64().unwrap() as usize,
+        v["findings"].as_array().unwrap().len()
+    );
+}
+
+#[tokio::test]
+async fn writes_report_what_they_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+    let r = ok(&c, "lid_update_spec_text", json!({"project_root": root, "spec_id": "AUTH-002", "new_text": "The system shall expire idle sessions."})).await;
+    assert!(r["action"].as_str().unwrap().contains("AUTH-002"), "{r}");
+    assert!(r["rediscover_error"].is_null());
+    let text = fs::read_to_string(dir.path().join("docs/intent/auth/auth-specs.md")).unwrap();
+    assert!(
+        text.contains("- [ ] **AUTH-002**: The system shall expire idle sessions."),
+        "{text}"
+    );
+    // Only AUTH-002 changed.
+    assert!(text.contains("- [x] **AUTH-001**: The system shall log users in."));
+
+    let r = raw(
+        &c,
+        "lid_update_spec_text",
+        json!({"project_root": root, "spec_id": "AUTH-404", "new_text": "x"}),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true));
+
+    let r = ok(&c, "lid_add_segment", json!({"project_root": root, "segment_id": "audit", "status": "MAPPED", "detail": "audit/overview.md", "blocks": [], "children": [], "spec_prefix": "AUD"})).await;
+    assert!(r["action"].as_str().unwrap().contains("audit"), "{r}");
+    let specs = fs::read_to_string(dir.path().join("docs/intent/audit/audit-specs.md")).unwrap();
+    assert!(specs.contains("prefix: AUD"), "{specs}");
+    let r = raw(&c, "lid_add_segment", json!({"project_root": root, "segment_id": "audit2", "status": "MAPPED", "detail": "audit2/overview.md", "blocks": [], "children": [], "spec_prefix": ""})).await;
+    assert_ne!(
+        r.is_error,
+        Some(true),
+        "an empty prefix falls back to the derived one: {r:?}"
+    );
+}
+
+#[tokio::test]
+async fn init_reports_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = connect().await;
+    let v = ok(&c, "lid_init", json!({"path": dir.path()})).await;
+    assert_eq!(v["segment"], "core");
+    let created: Vec<&str> = v["files_created"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    assert!(created.contains(&"docs/arrows/index.yaml"), "{created:?}");
+    for bad in ["Core", "2fa", "core-"] {
+        let other = tempfile::tempdir().unwrap();
+        let r = raw(
+            &c,
+            "lid_init",
+            json!({"path": other.path(), "segment": bad}),
+        )
+        .await;
+        assert_eq!(r.is_error, Some(true), "segment {bad} accepted");
+    }
+}

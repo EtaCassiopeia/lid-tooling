@@ -48,6 +48,7 @@ impl Check for DecisionsStructureCheck {
             // Rule 1 — must have an H1 title.
             if doc.title.is_empty() {
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::DecisionsStructure,
                     severity: Severity::Warning,
                     category: Category::Lint,
@@ -67,6 +68,7 @@ impl Check for DecisionsStructureCheck {
             if let DecisionScope::Node { segment } = &doc.scope {
                 if !known_segments.contains(segment.as_str()) {
                     findings.push(Finding {
+                        related: Vec::new(),
                         check: CheckId::DecisionsStructure,
                         severity: Severity::Warning,
                         category: Category::Orphans,
@@ -92,6 +94,7 @@ impl Check for DecisionsStructureCheck {
                     .strip_prefix(&repo.root)
                     .unwrap_or(&citation.file);
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::DecisionsStructure,
                     severity: Severity::Warning,
                     category: Category::Lint,

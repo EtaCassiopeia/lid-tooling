@@ -69,6 +69,7 @@ impl Check for DagCheck {
 
 fn self_loop_finding(seg: &SegmentId, index_yaml: &std::path::Path) -> Finding {
     Finding {
+        related: Vec::new(),
         check: CheckId::Dag,
         severity: Severity::Error,
         category: Category::Dag,
@@ -89,6 +90,7 @@ fn cycle_finding(members: &[&SegmentId], index_yaml: &std::path::Path) -> Findin
         .collect::<Vec<_>>()
         .join(" → ");
     Finding {
+        related: Vec::new(),
         check: CheckId::Dag,
         severity: Severity::Error,
         category: Category::Dag,

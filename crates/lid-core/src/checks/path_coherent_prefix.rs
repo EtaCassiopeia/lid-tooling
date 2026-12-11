@@ -30,6 +30,7 @@ impl Check for PathCoherentPrefixCheck {
             if let Some(design) = repo.design_prefix(spec_file) {
                 if declared != &design {
                     findings.push(Finding {
+                        related: Vec::new(),
                         check: CheckId::PathCoherentPrefix,
                         severity: Severity::Warning,
                         category: Category::Schema,
@@ -53,6 +54,7 @@ impl Check for PathCoherentPrefixCheck {
             };
             if declared != &expected {
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::PathCoherentPrefix,
                     severity: Severity::Warning,
                     category: Category::Schema,

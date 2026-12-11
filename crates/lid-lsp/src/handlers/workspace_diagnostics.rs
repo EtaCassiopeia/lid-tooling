@@ -91,8 +91,31 @@ pub fn finding_to_diagnostic(f: &Finding) -> Diagnostic {
         code: Some(NumberOrString::String(f.check.as_str().to_owned())),
         source: Some(env!("CARGO_PKG_NAME").to_owned()),
         message,
+        related_information: related_information(f),
         ..Diagnostic::default()
     }
+}
+
+/// `f.related` as LSP related information, so an editor can jump to the
+/// other location (the first definition of a duplicated ID).
+fn related_information(
+    f: &Finding,
+) -> Option<Vec<tower_lsp::lsp_types::DiagnosticRelatedInformation>> {
+    let items: Vec<_> = f
+        .related
+        .iter()
+        .filter_map(|l| {
+            let uri = tower_lsp::lsp_types::Url::from_file_path(&l.path).ok()?;
+            Some(tower_lsp::lsp_types::DiagnosticRelatedInformation {
+                location: tower_lsp::lsp_types::Location {
+                    uri,
+                    range: line_range(l.line),
+                },
+                message: "related location".to_owned(),
+            })
+        })
+        .collect();
+    (!items.is_empty()).then_some(items)
 }
 
 /// Findings by file: relative paths join `root`, and findings without a
@@ -170,6 +193,7 @@ mod tests {
         line: Option<usize>,
     ) -> Finding {
         Finding {
+            related: Vec::new(),
             check,
             severity,
             category: Category::Schema,

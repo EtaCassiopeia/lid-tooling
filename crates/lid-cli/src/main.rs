@@ -141,6 +141,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one linear scaffold sequence
 fn cmd_init(root: Option<&Path>, json: bool, args: &InitArgs) -> Result<ExitCode> {
     let dir = match root {
         Some(p) => p.to_path_buf(),
@@ -160,6 +161,7 @@ fn cmd_init(root: Option<&Path>, json: bool, args: &InitArgs) -> Result<ExitCode
         .spec_prefix
         .clone()
         .unwrap_or_else(|| seg.to_uppercase());
+    validate_init_ids(seg, &spec_prefix)?;
     let detail = format!("{seg}/overview.md");
 
     fs::create_dir_all(dir.join("docs").join("arrows").join(seg))
@@ -251,6 +253,20 @@ fn cmd_init(root: Option<&Path>, json: bool, args: &InitArgs) -> Result<ExitCode
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+/// Refuse before writing anything: a scaffold with an invalid segment ID or
+/// prefix would not load, and `lidc check` would fail on it.
+fn validate_init_ids(seg: &str, spec_prefix: &str) -> Result<()> {
+    lid_core::SegmentId::parse(seg).map_err(|e| {
+        anyhow!("invalid --segment '{seg}': {e} (lowercase kebab-case, such as `core` or `payment-gateway`)")
+    })?;
+    if !lid_core::spec_ids::is_valid_prefix(spec_prefix) {
+        anyhow::bail!(
+            "invalid --spec-prefix '{spec_prefix}': spec IDs need upper-case groups, such as AUTH or PAYMENT-GATEWAY"
+        );
+    }
+    Ok(())
 }
 
 fn print_init_summary(dir: &Path, rows: &[InitRow], agents_created: bool) {

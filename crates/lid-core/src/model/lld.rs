@@ -38,6 +38,10 @@ pub struct LldDoc {
     /// prefix of its segment, which need not match the folder name.
     #[serde(default)]
     pub prefix: Option<String>,
+    /// Whether the `## Decisions & Alternatives` section holds a table, even
+    /// one with only its header row.
+    #[serde(default)]
+    pub decisions_table: bool,
     /// Rows in the `Decisions & Alternatives` table, in source order.
     /// Empty when the section is absent.
     #[serde(default)]
@@ -72,6 +76,7 @@ mod tests {
         let lld = LldDoc {
             path: PathBuf::from("docs/llds/auth.md"),
             prefix: None,
+            decisions_table: true,
             decisions: vec![DecisionRow {
                 decision: "Session store".to_owned(),
                 chosen: "Redis".to_owned(),

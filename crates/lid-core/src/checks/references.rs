@@ -80,6 +80,7 @@ fn check_category(
         };
         if !resolved.exists() {
             findings.push(Finding {
+                related: Vec::new(),
                 check: CheckId::ReferenceCoherence,
                 severity: Severity::Error,
                 category: Category::References,

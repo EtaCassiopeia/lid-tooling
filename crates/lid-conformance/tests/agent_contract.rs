@@ -11,7 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use lid_conformance::generate::{
-    Declared, Form, GenProject, GenSeg, GenSpec, Status, write, write_project,
+    Decisions, Declared, Form, GenProject, GenSeg, GenSpec, Status, write, write_project,
 };
 use lid_conformance::surfaces::{cli, mcp::Mcp};
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ fn adversarial(dir: &Path) {
     let seg = |pool: usize| GenSeg {
         pool,
         declared: Declared::Derived,
-        decisions_table: true,
+        decisions: Decisions::Rows,
         specs: (1..=2)
             .map(|n| GenSpec {
                 prefix_of: pool,
@@ -739,7 +739,7 @@ fn cli_impact_maps_files_to_segments_and_dependents() {
     let seg = |pool: usize| GenSeg {
         pool,
         declared: Declared::Derived,
-        decisions_table: true,
+        decisions: Decisions::Rows,
         specs: vec![GenSpec {
             prefix_of: pool,
             number: 1,
@@ -935,4 +935,123 @@ fn mcp_add_spec_rejects_id_owned_by_a_longer_prefix() {
         "TASK-TRACKER-009 belongs to task-tracker, not task: {}",
         r.text
     );
+}
+
+// @spec MCP-034
+#[test]
+fn mcp_file_tools_refuse_hidden_files() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    write(dir.path(), ".env", "TOKEN=TOP-SECRET\n");
+    write(dir.path(), "docs/.private/notes.md", "TOP-SECRET\n");
+    let mut m = Mcp::start();
+    for (tool, path) in [
+        ("lid_read_file", ".env"),
+        ("lid_read_file", "docs/.private/notes.md"),
+        ("lid_get_decision", ".env"),
+    ] {
+        let r = m.call(tool, &json!({"project_root": dir.path(), "path": path}));
+        assert!(
+            r.failed() && !r.text.contains("TOP-SECRET"),
+            "{tool} {path}: {}",
+            r.text
+        );
+    }
+}
+
+// @spec MCP-035
+#[cfg(unix)]
+#[test]
+fn mcp_writes_refuse_symlinks_out_of_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let outside = tempfile::tempdir().unwrap();
+    // A registered segment whose intent folder is a symlink leading out.
+    let index = dir.path().join("docs/arrows/index.yaml");
+    let text = fs::read_to_string(&index).unwrap()
+        + "  leak:\n    status: MAPPED\n    detail: leak/overview.md\n";
+    fs::write(&index, text).unwrap();
+    write(dir.path(), "docs/arrows/leak/overview.md", "# leak\n");
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("docs/intent/leak")).unwrap();
+    let mut m = Mcp::start();
+    let r = m.call(
+        "lid_add_spec",
+        &json!({"project_root": dir.path(), "segment_id": "leak", "spec_id": "LEAK-001", "text": "The system shall leak."}),
+    );
+    assert!(r.failed(), "{}", r.text);
+    let r = m.call(
+        "lid_append_to_design_doc",
+        &json!({"project_root": dir.path(), "segment_id": "leak", "content": "## Notes"}),
+    );
+    assert!(r.failed(), "{}", r.text);
+    assert_eq!(
+        fs::read_dir(outside.path()).unwrap().count(),
+        0,
+        "a write landed outside the project"
+    );
+}
+
+// @spec XS-008
+#[test]
+fn duplicate_findings_point_at_the_first_definition_on_every_surface() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    // TASK-001 again, in task-tracker's file: a duplicate of task's line.
+    let tt = dir
+        .path()
+        .join("docs/intent/task-tracker/task-tracker-specs.md");
+    let text = fs::read_to_string(&tt).unwrap() + "- [ ] **TASK-001**: again.\n";
+    fs::write(&tt, text).unwrap();
+    let first = "docs/intent/task/task-specs.md";
+
+    let cli_v = cli::check_json(dir.path());
+    let dup = |v: &Value| -> Value {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("duplicate spec ID `TASK-001`")
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("no duplicate finding: {v}"))
+    };
+    let f = dup(&cli_v);
+    assert!(
+        f["related"][0]["path"].as_str().unwrap().ends_with(first),
+        "{f}"
+    );
+    assert!(f["related"][0]["line"].as_u64().unwrap() > 0, "{f}");
+
+    let mut m = Mcp::start();
+    let f = dup(&m
+        .call(
+            "lid_check",
+            &json!({"project_root": dir.path(), "checks": ["spec-id-format"]}),
+        )
+        .json());
+    assert!(
+        f["related"][0]["path"].as_str().unwrap().ends_with(first),
+        "{f}"
+    );
+
+    let published = lid_conformance::surfaces::lsp::findings(dir.path());
+    let diag = published
+        .raw
+        .iter()
+        .filter(|(uri, _)| uri.ends_with("task-tracker-specs.md"))
+        .flat_map(|(_, ds)| ds.iter())
+        .find(|d| {
+            d["message"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("duplicate spec ID")
+        })
+        .cloned()
+        .expect("no duplicate diagnostic");
+    let related = &diag["relatedInformation"][0]["location"]["uri"];
+    assert!(related.as_str().unwrap().ends_with(first), "{diag}");
 }

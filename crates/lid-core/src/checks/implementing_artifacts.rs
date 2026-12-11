@@ -31,6 +31,7 @@ impl Check for ImplementingArtifactsCheck {
                     continue;
                 }
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::ImplementingArtifacts,
                     severity: Severity::Error,
                     category: Category::References,

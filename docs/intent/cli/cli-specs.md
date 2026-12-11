@@ -15,3 +15,5 @@ prefix: CLI
 - [x] **CLI-014**: The lidc refs command shall report every citation of the given spec IDs with its file, line and kind.
 - [x] **CLI-015**: The lidc explain command shall print, for a check ID, what the check guards, its severity and how to fix its findings.
 - [x] **CLI-016**: The lidc impact command shall map each given file to the spec IDs it cites or defines, their segments, and the segments that depend on them.
+- [x] **CLI-017**: When lidc init has scaffolded a project, lidc check --fail-on warning on it shall exit 0.
+- [x] **CLI-018**: If lidc init is given a segment ID or spec prefix that could not load, then it shall exit 2 and write nothing.

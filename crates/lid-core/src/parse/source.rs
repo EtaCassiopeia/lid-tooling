@@ -434,10 +434,56 @@ fn citation_lists_with(line: &str, syntax: Option<&CommentSyntax>) -> Vec<Citati
     let Some(start) = comment_start(line, syntax) else {
         return Vec::new();
     };
+    let spans = code_spans(&line[start..]);
     lists
         .into_iter()
         .filter(|l| l.keyword.start >= start)
+        // Prose about the syntax, as in a doc comment that says
+        // "write `@spec AUTH-001`", is an example, not a citation.
+        .filter(|l| {
+            let at = l.keyword.start - start;
+            !spans.iter().any(|r| r.contains(&at))
+        })
         .collect()
+}
+
+/// Byte ranges inside `text` covered by closed Markdown code spans: a run
+/// of backticks up to the next run of the same length. An unclosed run
+/// opens nothing.
+fn code_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let open = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+        let body = i + open;
+        let mut j = body;
+        let mut closed = None;
+        while j < bytes.len() {
+            if bytes[j] == b'`' {
+                let run = bytes[j..].iter().take_while(|&&b| b == b'`').count();
+                if run == open {
+                    closed = Some(j);
+                    break;
+                }
+                j += run;
+            } else {
+                j += 1;
+            }
+        }
+        match closed {
+            Some(end) => {
+                spans.push(body..end);
+                i = end + open;
+            }
+            None => i = body,
+        }
+    }
+    spans
 }
 
 /// How a single quote behaves in a language family.
@@ -1866,5 +1912,37 @@ mod raw_string_tests {
     #[test]
     fn unclosed_raw_string_swallows_the_line() {
         assert_eq!(rust_comment("let s = r#\"open // @spec A-1"), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod code_span_tests {
+    use super::*;
+
+    fn cited(path: &str, line: &str) -> Vec<String> {
+        find_citations_in_text(Path::new(path), line)
+            .into_iter()
+            .map(|c| c.id.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn at_spec_inside_a_code_span_in_a_comment_is_prose() {
+        assert_eq!(
+            cited("a.rs", "/// the author writes `@spec A-001, A-002`."),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            cited("a.py", "# e.g. ``@spec A-001`` cites A-001"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn citations_outside_code_spans_still_count() {
+        assert_eq!(cited("a.rs", "// @spec A-001 — see `docs`"), ["A-001"]);
+        assert_eq!(cited("a.rs", "// `x` then @spec A-002"), ["A-002"]);
+        assert_eq!(cited("a.rs", "// unclosed ` @spec A-003"), ["A-003"]);
     }
 }

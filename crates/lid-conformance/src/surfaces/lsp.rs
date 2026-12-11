@@ -49,6 +49,8 @@ pub fn uri(path: &Path) -> String {
 pub struct Published {
     pub diagnostics: Bag,
     pub summary: Value,
+    /// The last diagnostics published per file URI, as sent.
+    pub raw: HashMap<String, Vec<Value>>,
 }
 
 pub fn findings(root: &Path) -> Published {
@@ -132,5 +134,6 @@ pub fn findings(root: &Path) -> Published {
     Published {
         diagnostics,
         summary,
+        raw: latest,
     }
 }

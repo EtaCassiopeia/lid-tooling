@@ -44,6 +44,7 @@ impl Check for ReverseOrphanCheck {
                 continue;
             }
             findings.push(Finding {
+                related: Vec::new(),
                 check: CheckId::ReverseOrphan,
                 severity: Severity::Error,
                 category: Category::Orphans,

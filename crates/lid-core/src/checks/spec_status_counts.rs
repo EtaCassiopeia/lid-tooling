@@ -90,6 +90,7 @@ fn drift_finding(
     remediation: String,
 ) -> Finding {
     Finding {
+        related: Vec::new(),
         check: CheckId::SpecStatusCounts,
         severity: Severity::Warning,
         category: Category::Coverage,

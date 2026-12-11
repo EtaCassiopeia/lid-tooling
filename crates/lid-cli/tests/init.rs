@@ -129,7 +129,7 @@ fn rows_added_to_the_scaffolded_decisions_table_are_read_by_check() {
 }
 
 #[test]
-fn fresh_init_warns_only_about_missing_decision_rows() {
+fn fresh_init_reports_only_an_info_about_empty_decisions() {
     let dir = tempfile::tempdir().unwrap();
     init_project(dir.path());
 
@@ -139,7 +139,9 @@ fn fresh_init_warns_only_about_missing_decision_rows() {
     let findings = v["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 1, "{v}");
     assert_eq!(findings[0]["check"], "lld-decisions", "{v}");
-    assert_eq!(findings[0]["severity"], "warning", "{v}");
+    // A header-only table is a scaffold, not a gap: info, so a fresh project
+    // passes `--fail-on warning` (see `every_accepted_init_passes_its_own_gate`).
+    assert_eq!(findings[0]["severity"], "info", "{v}");
 }
 
 fn init_stdout(dir: &std::path::Path) -> String {
@@ -280,4 +282,48 @@ fn init_output_aligns_every_description_in_one_column() {
 
     assert_eq!(index_col, 39, "{stdout}");
     assert_eq!(arrow_col, 39, "{stdout}");
+}
+
+// @spec CLI-018
+#[test]
+fn init_refuses_ids_that_would_not_load() {
+    for (flag, value) in [
+        ("--segment", "core-"),
+        ("--segment", "Core"),
+        ("--segment", "2fa"),
+        ("--spec-prefix", "auth"),
+        ("--spec-prefix", "AUTH-"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        assert_cmd::Command::cargo_bin("lidc")
+            .unwrap()
+            .args(["init", flag, value])
+            .current_dir(dir.path())
+            .assert()
+            .code(2);
+        assert!(
+            !dir.path().join("docs").exists(),
+            "{flag} {value}: wrote files before refusing"
+        );
+    }
+}
+
+// @spec CLI-017
+#[test]
+fn every_accepted_init_passes_its_own_gate() {
+    for segment in ["core", "payment-gateway", "v2-api"] {
+        let dir = tempfile::tempdir().unwrap();
+        assert_cmd::Command::cargo_bin("lidc")
+            .unwrap()
+            .args(["init", "--segment", segment])
+            .current_dir(dir.path())
+            .assert()
+            .success();
+        assert_cmd::Command::cargo_bin("lidc")
+            .unwrap()
+            .args(["check", "--fail-on", "warning"])
+            .current_dir(dir.path())
+            .assert()
+            .code(0);
+    }
 }
