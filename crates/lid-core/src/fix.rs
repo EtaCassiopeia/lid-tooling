@@ -52,6 +52,20 @@ pub fn status_word(status: SpecStatus) -> &'static str {
     }
 }
 
+/// The marker a spec at `status` should get to resolve a `check` finding,
+/// given whether code or tests cite it; `None` when there is no mechanical
+/// fix. The one rule behind both `lidc fix` and `lid-lsp`'s quick fixes.
+#[must_use]
+pub fn target_status(check: CheckId, status: SpecStatus, cited: bool) -> Option<SpecStatus> {
+    match (check, status) {
+        (CheckId::SpecStatusCounts, SpecStatus::Open | SpecStatus::Deferred) if cited => {
+            Some(SpecStatus::Implemented)
+        }
+        (CheckId::Coverage, SpecStatus::Implemented) if !cited => Some(SpecStatus::Open),
+        _ => None,
+    }
+}
+
 /// The fixes for `findings`, one per spec, in file and line order.
 #[must_use]
 pub fn fixes(repo: &LidRepo, findings: &[Finding]) -> Vec<Fix> {
@@ -78,14 +92,8 @@ pub fn fixes(repo: &LidRepo, findings: &[Finding]) -> Vec<Fix> {
         let Some([(path, line, status)]) = defined.get(id).map(Vec::as_slice) else {
             continue;
         };
-        let to = match (f.check, status) {
-            (CheckId::SpecStatusCounts, SpecStatus::Open | SpecStatus::Deferred)
-                if cited.contains(id) =>
-            {
-                SpecStatus::Implemented
-            }
-            (CheckId::Coverage, SpecStatus::Implemented) if !cited.contains(id) => SpecStatus::Open,
-            _ => continue,
+        let Some(to) = target_status(f.check, *status, cited.contains(id)) else {
+            continue;
         };
         if seen.insert(id.clone()) {
             out.push(Fix {

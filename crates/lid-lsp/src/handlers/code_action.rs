@@ -11,6 +11,9 @@
 //!   code is implemented, and marking it open would only trade this warning
 //!   for a `spec-status-counts` one.
 //!
+//! Which marker each finding gets is [`lid_core::fix::target_status`], the
+//! rule `lidc fix` and `lid_fix` use too.
+//!
 //! Actions are driven by the diagnostics the client sends back, each
 //! re-checked against the current buffer line so a stale diagnostic yields
 //! nothing. Every action carries a `WorkspaceEdit` built with the same
@@ -22,12 +25,13 @@ use std::path::Path;
 
 use super::position::{byte_range_to_lsp_range, byte_to_utf16, utf16_to_byte};
 use super::rename::read_path;
+use lid_core::fix;
 use lid_core::model::{SpecFile, SpecStatus};
 use lid_core::parse::markdown::{
     append_spec_line_edit, render_spec_line, spec_line_matches, status_marker,
 };
 use lid_core::parse::source::find_citations_in_text;
-use lid_core::{DocStore, LidRepo, SpecId};
+use lid_core::{CheckId, DocStore, LidRepo, SpecId};
 use tower_lsp::lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, NumberOrString, Position, Range,
     TextEdit, Url, WorkspaceEdit,
@@ -73,18 +77,12 @@ pub fn code_actions(
                 (idx, byte),
                 diag,
             )),
-            "spec-status-counts" => out.extend(mark_action(
-                text,
-                uri,
-                line_idx,
-                byte,
-                diag,
-                SpecStatus::Implemented,
-            )),
-            "coverage" => out.extend(
-                mark_action(text, uri, line_idx, byte, diag, SpecStatus::Open)
-                    .filter(|_| !cited_from_source(repo, text, line_idx)),
-            ),
+            "spec-status-counts" | "coverage" => {
+                let Ok(check) = code.parse::<CheckId>() else {
+                    continue;
+                };
+                out.extend(mark_action(repo, text, uri, line_idx, byte, diag, check));
+            }
             _ => {}
         }
     }
@@ -179,28 +177,26 @@ fn append_edit(store: &DocStore, file: &SpecFile, id: &SpecId) -> Option<(Url, T
 /// "Mark ID <to>" on the spec line at `line_idx`, when the diagnostic still
 /// sits on that line's ID and its status is not already `to`.
 fn mark_action(
+    repo: &LidRepo,
     text: &str,
     uri: &Url,
     line_idx: u32,
     byte: usize,
     diag: &Diagnostic,
-    to: SpecStatus,
+    check: CheckId,
 ) -> Option<CodeActionOrCommand> {
     let idx = usize::try_from(line_idx).ok()?;
     let (_, m) = spec_line_matches(text).find(|(i, _)| *i == idx)?;
-    if !m.id_byte_range.contains(&byte) || m.status == to {
+    if !m.id_byte_range.contains(&byte) {
         return None;
     }
+    let to = fix::target_status(check, m.status, cited_from_source(repo, text, line_idx))?;
     let line = text.lines().nth(idx)?;
     let edit = TextEdit {
         range: byte_range_to_lsp_range(line_idx, line, &m.marker_byte_range),
         new_text: status_marker(to).to_string(),
     };
-    let verb = match to {
-        SpecStatus::Implemented => "implemented",
-        SpecStatus::Open => "open",
-        SpecStatus::Deferred => "deferred",
-    };
+    let verb = fix::status_word(to);
     Some(quick_fix(
         format!("Mark {} {verb}", m.id),
         diag,
@@ -468,7 +464,13 @@ mod tests {
 
     #[test]
     fn spec_status_marks_open_and_deferred_specs_implemented() {
-        let (_d, repo) = repo_with(&[(AUTH, None, AUTH_SPECS)]);
+        let (_d, mut repo) = repo_with(&[(AUTH, None, AUTH_SPECS)]);
+        repo.citations.push(lid_core::model::SpecCitation {
+            id: SpecId::parse("AUTH-002").unwrap(),
+            file: repo.root.join("tests/auth.rs"),
+            line: 1,
+            kind: lid_core::model::CitationKind::Test,
+        });
         let spec_uri = uri(&repo.root.join(AUTH));
         for text in [
             "# auth\n\n- [ ] **AUTH-002**: b — é\n",
