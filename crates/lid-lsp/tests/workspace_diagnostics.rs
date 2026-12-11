@@ -598,3 +598,53 @@ fn a_clean_repo_gets_a_summary_too() {
         json!({"status": "checked", "errors": 0, "warnings": 0, "infos": 0, "files": []})
     );
 }
+
+// @spec CORE-016
+#[test]
+fn completion_never_offers_an_id_below_the_recorded_high_water_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(root.join("docs/arrows/auth")).unwrap();
+    fs::create_dir_all(root.join("docs/intent/auth")).unwrap();
+    fs::write(
+        root.join("docs/arrows/index.yaml"),
+        "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth/overview.md\n",
+    )
+    .unwrap();
+    fs::write(root.join("docs/arrows/auth/overview.md"), "# auth\n").unwrap();
+    let specs = root.join("docs/intent/auth/auth-specs.md");
+    let saved = "---\nprefix: AUTH\nnext: 9\n---\n\n# auth\n\n- [ ] **AUTH-001**: The system shall log in.\n";
+    fs::write(&specs, saved).unwrap();
+
+    let mut s = Session::start_with(&root, &opt_in());
+    s.wait_summary(0, "the project loaded", |v| v["status"] == "checked");
+    let text = format!("{saved}- [ ] **");
+    let line = text.lines().count() - 1;
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {"uri": uri(&specs), "languageId": "markdown", "version": 1, "text": text}}),
+    );
+    s.send(
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion",
+        "params": {"textDocument": {"uri": uri(&specs)},
+            "position": {"line": line, "character": "- [ ] **".len()}}}),
+    );
+
+    let deadline = Instant::now() + TIMEOUT;
+    let result = loop {
+        let msg =
+            s.rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("completion response");
+        if msg["id"] == 2 {
+            break msg["result"].clone();
+        }
+    };
+    let items = result
+        .as_array()
+        .or_else(|| result["items"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let labels: Vec<&str> = items.iter().filter_map(|i| i["label"].as_str()).collect();
+    assert!(labels.contains(&"AUTH-009"), "{labels:?}");
+    assert!(!labels.contains(&"AUTH-002"), "{labels:?}");
+}
