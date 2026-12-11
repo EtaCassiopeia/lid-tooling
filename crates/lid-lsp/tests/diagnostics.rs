@@ -11,6 +11,17 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+fn uri(path: &Path) -> String {
+    // `file:///C:/x` on Windows (whose canonical paths start `\\?\`), `file:///x` elsewhere.
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
 fn frame(body: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let _ = write!(out, "Content-Length: {}\r\n\r\n", body.len());
@@ -119,10 +130,7 @@ fn did_open_publishes_diagnostic_for_unknown_spec_citation() {
     // dedicated thread so the main thread can enforce a hard timeout via
     // a channel.  `read_framed_message` uses blocking I/O; without this
     // indirection a stalled server would hang the test indefinitely.
-    let uri_clone = format!(
-        "file://{}",
-        source_path.to_string_lossy().replace('\\', "/")
-    );
+    let uri_clone = uri(&source_path);
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         let initialize =
@@ -150,10 +158,7 @@ fn did_open_publishes_diagnostic_for_unknown_spec_citation() {
 
     let parsed: serde_json::Value = serde_json::from_str(&notification).unwrap();
     let params = &parsed["params"];
-    let uri = format!(
-        "file://{}",
-        source_path.to_string_lossy().replace('\\', "/")
-    );
+    let uri = uri(&source_path);
     assert_eq!(params["uri"], serde_json::Value::String(uri));
     let diagnostics = params["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1, "got: {diagnostics:?}");
@@ -196,10 +201,7 @@ fn code_action_offers_adding_an_unknown_citation_to_its_spec_file() {
         .expect("spawn lid-lsp");
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    let uri = format!(
-        "file://{}",
-        source_path.to_string_lossy().replace('\\', "/")
-    );
+    let uri = uri(&source_path);
 
     let (tx, rx) = mpsc::channel::<(String, String)>();
     std::thread::spawn(move || {

@@ -45,6 +45,33 @@ jobs:
         if: matrix.kind == 'test'
         run: cargo test --workspace
 
+  # The release ships macOS and Windows binaries, so they are built and
+  # tested here too, not only on Linux.
+  test-os:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo build
+        run: cargo build --workspace --all-targets
+
+      - name: cargo test
+        # Not yet run green on Windows: failures there are reported, not
+        # blocking. Make it blocking once a Windows run passes.
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        run: cargo test --workspace
+
   orca-plugin:
     name: Orca plugin
     runs-on: ubuntu-latest

@@ -49,7 +49,14 @@ fn read_framed_message<R: Read>(reader: &mut R) -> Option<String> {
 }
 
 fn uri(path: &Path) -> String {
-    format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+    // `file:///C:/x` on Windows (whose canonical paths start `\\?\`), `file:///x` elsewhere.
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
 }
 
 /// A running server, with every message it sends parsed onto `rx`.

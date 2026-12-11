@@ -1,15 +1,15 @@
 TLC2 Version 2026.11.02.164701 (rev: dc6a944)
 Warning: Please run the Java VM, which executes TLC with a throughput optimized garbage collector, by passing the "-XX:+UseParallelGC" property.
 (Use the -nowarning option to disable this warning.)
-Running breadth-first search Model-Checking with fp 29 and seed -6740953892179606103 with 2 workers on 10 cores with 3072MB heap and 64MB offheap memory [pid: 13923] (Mac OS X 26.7.3 aarch64, Amazon.com Inc. 25.0.4 64bit, MSBDiskFPSet, DiskStateQueue).
-Parsing file /Users/dzm226/dev/code/lid-tooling/.claude/worktrees/specular/formal/lid-lsp/LspReload.tla
-Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/Naturals.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/FiniteSets.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/_TLCTrace.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/Sequences.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/TLC.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/TLCExt.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /private/var/folders/q8/6_qhg1wx7wsbgwm22whv8y4m0000gp/T/tlc-10352649752322189999/Integers.tla (jar:file:/Users/dzm226/.cache/specular-lite/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Integers.tla)
+Running breadth-first search Model-Checking with fp 29 and seed -6740953892179606103 with 2 workers on 10 cores with 3072MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 26.7.3 aarch64, Amazon.com Inc. 25.0.4 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/lid-lsp/LspReload.tla
+Parsing file <tmp>/Naturals.tla (jar:file:<path>/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file <tmp>/FiniteSets.tla (jar:file:<path>/tla2tools-1.8.0.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file <tmp>/_TLCTrace.tla (jar:file:<path>/tla2tools-1.8.0.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file <tmp>/Sequences.tla (jar:file:<path>/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file <tmp>/TLC.tla (jar:file:<path>/tla2tools-1.8.0.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file <tmp>/TLCExt.tla (jar:file:<path>/tla2tools-1.8.0.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file <tmp>/Integers.tla (jar:file:<path>/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Integers.tla)
 Semantic processing of module Naturals
 Semantic processing of module Sequences
 Semantic processing of module FiniteSets

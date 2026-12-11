@@ -43,7 +43,23 @@ fn read_framed<R: Read>(r: &mut R) -> Option<String> {
 }
 
 pub fn uri(path: &Path) -> String {
-    format!("file://{}", path.to_string_lossy())
+    // `file:///C:/x` on Windows (whose canonical paths start `\\?\`), `file:///x` elsewhere.
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
+/// The path a `file://` URI names: [`uri`] reversed.
+fn path_of(u: &str) -> String {
+    let p = u.strip_prefix("file://").unwrap_or(u);
+    match p.strip_prefix('/') {
+        Some(rest) if rest.get(1..2) == Some(":") => rest.to_owned(),
+        _ => p.to_owned(),
+    }
 }
 
 pub struct Published {
@@ -115,7 +131,7 @@ pub fn findings(root: &Path) -> Published {
         _ => "hint",
     };
     let diagnostics = bag(latest.iter().flat_map(|(u, ds)| {
-        let path = u.strip_prefix("file://").unwrap_or(u).to_owned();
+        let path = path_of(u);
         let root = root.clone();
         ds.iter()
             .filter(|d| d["source"] == "lid-lsp")
