@@ -55,6 +55,16 @@ impl RepoRegistry {
                 "'{path}' must be relative to the project root, without '..'"
             )));
         }
+        // LID never reads hidden files (docs/project-layout.md §Ignore rules),
+        // and they are where secrets live: `.env`, `.git/config`, `.npmrc`.
+        if rel
+            .components()
+            .any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')))
+        {
+            return Err(McpToolError::PathOutsideProject(format!(
+                "'{path}' is a hidden file or under a hidden directory"
+            )));
+        }
         let root = self.load(project_root).await?.root;
         let root = std::fs::canonicalize(&root)?;
         let file = std::fs::canonicalize(root.join(rel))?;
