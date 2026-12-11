@@ -67,7 +67,7 @@ The file formats are described in [Project layout](project-layout.md).
 Runs the coherence checks and reports what it finds.
 
 ```sh
-lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --no-baseline | --write-baseline FILE]
+lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --no-baseline | --write-baseline FILE] [--base REV]
 ```
 
 | Flag | Default | Meaning |
@@ -77,12 +77,13 @@ lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | 
 | `--baseline FILE` | `settings.baseline` | Report, and fail on, only findings the baseline file does not record. See [Baselines](#baselines). `FILE` is relative to the working directory; `settings.baseline` to the project root. |
 | `--no-baseline` | | Ignore `settings.baseline` and report every finding. |
 | `--write-baseline FILE` | none | Record the current findings (after `--only`) in `FILE`, replacing it, and exit 0. |
+| `--base REV` | none | Also compare with the project at git revision `REV` and report [lost links](#guarding-against-lost-links) as `lost-links` warnings. |
 
-14 of the 16 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
+14 of the 17 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
 
-`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`
+`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`, `lost-links`
 
-`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`.
+`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`. [`lost-links`](checks.md#lost-links) reports only with `--base`.
 
 Text output groups findings by severity, errors first. Each finding shows the location, the check ID, the message and, after `→`, a suggested fix:
 
@@ -173,6 +174,25 @@ The file is JSON, version 1:
 ```
 
 A file that cannot be read or parsed, or has another `version`, is an error (exit 2).
+
+### Guarding against lost links
+
+Flipping a spec from `[x]` to `[ ]`, or deleting it together with its citations, leaves a project every check accepts.
+`--base` compares the project with the same project at a git revision, such as the branch a pull request targets:
+
+```sh
+lidc check --base origin/main --fail-on warning
+```
+
+Each spec that was `[x]` and cited by a test or code at `REV`, and that nothing cites now, is reported as a
+[`lost-links`](checks.md#lost-links) warning when it is now `[ ]` or `[D]` (at its spec line) or no longer defined (at
+the spec file that defined it). A spec that is still `[x]`, or still cited, is not reported. LID allows deleting specs
+that are no longer wanted, so these are warnings: they fail the run only with `--fail-on warning`, and a baseline can
+record the ones you accept. They are added to the checks `--only` selects.
+
+The revision is read with `git archive`, so the repository, its index and its worktrees are not changed. The project
+may sit in a subdirectory of the repository. A revision that does not name a commit, a project outside a git
+repository, or a revision without the project is an error (exit 2).
 
 ## lidc status
 
@@ -345,6 +365,7 @@ Exit 2 covers:
 - an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line;
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
 - a `--baseline` file that cannot be read or is not a version 1 baseline;
+- a `--base` revision that does not name a commit or has no LID project at the same path, a project outside a git repository, or `git` not on PATH;
 - for the query commands, an unknown segment, check or status, an invalid spec ID, or an undefined ID given to `specs`;
 - `init` in a directory that already has a LID project, or with an invalid `--segment` or `--spec-prefix`.
 

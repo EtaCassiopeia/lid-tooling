@@ -1,6 +1,6 @@
 # Checks
 
-`lid-core` has sixteen checks: fourteen run by default, and two [opt-in checks](#opt-in-checks) run only when a project asks for them. You get the same findings from every tool: `lidc check` in CI, the
+`lid-core` has seventeen checks: fourteen run by default, two [opt-in checks](#opt-in-checks) run only when a project asks for them, and [`lost-links`](#lost-links) runs only when you compare with a base revision. You get the same findings from every tool: `lidc check` in CI, the
 Problems panel and status bar in your editor, `lid_check` for agents, and the status item in Orca. This page lists each
 check, what it verifies and how to fix what it reports.
 
@@ -40,11 +40,13 @@ unusable [`settings`](project-layout.md#settings) entry. See
 | [`arrow-doc-structure`](#arrow-doc-structure) | info | `## References` subsections have names the tools recognise |
 | [`ears-lint`](#ears-lint) | warning | Spec lines are in an EARS form, state one obligation and avoid the project's imprecise terms |
 | [`code-coverage`](#code-coverage) | warning | Every implemented `[x]` spec is cited by code |
+| [`lost-links`](#lost-links) | warning | No implemented, cited spec lost its marker or its last citation since a base revision |
 
 Run a subset with `lidc check --only coverage,reverse-orphan`, or pass `checks` to the `lid_check` MCP tool.
 
 `ears-lint` and `code-coverage` are opt-in: they run only when named in `--only`, the `checks` parameter or
-[`settings.checks`](project-layout.md#settings).
+[`settings.checks`](project-layout.md#settings). `lost-links` runs only with `lidc check --base REV` or the `base`
+parameter of `lid_check`.
 
 ## What each check guards
 
@@ -71,7 +73,7 @@ flowchart TB
     end
     subgraph CIT["tests and code"]
         direction LR
-        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn ~~~ code-coverage:::optin
+        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn ~~~ code-coverage:::optin ~~~ lost-links:::optin
     end
     IDX --> ARW --> LLD --> SPC
     CIT -- "cite with @spec" --> SPC
@@ -258,3 +260,19 @@ shows that a spec works, not where it is implemented. Together with `coverage`, 
 
 **Fix:** cite the spec with `@spec` from the code that implements it. If it is not implemented after all, mark it
 `[ ]`.
+
+## Comparing with a base revision
+
+A downgraded spec is reported at its spec line. A deleted one is reported at the spec file that defined it, with no
+line. See [Guarding against lost links](cli.md#guarding-against-lost-links).
+
+### `lost-links`
+
+Runs only with `lidc check --base REV` or the `base` parameter of `lid_check`, which compare the project with
+the same project at a git revision. A spec that was marked `[x]` and cited by a test or code at the base is reported
+when nothing cites it now and either it is now `[ ]` or `[D]`, or no spec file defines it any more. Every other check
+accepts both changes, so without this one a lost link goes unnoticed. LID allows removing specs that are no longer
+wanted, so these are warnings.
+
+**Fix:** restore the `[x]` marker or the spec, and a citation, if the behaviour is still wanted. Otherwise accept the
+removal, or record the warning in a baseline.

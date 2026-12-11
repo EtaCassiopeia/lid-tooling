@@ -8,6 +8,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- `lidc check --base REV` (and `base` on `lid_check`) compares the project with the same project at a git revision
+  and reports, as `lost-links` warnings, specs that were `[x]` and cited there but are now `[ ]`, `[D]` or deleted
+  and cited by nothing, so flipping a marker or deleting a spec with its citations no longer silences the checks.
+  The revision is read with `git archive`; the repository is not changed.
 - Two opt-in checks, which run only when named in `--only`, the `checks` parameter or `settings.checks`:
   `ears-lint` reports a spec line that is not in an EARS form, states more than one `shall`, or uses a term listed in
   the new `settings.ears_lint.imprecise_terms`; `code-coverage` reports an `[x]` spec that no code cites (a test

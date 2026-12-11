@@ -12,6 +12,8 @@ pub mod checks;
 pub mod edit;
 pub mod error;
 pub mod fix;
+pub mod git;
+pub mod lost_links;
 pub mod model;
 pub mod navigator;
 pub mod parse;

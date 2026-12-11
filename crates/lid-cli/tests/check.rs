@@ -961,3 +961,151 @@ fn an_unreadable_baseline_is_an_error() {
     let (code, _) = check_with(dir.path(), &["--baseline", missing.to_str().unwrap()]);
     assert_eq!(code, Some(2));
 }
+
+fn have_git() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Run git in `dir`, isolated from the developer's git config.
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=lid",
+            "-c",
+            "user.email=lid@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        // A config file that does not exist reads as empty on every OS.
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            std::env::temp_dir().join("lid-tooling-tests-no-gitconfig"),
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A git repository holding a LID project in `proj/` with three
+/// implemented, test-cited specs, committed once.
+fn committed_project(dir: &Path) -> std::path::PathBuf {
+    let root = dir.join("proj");
+    make_minimal_repo(&root, "");
+    fs::write(
+        root.join("docs/intent/auth/auth-specs.md"),
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [x] **AUTH-002**: ok.\n- [x] **AUTH-003**: ok.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/auth.test.ts"),
+        "// @spec AUTH-001, AUTH-002, AUTH-003\n",
+    )
+    .unwrap();
+    git(dir, &["init", "-q"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "base"]);
+    root
+}
+
+// @spec CLI-022, CORE-026
+#[test]
+fn base_reports_specs_downgraded_or_deleted_with_their_last_citation() {
+    if !have_git() {
+        eprintln!("git is not on PATH; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = committed_project(dir.path());
+    // AUTH-002 flips to [ ], AUTH-003 is deleted, and both lose their citation.
+    fs::write(
+        root.join("docs/intent/auth/auth-specs.md"),
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [ ] **AUTH-002**: ok.\n",
+    )
+    .unwrap();
+    fs::write(root.join("tests/auth.test.ts"), "// @spec AUTH-001\n").unwrap();
+    git(dir.path(), &["commit", "-q", "-am", "drop links"]);
+
+    // Without --base, every check accepts the change.
+    let (code, v) = check_with(&root, &[]);
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0, "{v}");
+
+    let status_before = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap()
+        .stdout;
+    let (code, v) = check_with(&root, &["--base", "HEAD~1"]);
+    assert_eq!(code, Some(0), "warnings do not fail the default gate: {v}");
+    let got: Vec<(&str, &str, Option<u64>)> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            assert_eq!(f["check"], "lost-links", "{v}");
+            assert_eq!(f["severity"], "warning", "{v}");
+            (
+                f["spec"].as_str().unwrap(),
+                f["message"].as_str().unwrap(),
+                f["location"]["line"].as_u64(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "AUTH-002",
+                "spec `AUTH-002` was implemented and cited at HEAD~1; it is now [ ] and nothing cites it",
+                Some(4)
+            ),
+            (
+                "AUTH-003",
+                "spec `AUTH-003` was implemented and cited at HEAD~1; it was deleted together with its last citation",
+                None
+            ),
+        ],
+        "{v}"
+    );
+    let (code, _) = check_with(&root, &["--base", "HEAD~1", "--fail-on", "warning"]);
+    assert_eq!(code, Some(1));
+
+    // The repository, index and worktree are untouched.
+    let status_after = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap()
+        .stdout;
+    assert_eq!(status_before, status_after);
+}
+
+// @spec CLI-023
+#[test]
+fn base_with_an_unknown_revision_exits_2() {
+    if !have_git() {
+        eprintln!("git is not on PATH; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = committed_project(dir.path());
+    let (code, v) = check_with(&root, &["--base", "no-such-branch"]);
+    assert_eq!(code, Some(2), "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("unknown revision `no-such-branch`"), "{v}");
+}

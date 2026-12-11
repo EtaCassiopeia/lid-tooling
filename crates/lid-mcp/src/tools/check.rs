@@ -25,6 +25,13 @@ pub struct CheckInput {
     /// Defaults to the project's `settings.baseline`; "" means none.
     #[serde(default)]
     pub baseline: Option<String>,
+    /// Optional git revision (e.g. "main", "HEAD~1") to compare with, as
+    /// `lidc check --base` does: specs implemented and cited there that
+    /// have since lost their `[x]` marker, or were deleted, along with their
+    /// last citation are added as `lost-links` warnings. The repository is
+    /// not changed. An unknown revision is an error.
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,12 +115,21 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
     };
     let root_path = repo.root.clone();
     let root = repo.root.to_string_lossy().into_owned();
+    let base = input.base.filter(|b| !b.is_empty());
     let mut findings = tokio::task::spawn_blocking(move || {
         let requested = (!filter.is_empty()).then_some(filter);
-        lid_core::settings::run_checks(&repo, requested.as_ref())
+        let mut findings = lid_core::settings::run_checks(&repo, requested.as_ref());
+        if let Some(rev) = &base {
+            let lost = lid_core::lost_links::lost_links_since(&repo, rev).map_err(|e| {
+                McpToolError::InvalidInput(format!("base {rev}: {}", error_chain(&e)))
+            })?;
+            findings.extend(lost);
+        }
+        Ok::<_, McpToolError>(findings)
     })
     .await
-    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+    .map_err(ErrorData::from)?;
 
     let baseline = baseline.map(|(path, b)| {
         let split = b.split(std::mem::take(&mut findings), &root_path);
@@ -139,29 +155,7 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         .count();
     let total = findings.len();
 
-    let summaries = findings
-        .into_iter()
-        .map(|f| FindingSummary {
-            check: f.check.to_string(),
-            severity: f.severity.to_string(),
-            category: f.category.to_string(),
-            message: f.message,
-            location: f.location.map(|l| LocationSummary {
-                path: l.path.to_string_lossy().into_owned(),
-                line: l.line,
-            }),
-            spec: f.spec.map(|s| s.to_string()),
-            remediation: f.remediation,
-            related: f
-                .related
-                .into_iter()
-                .map(|l| LocationSummary {
-                    path: l.path.to_string_lossy().into_owned(),
-                    line: l.line,
-                })
-                .collect(),
-        })
-        .collect();
+    let summaries = findings.into_iter().map(summarize).collect();
 
     let out = CheckOutput {
         root,
@@ -173,4 +167,42 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         findings: summaries,
     };
     serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
+}
+
+/// `e` and its sources, joined with `: `.
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        let text = s.to_string();
+        if !out.ends_with(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        source = s.source();
+    }
+    out
+}
+
+fn summarize(f: lid_core::Finding) -> FindingSummary {
+    FindingSummary {
+        check: f.check.to_string(),
+        severity: f.severity.to_string(),
+        category: f.category.to_string(),
+        message: f.message,
+        location: f.location.map(|l| LocationSummary {
+            path: l.path.to_string_lossy().into_owned(),
+            line: l.line,
+        }),
+        spec: f.spec.map(|s| s.to_string()),
+        remediation: f.remediation,
+        related: f
+            .related
+            .into_iter()
+            .map(|l| LocationSummary {
+                path: l.path.to_string_lossy().into_owned(),
+                line: l.line,
+            })
+            .collect(),
+    }
 }

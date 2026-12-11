@@ -131,6 +131,14 @@ struct CheckArgs {
     /// replacing it, and exit 0.
     #[arg(long, value_name = "FILE")]
     write_baseline: Option<PathBuf>,
+
+    /// Compare with the project at this git revision and also report, as
+    /// `lost-links` warnings, specs that were implemented and cited there
+    /// but have lost their `[x]` marker, or were deleted, along with their
+    /// last citation. The revision is read with `git archive`; the
+    /// repository is not changed.
+    #[arg(long, value_name = "REV")]
+    base: Option<String>,
 }
 
 #[derive(Args)]
@@ -397,6 +405,11 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
     };
 
     let mut findings = lid_core::settings::run_checks(&repo, only.as_ref());
+    if let Some(rev) = &args.base {
+        let lost = lid_core::lost_links::lost_links_since(&repo, rev)
+            .with_context(|| format!("comparing with --base {rev}"))?;
+        findings.extend(lost);
+    }
 
     if let Some(path) = &args.write_baseline {
         let baseline = Baseline::from_findings(&findings, &repo.root);
