@@ -97,6 +97,9 @@ impl std::fmt::Display for Status {
 /// (`parse → serialize`) produce minimal diffs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
+    /// An unknown or missing status reads as `UNMAPPED`; the loader reports it
+    /// (see [`ArrowIndex::problems`]).
+    #[serde(default = "unmapped", deserialize_with = "lenient_status")]
     pub status: Status,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,7 +178,13 @@ pub struct ArrowIndex {
     /// Free-form grouping of segments under named clusters (e.g. `core`,
     /// `experimental`). `BTreeMap` keeps cluster order stable across
     /// serialize round-trips.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// A `standalone` cluster is the one segment named like it; any other
+    /// entry that is not a list of segment IDs is dropped and reported.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "lenient_taxonomy"
+    )]
     pub taxonomy: BTreeMap<String, Vec<SegmentId>>,
 
     #[serde(default)]
@@ -190,6 +199,54 @@ pub struct ArrowIndex {
     /// reports each as an error.
     #[serde(skip)]
     pub problems: Vec<IndexProblem>,
+}
+
+/// A YAML value the lenient fields accept as written, or set aside.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Lenient {
+    Text(String),
+    List(Vec<String>),
+    Other(serde::de::IgnoredAny),
+}
+
+fn unmapped() -> Status {
+    Status::Unmapped
+}
+
+// Deserializing from the text, not a parsed `Value`, keeps every scalar as
+// written: `audited_sha: 8527123` stays a string rather than a number.
+fn lenient_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Status, D::Error> {
+    Ok(match Lenient::deserialize(d)? {
+        Lenient::Text(s) => Status::ALL
+            .into_iter()
+            .find(|st| st.as_str() == s)
+            .unwrap_or(Status::Unmapped),
+        Lenient::List(_) | Lenient::Other(_) => Status::Unmapped,
+    })
+}
+
+fn lenient_taxonomy<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, Vec<SegmentId>>, D::Error> {
+    let raw = BTreeMap::<String, Option<Lenient>>::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(name, members)| {
+            let ids = match members {
+                None => Some(Vec::new()),
+                Some(Lenient::Text(s)) if s == "standalone" => {
+                    SegmentId::parse(&name).ok().map(|id| vec![id])
+                }
+                Some(Lenient::List(items)) => items
+                    .iter()
+                    .map(|i| SegmentId::parse(i).ok())
+                    .collect::<Option<Vec<_>>>(),
+                Some(_) => None,
+            };
+            ids.map(|ids| (name, ids))
+        })
+        .collect())
 }
 
 /// An `index.yaml` entry the loader repaired. See [`ArrowIndex::problems`].
