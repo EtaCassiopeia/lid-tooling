@@ -137,8 +137,9 @@ pub async fn lid_append_to_design_doc(
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 async fn atomic_write(path: &Path, content: &str) -> Result<(), McpToolError> {
-    let tmp = path.with_extension("tmp");
-    tokio::fs::write(&tmp, content).await?;
-    tokio::fs::rename(&tmp, path).await?;
-    Ok(())
+    let (path, content) = (path.to_owned(), content.to_owned());
+    tokio::task::spawn_blocking(move || lid_core::edit::atomic_write(&path, &content))
+        .await
+        .map_err(|e| McpToolError::Io(std::io::Error::other(e)))?
+        .map_err(McpToolError::Io)
 }

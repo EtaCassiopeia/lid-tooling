@@ -28,7 +28,9 @@ cargo test -p lid-conformance --no-fail-fast >"$out/pass.log" 2>&1
 pass_status=$?
 
 echo "2/4 known gaps (#[ignore]d tests; each should fail until fixed)"
-cargo test -p lid-conformance --no-fail-fast -- --ignored >"$out/gaps.log" 2>&1
+# The corpus field test is ignored for needing LID_CORPUS, not as a gap.
+cargo test -p lid-conformance --no-fail-fast -- --ignored \
+  --skip real_projects_load_and_every_surface_agrees >"$out/gaps.log" 2>&1
 
 echo "3/4 lidc check on this repository (its own agent-contract specs)"
 cargo run -q -p lid-cli -- --root . --json check >"$out/self-check.json" 2>"$out/self-check.err"

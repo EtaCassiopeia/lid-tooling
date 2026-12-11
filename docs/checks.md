@@ -80,9 +80,11 @@ A red outline is a check whose most severe finding is an error, amber a warning,
 
 Every segment named in `blocks`, `blockedBy`, `children`, `parent`, `merged_into` or `taxonomy` must exist in
 `arrows`, and every `detail:` path must point at an arrow doc under `docs/arrows/`. A `MERGED` segment needs a
-`merged_into` (error). `merged_into` on a segment that is not `MERGED` is a warning.
+`merged_into` (error). `merged_into` on a segment that is not `MERGED` is a warning. A missing or unknown
+`status` loads as `UNMAPPED`, and a `taxonomy` cluster that is neither a list of segment names nor `standalone` is
+ignored; each is reported here (error) instead of stopping the load.
 
-**Fix:** correct the segment name or the path, or add the missing segment.
+**Fix:** correct the segment name, path, status or cluster, or add the missing segment.
 
 ### `dag`
 

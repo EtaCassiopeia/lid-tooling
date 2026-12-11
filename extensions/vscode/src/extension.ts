@@ -158,9 +158,9 @@ async function cmdInitProject(context: vscode.ExtensionContext): Promise<void> {
         prompt: 'Name of the first segment',
         value: 'core',
         validateInput: (v) =>
-            /^[a-z][a-z0-9-]*$/.test(v.trim())
+            /^[a-z]([a-z0-9-]*[a-z0-9])?$/.test(v.trim())
                 ? undefined
-                : 'Lowercase letters, digits, and hyphens only',
+                : 'Start with a lowercase letter; then lowercase letters, digits and hyphens, not ending with a hyphen',
     });
     if (!segment) { return; }
     const seg = segment.trim();

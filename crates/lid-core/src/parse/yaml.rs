@@ -45,10 +45,15 @@ pub fn load_from_str(content: &str, source_path: &Path) -> Result<ArrowIndex> {
             Ok(index)
         }
         // Parse the text again for the error: it carries the line and column
-        // that a parse of the repaired value would lose.
-        Err(e) => Err(serde_yaml_ng::from_str::<ArrowIndex>(content)
-            .err()
-            .map_or_else(|| located(e), located)),
+        // that a parse of the repaired value would lose. The text may fail
+        // first on something the repair fixed, so only the same error counts.
+        Err(e) => {
+            let message = e.to_string();
+            Err(serde_yaml_ng::from_str::<ArrowIndex>(content)
+                .err()
+                .filter(|orig| orig.to_string().contains(&message))
+                .map_or_else(|| located(e), located))
+        }
     }
 }
 
@@ -257,6 +262,17 @@ arrows:
         assert!(!idx.taxonomy.contains_key("bad") && !idx.taxonomy.contains_key("Worse"));
         let keys: Vec<&str> = idx.problems.iter().map(|p| p.key.as_str()).collect();
         assert_eq!(keys, ["taxonomy.bad", "taxonomy.Worse"]);
+    }
+
+    #[test]
+    fn a_shape_error_after_a_repaired_value_is_the_one_reported() {
+        let err = parse(
+            "schema_version: 2\narrows:\n  auth:\n    status: BOGUS\n    detail: auth.md\n    blocks: {x: 1}\n",
+        )
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("expected a sequence"), "{text}");
+        assert!(!text.contains("BOGUS"), "{text}");
     }
 
     #[test]

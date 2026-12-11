@@ -117,14 +117,31 @@ fn main() -> ExitCode {
                 // result would be.
                 println!(
                     "{}",
-                    serde_json::json!({"error": {"message": format!("{e:#}")}})
+                    serde_json::json!({"error": {"message": error_message(&e)}})
                 );
             } else {
-                eprintln!("error: {e:#}");
+                eprintln!("error: {}", error_message(&e));
             }
             ExitCode::from(2)
         }
     }
+}
+
+/// The error and its causes, skipping a cause whose text its parent already
+/// ends with: `LidError` messages embed their source.
+fn error_message(e: &anyhow::Error) -> String {
+    let mut out = String::new();
+    for cause in e.chain() {
+        let text = cause.to_string();
+        if out.ends_with(&text) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(": ");
+        }
+        out.push_str(&text);
+    }
+    out
 }
 
 fn run(cli: &Cli) -> Result<ExitCode> {

@@ -854,3 +854,28 @@ fn check_messages_name_citations_without_assuming_spec_comments() {
         "{v}"
     );
 }
+
+#[test]
+fn a_load_error_names_its_cause_once() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs/arrows")).unwrap();
+    fs::write(
+        dir.path().join("docs/arrows/index.yaml"),
+        "schema_version: 2\narrows:\n  - auth\n",
+    )
+    .unwrap();
+
+    for json in [false, true] {
+        let mut cmd = Command::cargo_bin("lidc").unwrap();
+        cmd.arg("--root").arg(dir.path()).arg("check");
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let text =
+            String::from_utf8_lossy(if json { &out.stdout } else { &out.stderr }).into_owned();
+        assert_eq!(text.matches("expected a map").count(), 1, "{text}");
+        assert!(text.contains("line 3"), "{text}");
+    }
+}

@@ -5,8 +5,8 @@
 //! from being a second, independent reading of the same documents.
 //!
 //! Scope, which the differential test compares:
-//! `spec-id-format`, `coverage`, `reverse-orphan`, `spec-status-counts`,
-//! `dag` and `path-coherent-prefix`. Arrow-doc `### Tests` / `### Code`
+//! `lld-decisions`, `spec-id-format`, `coverage`, `reverse-orphan`,
+//! `spec-status-counts`, `dag` and `path-coherent-prefix`. Arrow-doc `### Tests` / `### Code`
 //! declarations and `.ignore` files are outside it; the generator writes
 //! neither.
 
