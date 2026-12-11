@@ -20,7 +20,7 @@ pub struct Explanation {
 
 impl CheckId {
     /// Every check, in the order `docs/checks.md` lists them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Schema,
         Self::Dag,
         Self::ReferenceCoherence,
@@ -35,6 +35,8 @@ impl CheckId {
         Self::PathCoherentPrefix,
         Self::MisplacedEars,
         Self::ArrowDocStructure,
+        Self::EarsLint,
+        Self::CodeCoverage,
     ];
 
     /// What this check verifies, its severity and how to fix its findings.
@@ -147,6 +149,28 @@ loaded from spec files, so these are invisible to every other check.\n\n\
 `Code`. A heading such as `### Tests / Evals` is fine. A heading with an unknown first word, or one that names two \
 sections, is reported, and its paths do not count for anything.",
             ),
+            Self::EarsLint => (
+                "warning",
+                "Spec lines are in an EARS form, state one obligation and avoid the project's imprecise terms",
+                "Opt-in: it runs only when named in `settings.enable`, `settings.checks`, `--only` or the `checks` parameter of `lid_check`. Each \
+spec line, ignoring a trailing marker such as `(eval)` or `*(eval)*`, is checked three ways:\n\n\
+- **EARS form:** the text starts with `The`, `When`, `While`, `Where` or `If` and contains `shall`, as in `When …, \
+the system shall …`. Clauses can be chained: `While …, when …, the system shall …`.\n\
+- **One obligation:** `shall` appears once. A line with two states two requirements.\n\
+- **Imprecise terms:** no term listed in `settings.ears_lint.imprecise_terms` appears in the text, matched as a whole \
+word or phrase, ignoring case. There is no default list.\n\n\
+**Fix:** rewrite the line in an EARS form, split it into one spec per `shall`, or replace the term with a condition a \
+test can check.",
+            ),
+            Self::CodeCoverage => (
+                "warning",
+                "Every implemented `[x]` spec is cited by code",
+                "Opt-in: it runs only when named in `settings.enable`, `settings.checks`, `--only` or the `checks` parameter of `lid_check`. Every \
+spec marked `[x]` must be cited by at least one **code** file. A citation from a test alone does not count, because it \
+shows that a spec works, not where it is implemented. Together with `coverage`, it requires both.\n\n\
+**Fix:** cite the spec with `@spec` from the code that implements it. If it is not implemented after all, mark it \
+`[ ]`.",
+            ),
         };
         Explanation {
             id: self,
@@ -190,7 +214,7 @@ mod tests {
         }
         // Every check the engine runs has an entry, so a new check without
         // an explanation fails here.
-        for check in crate::checks::default_checks() {
+        for check in crate::checks::all_checks() {
             assert!(
                 set.contains(&check.id()),
                 "{} missing from CheckId::ALL",

@@ -10,9 +10,11 @@
 //! the common report types.
 
 pub mod arrow_doc_structure;
+pub mod code_coverage;
 pub mod coverage;
 pub mod dag;
 pub mod decisions_structure;
+pub mod ears_lint;
 pub mod explain;
 pub mod implementing_artifacts;
 pub mod lld_decisions;
@@ -26,9 +28,11 @@ pub mod spec_id_format;
 pub mod spec_status_counts;
 
 pub use arrow_doc_structure::ArrowDocStructureCheck;
+pub use code_coverage::CodeCoverageCheck;
 pub use coverage::CoverageCheck;
 pub use dag::DagCheck;
 pub use decisions_structure::DecisionsStructureCheck;
+pub use ears_lint::EarsLintCheck;
 pub use implementing_artifacts::ImplementingArtifactsCheck;
 pub use lld_decisions::LldDecisionsCheck;
 pub use misplaced_ears::MisplacedEarsCheck;
@@ -40,13 +44,24 @@ pub use schema::SchemaCheck;
 pub use spec_id_format::SpecIdFormatCheck;
 pub use spec_status_counts::SpecStatusCountsCheck;
 
-/// The default ordered list of checks to run in a `lidc check` pass.
+/// The checks a `lidc check` pass runs when none are asked for: every
+/// check except the [opt-in](CheckId::is_opt_in) ones.
 ///
-/// Adapters (CLI, LSP, MCP) should call this rather than instantiating
+/// Adapters (CLI, LSP, MCP) should go through
+/// [`crate::settings::run_checks`] or this rather than instantiating
 /// concrete checks themselves so that adding a new check is a one-line
 /// change to the registry instead of a sweep across every consumer.
 #[must_use]
 pub fn default_checks() -> Vec<Box<dyn Check>> {
+    all_checks()
+        .into_iter()
+        .filter(|c| !c.id().is_opt_in())
+        .collect()
+}
+
+/// Every check, opt-in ones included, in run order.
+#[must_use]
+pub fn all_checks() -> Vec<Box<dyn Check>> {
     vec![
         Box::new(SchemaCheck),
         Box::new(ArrowDocStructureCheck),
@@ -62,6 +77,8 @@ pub fn default_checks() -> Vec<Box<dyn Check>> {
         Box::new(DecisionsStructureCheck),
         Box::new(PathCoherentPrefixCheck),
         Box::new(MisplacedEarsCheck),
+        Box::new(EarsLintCheck),
+        Box::new(CodeCoverageCheck),
     ]
 }
 
@@ -93,6 +110,8 @@ pub enum CheckId {
     DecisionsStructure,
     PathCoherentPrefix,
     MisplacedEars,
+    EarsLint,
+    CodeCoverage,
 }
 
 impl CheckId {
@@ -116,7 +135,16 @@ impl CheckId {
             Self::DecisionsStructure => "decisions-structure",
             Self::PathCoherentPrefix => "path-coherent-prefix",
             Self::MisplacedEars => "misplaced-ears",
+            Self::EarsLint => "ears-lint",
+            Self::CodeCoverage => "code-coverage",
         }
+    }
+
+    /// Whether the check runs only when asked for, by `--only`, a `checks`
+    /// parameter or `settings.checks`, and never by default.
+    #[must_use]
+    pub const fn is_opt_in(self) -> bool {
+        matches!(self, Self::EarsLint | Self::CodeCoverage)
     }
 }
 
@@ -144,6 +172,8 @@ impl std::str::FromStr for CheckId {
             Self::DecisionsStructure,
             Self::PathCoherentPrefix,
             Self::MisplacedEars,
+            Self::EarsLint,
+            Self::CodeCoverage,
         ] {
             if id.as_str() == s {
                 return Ok(id);
@@ -414,6 +444,8 @@ mod tests {
             CheckId::DecisionsStructure,
             CheckId::PathCoherentPrefix,
             CheckId::MisplacedEars,
+            CheckId::EarsLint,
+            CheckId::CodeCoverage,
         ] {
             let serde_form = serde_json::to_string(&id).unwrap();
             let serde_form = serde_form.trim_matches('"');
@@ -443,6 +475,8 @@ mod tests {
             CheckId::DecisionsStructure,
             CheckId::PathCoherentPrefix,
             CheckId::MisplacedEars,
+            CheckId::EarsLint,
+            CheckId::CodeCoverage,
         ] {
             let back: CheckId = id.as_str().parse().unwrap();
             assert_eq!(back, id);

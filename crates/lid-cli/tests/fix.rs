@@ -46,7 +46,7 @@ fn specs(root: &Path) -> String {
     fs::read_to_string(root.join("docs/intent/auth/auth-specs.md")).unwrap()
 }
 
-// @spec CLI-020
+// @spec CLI-020, CLI-021
 #[test]
 fn fix_lists_the_marker_changes_and_writes_them_only_with_apply() {
     let dir = tempfile::tempdir().unwrap();

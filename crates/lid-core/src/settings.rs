@@ -17,14 +17,17 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::LidRepo;
 use crate::baseline::{Baseline, Split};
-use crate::checks::{CheckId, Finding, Severity, default_checks};
+use crate::checks::{CheckId, Finding, Severity, all_checks};
 use crate::model::{IndexProblem, Settings};
 
 /// The usable part of a project's settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProjectSettings {
-    /// The checks to run by default; `None` means all of them.
+    /// The checks to run by default; `None` means every check that is not
+    /// opt-in.
     pub checks: Option<BTreeSet<CheckId>>,
+    /// Checks added to that default set.
+    pub enable: BTreeSet<CheckId>,
     pub fail_on: Option<Severity>,
     /// The baseline file, relative to the project root.
     pub baseline: Option<PathBuf>,
@@ -43,6 +46,18 @@ pub fn resolve(raw: &Settings) -> (ProjectSettings, Vec<IndexProblem>) {
             Err(e) => problems.push(IndexProblem {
                 key: "settings.checks".into(),
                 message: format!("settings.checks: {e}; it was ignored"),
+            }),
+        }
+    }
+    let mut enable = BTreeSet::new();
+    for id in &raw.enable {
+        match id.parse::<CheckId>() {
+            Ok(c) => {
+                enable.insert(c);
+            }
+            Err(e) => problems.push(IndexProblem {
+                key: "settings.enable".into(),
+                message: format!("settings.enable: {e}; it was ignored"),
             }),
         }
     }
@@ -75,6 +90,7 @@ pub fn resolve(raw: &Settings) -> (ProjectSettings, Vec<IndexProblem>) {
     });
     let settings = ProjectSettings {
         checks: (!raw.checks.is_empty() && !checks.is_empty()).then_some(checks),
+        enable,
         fail_on,
         baseline,
     };
@@ -89,14 +105,24 @@ impl LidRepo {
     }
 }
 
-/// Run `requested` checks, or the project's default checks when it is `None`.
+/// Run `requested` checks, or the project's `settings.checks` when it is
+/// `None`, or else every check that is not [opt-in](CheckId::is_opt_in).
 #[must_use]
 pub fn run_checks(repo: &LidRepo, requested: Option<&BTreeSet<CheckId>>) -> Vec<Finding> {
-    let configured = repo.settings().checks;
-    let filter = requested.or(configured.as_ref());
-    default_checks()
+    let settings = repo.settings();
+    let runs = |id: CheckId| match requested {
+        Some(r) => r.contains(&id),
+        None => {
+            settings.enable.contains(&id)
+                || settings
+                    .checks
+                    .as_ref()
+                    .map_or(!id.is_opt_in(), |c| c.contains(&id))
+        }
+    };
+    all_checks()
         .iter()
-        .filter(|c| filter.is_none_or(|f| f.contains(&c.id())))
+        .filter(|c| runs(c.id()))
         .flat_map(|c| c.run(repo))
         .collect()
 }
@@ -148,6 +174,7 @@ mod tests {
             checks: checks.iter().map(|s| (*s).to_owned()).collect(),
             fail_on: fail_on.map(str::to_owned),
             baseline: baseline.map(str::to_owned),
+            ..Settings::default()
         }
     }
 
@@ -188,5 +215,104 @@ mod tests {
         let (s, problems) = resolve(&raw(&["nope"], None, None));
         assert_eq!(s.checks, None);
         assert_eq!(problems.len(), 1);
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// A project whose one spec breaks both opt-in checks and no other.
+    fn opt_in_project(root: &Path, settings: &str) -> LidRepo {
+        write(
+            root,
+            "docs/arrows/index.yaml",
+            &format!(
+                "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n{settings}"
+            ),
+        );
+        write(
+            root,
+            "docs/arrows/auth.md",
+            "# auth\n\n## References\n\n### EARS\n\n- docs/intent/auth/auth-specs.md\n",
+        );
+        write(
+            root,
+            "docs/intent/auth/auth-specs.md",
+            "# auth\n\n- [x] **AUTH-001**: Users log in fast.\n",
+        );
+        write(root, "tests/auth.rs", "// @spec AUTH-001\n");
+        LidRepo::discover(root).unwrap()
+    }
+
+    fn checks_of(findings: &[Finding]) -> BTreeSet<CheckId> {
+        findings.iter().map(|f| f.check).collect()
+    }
+
+    #[test]
+    fn opt_in_checks_do_not_run_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = opt_in_project(dir.path(), "");
+        let got = checks_of(&run_checks(&repo, None));
+        assert!(!got.contains(&CheckId::EarsLint), "{got:?}");
+        assert!(!got.contains(&CheckId::CodeCoverage), "{got:?}");
+        assert!(CheckId::EarsLint.is_opt_in() && CheckId::CodeCoverage.is_opt_in());
+        assert_eq!(
+            CheckId::ALL.iter().filter(|c| c.is_opt_in()).count(),
+            2,
+            "only the two new checks are opt-in"
+        );
+    }
+
+    #[test]
+    fn opt_in_checks_run_when_listed_in_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = opt_in_project(
+            dir.path(),
+            "settings:\n  checks: [ears-lint, code-coverage]\n  ears_lint:\n    imprecise_terms: [fast]\n",
+        );
+        let findings = run_checks(&repo, None);
+        assert_eq!(
+            checks_of(&findings),
+            [CheckId::EarsLint, CheckId::CodeCoverage].into()
+        );
+        let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+        assert!(
+            messages.contains(
+                &"spec `AUTH-001` uses the imprecise term `fast`; say what it means measurably"
+            ),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn opt_in_checks_run_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = opt_in_project(dir.path(), "settings:\n  checks: [coverage]\n");
+        let requested: BTreeSet<CheckId> = [CheckId::CodeCoverage].into();
+        assert_eq!(checks_of(&run_checks(&repo, Some(&requested))), requested);
+    }
+
+    #[test]
+    fn ears_lint_settings_parse_and_round_trip() {
+        let raw: Settings = serde_yaml_ng::from_str(
+            "checks: [ears-lint]\nears_lint:\n  imprecise_terms: [fast, user-friendly]\n",
+        )
+        .unwrap();
+        assert_eq!(raw.ears_lint.imprecise_terms, ["fast", "user-friendly"]);
+        assert!(!raw.is_empty());
+        let only_terms: Settings =
+            serde_yaml_ng::from_str("ears_lint:\n  imprecise_terms: [fast]\n").unwrap();
+        assert!(!only_terms.is_empty());
+        assert!(Settings::default().is_empty());
+        let back: Settings =
+            serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&raw).unwrap()).unwrap();
+        assert_eq!(back, raw);
+        assert!(
+            !serde_yaml_ng::to_string(&Settings::default())
+                .unwrap()
+                .contains("ears_lint")
+        );
     }
 }

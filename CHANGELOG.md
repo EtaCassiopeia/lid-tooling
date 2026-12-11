@@ -8,7 +8,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
-- A `settings:` block in `index.yaml` sets the project's default `checks`, `fail_on` level and `baseline` file, read by
+- Two opt-in checks, which run only when named in `--only`, the `checks` parameter or `settings.checks`:
+  `ears-lint` reports a spec line that is not in an EARS form, states more than one `shall`, or uses a term listed in
+  the new `settings.ears_lint.imprecise_terms`; `code-coverage` reports an `[x]` spec that no code cites (a test
+  citation alone does not count). Checks that are not opt-in run by default, as before.
+- A `settings:` block in `index.yaml` sets the project's default `checks` (and `enable`, to add opt-in ones), `fail_on` level and `baseline` file, read by
   `lidc check`, `lidc fix`, `lid_check`, `lid_fix` and `lid-lsp`, so the editor's diagnostics and status count match
   the CI gate. Flags and tool parameters still override it; `lidc check --no-baseline` ignores the baseline. An entry
   that cannot be used is ignored and reported as a `schema` error.

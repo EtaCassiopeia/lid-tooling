@@ -72,15 +72,17 @@ lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | 
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--only` | `settings.checks`, else all checks | Comma-separated check IDs to run. An unknown ID is an error (exit 2). |
+| `--only` | `settings.checks`, else all checks except the opt-in ones | Comma-separated check IDs to run. An unknown ID is an error (exit 2). |
 | `--fail-on` | `settings.fail_on`, else `error` | Lowest severity that makes the run fail (exit 1). |
 | `--baseline FILE` | `settings.baseline` | Report, and fail on, only findings the baseline file does not record. See [Baselines](#baselines). `FILE` is relative to the working directory; `settings.baseline` to the project root. |
 | `--no-baseline` | | Ignore `settings.baseline` and report every finding. |
 | `--write-baseline FILE` | none | Record the current findings (after `--only`) in `FILE`, replacing it, and exit 0. |
 
-All 14 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
+14 of the 16 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
 
-`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`
+`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`
+
+`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`.
 
 Text output groups findings by severity, errors first. Each finding shows the location, the check ID, the message and, after `→`, a suggested fix:
 

@@ -1,6 +1,6 @@
 # Checks
 
-`lid-core` runs fourteen checks over a project. You get the same findings from every tool: `lidc check` in CI, the
+`lid-core` has sixteen checks: fourteen run by default, and two [opt-in checks](#opt-in-checks) run only when a project asks for them. You get the same findings from every tool: `lidc check` in CI, the
 Problems panel and status bar in your editor, `lid_check` for agents, and the status item in Orca. This page lists each
 check, what it verifies and how to fix what it reports.
 
@@ -38,8 +38,13 @@ unusable [`settings`](project-layout.md#settings) entry. See
 | [`path-coherent-prefix`](#path-coherent-prefix) | warning | A spec file's declared prefix matches its design doc's `prefix:`, or its folder path when the design doc declares none |
 | [`misplaced-ears`](#misplaced-ears) | warning | Spec lines live in spec files, not in design docs |
 | [`arrow-doc-structure`](#arrow-doc-structure) | info | `## References` subsections have names the tools recognise |
+| [`ears-lint`](#ears-lint) | warning | Spec lines are in an EARS form, state one obligation and avoid the project's imprecise terms |
+| [`code-coverage`](#code-coverage) | warning | Every implemented `[x]` spec is cited by code |
 
 Run a subset with `lidc check --only coverage,reverse-orphan`, or pass `checks` to the `lid_check` MCP tool.
+
+`ears-lint` and `code-coverage` are opt-in: they run only when named in `--only`, the `checks` parameter or
+[`settings.checks`](project-layout.md#settings).
 
 ## What each check guards
 
@@ -62,21 +67,22 @@ flowchart TB
     end
     subgraph SPC["spec files"]
         direction LR
-        spec-id-format:::err ~~~ implementing-artifacts:::err ~~~ path-coherent-prefix:::warn
+        spec-id-format:::err ~~~ implementing-artifacts:::err ~~~ path-coherent-prefix:::warn ~~~ ears-lint:::optin
     end
     subgraph CIT["tests and code"]
         direction LR
-        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn
+        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn ~~~ code-coverage:::optin
     end
     IDX --> ARW --> LLD --> SPC
     CIT -- "cite with @spec" --> SPC
 
     classDef err stroke:#d32f2f,stroke-width:2px
     classDef warn stroke:#f59e0b,stroke-width:2px
+    classDef optin stroke:#f59e0b,stroke-width:2px,stroke-dasharray:4 3
     classDef info stroke:#94a3b8,stroke-width:2px,stroke-dasharray:4 3
 ```
 
-A red outline is a check whose most severe finding is an error, amber a warning, and dashed grey an info.
+A red outline is a check whose most severe finding is an error, amber a warning, and dashed grey an info. Dashed amber marks the [opt-in checks](#opt-in-checks), which report warnings when they run.
 
 ## The segment graph
 
@@ -214,3 +220,41 @@ says so: the decisions were reconstructed from the code, not recorded when they 
 
 A decision doc, in `docs/decisions/` or `docs/intent/<segment>/decisions/`, must have an H1 title, its folder must be a
 segment that exists, and it must not cite specs with `@spec`.
+
+## Opt-in checks
+
+These checks are stricter than the methodology requires, so they never run by default. Turn them on for a project
+with `settings.enable` in `index.yaml`, which adds them to the checks that run anyway, or name them in `--only`, in
+the `checks` parameter of `lid_check` and `lid_fix`, or in `settings.checks`:
+
+```yaml
+settings:
+  enable: [ears-lint, code-coverage]
+  ears_lint:
+    imprecise_terms: [fast, user-friendly, robust]
+```
+
+`settings.checks` replaces the default list, so with it, list every check you want to keep.
+
+### `ears-lint`
+
+Opt-in: it runs only when named in `settings.enable`, `settings.checks`, `--only` or the `checks` parameter of `lid_check`. Each
+spec line, ignoring a trailing marker such as `(eval)` or `*(eval)*`, is checked three ways:
+
+- **EARS form:** the text starts with `The`, `When`, `While`, `Where` or `If` and contains `shall`, as in `When …,
+  the system shall …`. Clauses can be chained: `While …, when …, the system shall …`.
+- **One obligation:** `shall` appears once. A line with two states two requirements.
+- **Imprecise terms:** no term listed in `settings.ears_lint.imprecise_terms` appears in the text, matched as a whole
+  word or phrase, ignoring case. There is no default list.
+
+**Fix:** rewrite the line in an EARS form, split it into one spec per `shall`, or replace the term with a condition a
+test can check.
+
+### `code-coverage`
+
+Opt-in: it runs only when named in `settings.enable`, `settings.checks`, `--only` or the `checks` parameter of `lid_check`. Every
+spec marked `[x]` must be cited by at least one **code** file. A citation from a test alone does not count, because it
+shows that a spec works, not where it is implemented. Together with `coverage`, it requires both.
+
+**Fix:** cite the spec with `@spec` from the code that implements it. If it is not implemented after all, mark it
+`[ ]`.

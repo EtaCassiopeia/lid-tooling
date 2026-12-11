@@ -27,3 +27,12 @@ prefix: CORE
 - [x] **CORE-016**: While a specs file records `next:`, editor completion shall not offer a spec ID below it.
 - [x] **CORE-017**: When a design doc's decisions table has only its header row, the system shall report an lld-decisions info, not a warning.
 - [x] **CORE-019**: If a settings entry in index.yaml names an unknown check, an invalid severity or a baseline path outside the project, then the system shall ignore it and report it as a schema finding.
+
+## Opt-in checks
+
+- [x] **CORE-020**: Where a check is opt-in, the system shall run it only when `--only`, the `checks` parameter or `settings.checks` names it.
+- [x] **CORE-021**: When ears-lint runs and a spec line does not start with The, When, While, Where or If, or has no obligation keyword, the system shall report an ears-lint warning at the spec line.
+- [x] **CORE-022**: When ears-lint runs and a spec line states more than one obligation, the system shall report an ears-lint warning that counts them at the spec line.
+- [x] **CORE-023**: When ears-lint runs and a spec line uses a term listed in `settings.ears_lint.imprecise_terms`, ignoring case and trailing markers, the system shall report an ears-lint warning at the spec line.
+- [x] **CORE-025**: Where settings.enable lists a check, the system shall run it in addition to the project's other checks, unless specific checks are requested.
+- [x] **CORE-024**: When code-coverage runs and an implemented spec has no code citation, the system shall report a code-coverage warning at the spec line.

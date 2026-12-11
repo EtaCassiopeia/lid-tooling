@@ -82,7 +82,7 @@ arrows:
 | `taxonomy` | no | map of cluster name to segment list, or `standalone` | Groups segments into named clusters. Every listed segment must exist. `<cluster>: standalone` is a cluster of one segment, the one named like the cluster. See [Load errors and repairs](#load-errors-and-repairs). |
 | `arrows` | no | map of segment ID to segment | The segments. An index without it has none. |
 | `unmapped` | no | `{docs: {intent: [path]}}` | Intent files that exist but are not yet attached to a segment, so `orphan` does not report them. Paths are relative to the project root. `unmapped.docs.llds` and `unmapped.docs.specs` are accepted for older projects. |
-| `settings` | no | map | Project defaults that `lidc`, `lid-mcp` and the editors all read: `checks`, `fail_on`, `baseline`. See [Settings](#settings). |
+| `settings` | no | map | Project defaults that `lidc`, `lid-mcp` and the editors all read: `checks`, `fail_on`, `baseline`, `ears_lint`. See [Settings](#settings). |
 
 ### Segment fields
 
@@ -125,8 +125,11 @@ Some entries are repaired instead, so the rest of the project still loads, and e
 ```yaml
 settings:
   checks: [reverse-orphan, coverage, spec-id-format]  # the checks to run when none are asked for
+  enable: [ears-lint]                                 # added to those (or to the default set)
   fail_on: warning                                    # lidc check's --fail-on when it is not given
   baseline: lid-baseline.json                         # findings it records are set aside
+  ears_lint:
+    imprecise_terms: [fast, user-friendly]            # terms the opt-in ears-lint check reports
 ```
 
 Every front end reads the same block, so the editor's diagnostics and status count, `lidc check` in CI and an agent's `lid_check` agree on what is checked:
@@ -134,10 +137,14 @@ Every front end reads the same block, so the editor's diagnostics and status cou
 | Key | Read by | Overridden by |
 |---|---|---|
 | `checks` | `lidc check`, `lidc fix`, `lid_check`, `lid_fix`, `lid-lsp` | `--only`, the `checks` parameter |
+| `enable` | the same | `--only`, the `checks` parameter |
 | `fail_on` | `lidc check` | `--fail-on` |
 | `baseline` | `lidc check`, `lid_check`, `lid-lsp` | `--baseline FILE` or `--no-baseline`; `lid_check`'s `baseline` (`""` for none) |
+| `ears_lint.imprecise_terms` | the [`ears-lint`](checks.md#ears-lint) check | |
 
-`baseline` is relative to the project root and written by `lidc check --write-baseline` (see [Baselines](cli.md#baselines)). An entry that cannot be used (an unknown check ID, a severity other than `error`, `warning` or `info`, or a baseline path that is absolute or contains `..`) is ignored and reported as a `schema` error, like the other [repairs](#load-errors-and-repairs). If `settings.checks` leaves `schema` out, those reports are not shown. A configured baseline that `lid-lsp` cannot read is skipped, so the editor then shows every finding; `lidc check` and `lid_check` report it as an error.
+Without `checks`, every check runs except the [opt-in checks](checks.md#opt-in-checks) `ears-lint` and `code-coverage`. `enable` adds checks to that set (or to `checks`), so `enable: [ears-lint]` turns the lint on without listing every other check. `ears_lint.imprecise_terms` lists words and phrases a spec line should not use, matched as whole words ignoring case; it is empty unless you set it.
+
+`baseline` is relative to the project root and written by `lidc check --write-baseline` (see [Baselines](cli.md#baselines)). An entry that cannot be used (an unknown check ID in `checks` or `enable`, a severity other than `error`, `warning` or `info`, or a baseline path that is absolute or contains `..`) is ignored and reported as a `schema` error, like the other [repairs](#load-errors-and-repairs). If `settings.checks` leaves `schema` out, those reports are not shown. A configured baseline that `lid-lsp` cannot read is skipped, so the editor then shows every finding; `lidc check` and `lid_check` report it as an error.
 
 ### Segment statuses
 
