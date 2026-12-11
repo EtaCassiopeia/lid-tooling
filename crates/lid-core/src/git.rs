@@ -131,10 +131,16 @@ fn extract(
     rev: &str,
 ) -> Result<(), GitError> {
     let mut archive = git(toplevel);
-    archive.args(["archive", "--format=tar", commit]);
-    if !relative.as_os_str().is_empty() {
-        archive.arg("--").arg(relative);
+    archive.args(["archive", "--format=tar", commit, "--"]);
+    if relative.as_os_str().is_empty() {
+        archive.arg(".");
+    } else {
+        archive.arg(relative);
     }
+    // LID never reads hidden files, so leave them out: one that cannot be
+    // created here (a fixture `.aws/` or `.zshenv`) must not fail the run.
+    // `.gitignore` and `.ignore` are kept, since discovery honours them.
+    archive.args([":(exclude,glob)**/.*/**", ":(exclude,glob)**/.[!gi]*"]);
     let mut archive = archive
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
