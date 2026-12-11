@@ -46,7 +46,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use lid_core::checks::{Finding, default_checks};
+use lid_core::checks::Finding;
 use lid_core::{DocStore, LidError, LidRepo};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 use tower_lsp::jsonrpc::{Error, Result};
@@ -103,13 +103,21 @@ enum Load {
     },
 }
 
-/// Discover the repo above `start` and run the full check suite.
+/// Discover the repo above `start` and run its checks: the project's
+/// `settings.checks` (or all), less what `settings.baseline` records.
 /// Blocking: call it from `spawn_blocking`.
 fn load(start: &Path) -> Load {
     match LidRepo::discover(start) {
         Ok(repo) => {
-            let findings: Vec<Finding> =
-                default_checks().iter().flat_map(|c| c.run(&repo)).collect();
+            let mut findings: Vec<Finding> = lid_core::settings::run_checks(&repo, None);
+            if let Some(path) = repo.settings().baseline {
+                // A baseline that cannot be read hides nothing: every finding
+                // is shown rather than none.
+                match lid_core::settings::split_by_baseline(&repo, findings.clone(), &path) {
+                    Ok(split) => findings = split.new,
+                    Err(e) => tracing::warn!(error = %e, "settings.baseline not applied"),
+                }
+            }
             let map = wsd::group_findings(&repo.root, &findings);
             Load::Loaded(Box::new(repo), map)
         }

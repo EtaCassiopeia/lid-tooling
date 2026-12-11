@@ -193,6 +193,11 @@ pub struct ArrowIndex {
     #[serde(default)]
     pub unmapped: Unmapped,
 
+    /// Project defaults for every front end: the checks to run, the
+    /// `--fail-on` level and the baseline file. See [`crate::settings`].
+    #[serde(default, skip_serializing_if = "Settings::is_empty")]
+    pub settings: Settings,
+
     /// Entries the loader could not take as written and repaired so the rest
     /// of the project still loads: an unknown or missing status (read as
     /// `UNMAPPED`) or a taxonomy entry that is not a list. The `schema` check
@@ -247,6 +252,29 @@ fn lenient_taxonomy<'de, D: serde::Deserializer<'de>>(
             ids.map(|ids| (name, ids))
         })
         .collect())
+}
+
+/// The `settings:` block of `index.yaml`, as written. [`crate::settings`]
+/// validates it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Settings {
+    /// Check IDs to run when a front end is not asked for specific ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
+    /// The lowest severity that fails `lidc check` when `--fail-on` is not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_on: Option<String>,
+    /// A baseline file, relative to the project root, whose findings every
+    /// front end sets aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<String>,
+}
+
+impl Settings {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.checks.is_empty() && self.fail_on.is_none() && self.baseline.is_none()
+    }
 }
 
 /// An `index.yaml` entry the loader repaired. See [`ArrowIndex::problems`].
@@ -329,6 +357,7 @@ mod tests {
         );
         let idx = ArrowIndex {
             problems: Vec::new(),
+            settings: crate::model::Settings::default(),
             schema_version: 1,
             last_updated: None,
             taxonomy: BTreeMap::new(),
@@ -371,6 +400,7 @@ mod tests {
         );
         let idx = ArrowIndex {
             problems: Vec::new(),
+            settings: crate::model::Settings::default(),
             schema_version: 1,
             last_updated: Some(NaiveDate::from_ymd_opt(2026, 5, 18).unwrap()),
             taxonomy: BTreeMap::from([("core".to_owned(), vec![seg("auth")])]),

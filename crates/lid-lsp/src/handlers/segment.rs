@@ -220,6 +220,7 @@ arrows:
             root: PathBuf::from("/r"),
             index: ArrowIndex {
                 problems: Vec::new(),
+                settings: lid_core::model::Settings::default(),
                 schema_version: 2,
                 last_updated: None,
                 taxonomy: BTreeMap::new(),

@@ -1084,3 +1084,75 @@ fn duplicate_findings_point_at_the_first_definition_on_every_surface() {
     let related = &diag["relatedInformation"][0]["location"]["uri"];
     assert!(related.as_str().unwrap().ends_with(first), "{diag}");
 }
+
+// ── Project settings ──────────────────────────────────────────────────
+
+fn with_settings(dir: &Path, settings: &str) {
+    adversarial(dir);
+    let index = dir.join("docs/arrows/index.yaml");
+    let mut text = std::fs::read_to_string(&index).unwrap();
+    text.push_str(settings);
+    std::fs::write(index, text).unwrap();
+}
+
+// @spec XS-009
+#[test]
+fn every_surface_follows_the_project_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    with_settings(
+        root,
+        "settings:\n  checks: [reverse-orphan]\n  baseline: lid-baseline.json\n",
+    );
+    write(root, "src/old.rs", "// @spec TASK-901\n");
+    let out = cli::run(&[
+        "--root",
+        root.to_str().unwrap(),
+        "check",
+        "--write-baseline",
+        root.join("lid-baseline.json").to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    write(root, "src/new.rs", "// @spec TASK-902\n");
+
+    let expected = lid_conformance::norm::bag([(
+        "reverse-orphan".to_owned(),
+        "error".to_owned(),
+        Some("src/new.rs".to_owned()),
+        Some(1),
+    )]);
+    assert_eq!(cli::findings(root), expected, "lidc");
+    assert_eq!(Mcp::start().findings(root), expected, "lid-mcp");
+    let lsp = lid_conformance::surfaces::lsp::findings(root).diagnostics;
+    assert_eq!(
+        lid_conformance::norm::without_lines(&lsp),
+        lid_conformance::norm::without_lines(&expected),
+        "lid-lsp"
+    );
+}
+
+// @spec CORE-019
+#[test]
+fn unusable_settings_are_reported_and_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    with_settings(
+        dir.path(),
+        "settings:\n  checks: [reverse_orphan]\n  fail_on: fatal\n  baseline: /etc/passwd\n",
+    );
+    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let keys: Vec<&str> = repo.index.problems.iter().map(|p| p.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["settings.checks", "settings.fail_on", "settings.baseline"]
+    );
+    assert_eq!(
+        repo.settings(),
+        lid_core::settings::ProjectSettings::default()
+    );
+    let schema: usize = cli::findings(dir.path())
+        .iter()
+        .filter(|(k, _)| k.0 == "schema")
+        .map(|(_, n)| n)
+        .sum();
+    assert_eq!(schema, 3, "every check runs, and schema reports the three");
+}

@@ -49,7 +49,8 @@ impl CheckId {
 `arrows`, and every `detail:` path must point at an arrow doc under `docs/arrows/`. A `MERGED` segment needs a \
 `merged_into` (error). `merged_into` on a segment that is not `MERGED` is a warning. A missing or unknown \
 `status` loads as `UNMAPPED`, and a `taxonomy` cluster that is neither a list of segment names nor `standalone` is \
-ignored; each is reported here (error) instead of stopping the load.\n\n\
+ignored; each is reported here (error) instead of stopping the load, as is a `settings` entry \
+that cannot be used.\n\n\
 **Fix:** correct the segment name, path, status or cluster, or add the missing segment.",
             ),
             Self::Dag => (

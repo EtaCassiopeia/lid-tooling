@@ -82,6 +82,7 @@ arrows:
 | `taxonomy` | no | map of cluster name to segment list, or `standalone` | Groups segments into named clusters. Every listed segment must exist. `<cluster>: standalone` is a cluster of one segment, the one named like the cluster. See [Load errors and repairs](#load-errors-and-repairs). |
 | `arrows` | no | map of segment ID to segment | The segments. An index without it has none. |
 | `unmapped` | no | `{docs: {intent: [path]}}` | Intent files that exist but are not yet attached to a segment, so `orphan` does not report them. Paths are relative to the project root. `unmapped.docs.llds` and `unmapped.docs.specs` are accepted for older projects. |
+| `settings` | no | map | Project defaults that `lidc`, `lid-mcp` and the editors all read: `checks`, `fail_on`, `baseline`. See [Settings](#settings). |
 
 ### Segment fields
 
@@ -118,6 +119,25 @@ Some entries are repaired instead, so the rest of the project still loads, and e
 - a segment with no `status`, or a status that is not one of the nine below, is read as `UNMAPPED`;
 - a taxonomy cluster whose value is neither a list of segment IDs nor `standalone` is dropped, and so is a
   `standalone` cluster whose name is not a valid segment ID. An empty cluster (`core:`) is an empty list.
+
+### Settings
+
+```yaml
+settings:
+  checks: [reverse-orphan, coverage, spec-id-format]  # the checks to run when none are asked for
+  fail_on: warning                                    # lidc check's --fail-on when it is not given
+  baseline: lid-baseline.json                         # findings it records are set aside
+```
+
+Every front end reads the same block, so the editor's diagnostics and status count, `lidc check` in CI and an agent's `lid_check` agree on what is checked:
+
+| Key | Read by | Overridden by |
+|---|---|---|
+| `checks` | `lidc check`, `lidc fix`, `lid_check`, `lid_fix`, `lid-lsp` | `--only`, the `checks` parameter |
+| `fail_on` | `lidc check` | `--fail-on` |
+| `baseline` | `lidc check`, `lid_check`, `lid-lsp` | `--baseline FILE` or `--no-baseline`; `lid_check`'s `baseline` (`""` for none) |
+
+`baseline` is relative to the project root and written by `lidc check --write-baseline` (see [Baselines](cli.md#baselines)). An entry that cannot be used (an unknown check ID, a severity other than `error`, `warning` or `info`, or a baseline path that is absolute or contains `..`) is ignored and reported as a `schema` error, like the other [repairs](#load-errors-and-repairs). If `settings.checks` leaves `schema` out, those reports are not shown. A configured baseline that `lid-lsp` cannot read is skipped, so the editor then shows every finding; `lidc check` and `lid_check` report it as an error.
 
 ### Segment statuses
 

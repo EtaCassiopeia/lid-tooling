@@ -26,3 +26,4 @@ prefix: CORE
 - [x] **CORE-015**: If a `@spec` mention sits inside a code span in a comment, then the system shall not read it as a citation.
 - [x] **CORE-016**: While a specs file records `next:`, editor completion shall not offer a spec ID below it.
 - [x] **CORE-017**: When a design doc's decisions table has only its header row, the system shall report an lld-decisions info, not a warning.
+- [x] **CORE-019**: If a settings entry in index.yaml names an unknown check, an invalid severity or a baseline path outside the project, then the system shall ignore it and report it as a schema finding.

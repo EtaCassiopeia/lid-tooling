@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use lid_core::baseline::Baseline;
-use lid_core::checks::{self, CheckId};
+use lid_core::checks::CheckId;
 use rmcp::model::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,12 +15,14 @@ pub struct CheckInput {
     pub project_root: String,
     /// Optional list of check IDs to run, kebab-case as `lidc check --only`
     /// takes them (e.g. "reverse-orphan"). When absent all checks run. An
-    /// unknown ID is an error.
+    /// unknown ID is an error. When absent the project's `settings.checks`
+    /// run, or every check.
     #[serde(default)]
     pub checks: Vec<String>,
     /// Optional baseline file, relative to the project root, as
     /// `lidc check --write-baseline` writes it. The findings it records are
     /// left out of `findings` and the counts; `baseline` says how many.
+    /// Defaults to the project's `settings.baseline`; "" means none.
     #[serde(default)]
     pub baseline: Option<String>,
 }
@@ -82,7 +84,12 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         })?;
         filter.insert(id);
     }
-    let baseline = match &input.baseline {
+    // No `baseline` given: the project's settings.baseline; "" turns it off.
+    let configured = repo
+        .settings()
+        .baseline
+        .map(|p| p.to_string_lossy().replace('\\', "/"));
+    let baseline = match input.baseline.as_ref().or(configured.as_ref()) {
         Some(rel) if !rel.is_empty() => {
             let file = registry
                 .resolve_file(&input.project_root, rel)
@@ -102,14 +109,8 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
     let root_path = repo.root.clone();
     let root = repo.root.to_string_lossy().into_owned();
     let mut findings = tokio::task::spawn_blocking(move || {
-        let mut all = Vec::new();
-        for check in checks::default_checks() {
-            if !filter.is_empty() && !filter.contains(&check.id()) {
-                continue;
-            }
-            all.extend(check.run(&repo));
-        }
-        all
+        let requested = (!filter.is_empty()).then_some(filter);
+        lid_core::settings::run_checks(&repo, requested.as_ref())
     })
     .await
     .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
