@@ -24,7 +24,19 @@ use serde::Serialize;
 struct Report<'a> {
     tool: ToolInfo,
     summary: Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline: Option<&'a BaselineSummary>,
     findings: &'a [Finding],
+}
+
+/// What `--baseline` set aside: `findings` holds only the new ones.
+#[derive(Debug, Serialize)]
+pub struct BaselineSummary {
+    pub path: std::path::PathBuf,
+    /// Findings the baseline covered, left out of the report.
+    pub baselined: usize,
+    /// Recorded findings that no longer occur.
+    pub resolved: usize,
 }
 
 #[derive(Serialize)]
@@ -46,13 +58,17 @@ struct Summary {
 /// Returns `serde_json::Error` only in the theoretical case that
 /// serialisation fails; the value types involved here are all
 /// owned-string / numeric so practical callers can `unwrap` safely.
-pub fn render(findings: &[Finding]) -> Result<String, serde_json::Error> {
+pub fn render(
+    findings: &[Finding],
+    baseline: Option<&BaselineSummary>,
+) -> Result<String, serde_json::Error> {
     let report = Report {
         tool: ToolInfo {
             name: env!("CARGO_PKG_NAME"),
             version: env!("CARGO_PKG_VERSION"),
         },
         summary: build_summary(findings),
+        baseline,
         findings,
     };
     serde_json::to_string_pretty(&report)
@@ -107,7 +123,7 @@ mod tests {
     }
 
     fn json(findings: &[Finding]) -> Value {
-        serde_json::from_str(&render(findings).unwrap()).unwrap()
+        serde_json::from_str(&render(findings, None).unwrap()).unwrap()
     }
 
     #[test]
@@ -184,7 +200,7 @@ mod tests {
 
     #[test]
     fn output_is_pretty_printed_with_newlines() {
-        let s = render(&[finding(Severity::Error, CheckId::Schema, "x")]).unwrap();
+        let s = render(&[finding(Severity::Error, CheckId::Schema, "x")], None).unwrap();
         assert!(s.contains('\n'), "expected pretty-printed JSON");
     }
 }

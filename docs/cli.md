@@ -67,13 +67,15 @@ The file formats are described in [Project layout](project-layout.md).
 Runs the coherence checks and reports what it finds.
 
 ```sh
-lidc check [--only ID,ID,...] [--fail-on error|warning|info]
+lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --write-baseline FILE]
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--only` | all checks | Comma-separated check IDs to run. An unknown ID is an error (exit 2). |
 | `--fail-on` | `error` | Lowest severity that makes the run fail (exit 1). |
+| `--baseline FILE` | none | Report, and fail on, only findings the baseline file does not record. See [Baselines](#baselines). |
+| `--write-baseline FILE` | none | Record the current findings (after `--only`) in `FILE`, replacing it, and exit 0. |
 
 All 14 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
 
@@ -140,7 +142,34 @@ With the default `--fail-on error`, warnings and infos are reported but the exit
 | `findings[].remediation` | Optional. Suggested fix. |
 | `findings[].related` | Optional. Other locations the finding involves, such as the first definition of a duplicated spec ID, each `{path, line?}`. Left out when empty. |
 
+With `--baseline`, `findings` and `summary` cover only the new findings, and a `baseline` object says what was set aside: `{"path": …, "baselined": 12, "resolved": 1}`. `baselined` counts the findings the file covered; `resolved` counts recorded findings that no longer occur. `--write-baseline` prints `{"baseline": {"path": …, "findings": 13}}`.
+
 Text and JSON are the only output formats.
+
+### Baselines
+
+A project that adopts `lidc` with many existing findings can accept them for now and gate only on new ones:
+
+```sh
+lidc check --write-baseline lid-baseline.json   # record today's findings; commit the file
+lidc check --baseline lid-baseline.json         # report and fail only on findings it does not record
+```
+
+A finding is matched by its check, its file (relative to the project root), its spec ID and its message with line numbers removed, so a finding that only moves within its file stays baselined. Each entry has a count, so a second copy of a recorded finding is new. When the report says recorded findings no longer occur, run `--write-baseline` again to shrink the file. Any file name works; a name that does not start with `.` can also be passed to `lid_check` (whose file tools refuse hidden files).
+
+The file is JSON, version 1:
+
+```json
+{
+  "version": 1,
+  "findings": [
+    { "check": "reverse-orphan", "path": "src/auth.rs", "spec": "AUTH-009",
+      "message": "`AUTH-009` is cited here but is not defined in any spec file", "count": 1 }
+  ]
+}
+```
+
+A file that cannot be read or parsed, or has another `version`, is an error (exit 2).
 
 ## lidc status
 
@@ -297,6 +326,7 @@ Exit 2 covers:
 - a file that cannot be read, or invalid YAML;
 - an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line;
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
+- a `--baseline` file that cannot be read or is not a version 1 baseline;
 - for the query commands, an unknown segment, check or status, an invalid spec ID, or an undefined ID given to `specs`;
 - `init` in a directory that already has a LID project, or with an invalid `--segment` or `--spec-prefix`.
 
@@ -336,6 +366,12 @@ To make warnings fail the build as well, for example an `[x]` spec that no test 
 
 ```sh
 lidc check --fail-on warning
+```
+
+To turn the gate on in a project that already has findings, commit a baseline and gate on new findings only (see [Baselines](#baselines)):
+
+```sh
+lidc check --fail-on warning --baseline lid-baseline.json
 ```
 
 To keep the findings as a build artifact, write the JSON report to a file and upload it:

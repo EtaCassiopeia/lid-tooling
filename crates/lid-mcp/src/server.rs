@@ -114,7 +114,7 @@ impl LidMcpServer {
     }
 
     #[tool(
-        description = "Run coherence checks on a LID project and return all findings. Optionally filter to specific check IDs."
+        description = "Run coherence checks on a LID project and return all findings. Optionally filter to specific check IDs, and pass a `baseline` file (as `lidc check --write-baseline` writes it) to get only the findings it does not record."
     )]
     async fn lid_check(&self, Parameters(input): Parameters<CheckInput>) -> Result<String, String> {
         crate::tools::check::lid_check(&self.registry, input)

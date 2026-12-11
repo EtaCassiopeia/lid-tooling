@@ -1,0 +1,254 @@
+//! Baselines: the findings a project has accepted for now, so a gate can
+//! fail only on new ones.
+//!
+//! A finding is matched by its check, its root-relative path, its spec ID
+//! and its message with line numbers removed, so findings that only move
+//! within a file still match. Each entry carries a count: two identical
+//! findings in one file need two entries' worth of count to be baselined.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::checks::Finding;
+
+/// The only baseline format this version reads and writes.
+pub const BASELINE_VERSION: u32 = 1;
+
+/// Why a baseline file could not be used.
+#[derive(Debug, thiserror::Error)]
+pub enum BaselineError {
+    #[error("baseline is not valid JSON in the expected shape: {0}")]
+    Parse(#[from] serde_json::Error),
+    #[error("baseline version {found} is not supported (supported: {BASELINE_VERSION})")]
+    UnsupportedVersion { found: u32 },
+}
+
+/// A recorded set of findings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Baseline {
+    pub version: u32,
+    pub findings: Vec<BaselineEntry>,
+}
+
+/// One recorded finding, `count` times over.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct BaselineEntry {
+    pub check: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<String>,
+    /// The finding's message, with line numbers replaced by `N`.
+    pub message: String,
+    pub count: usize,
+}
+
+/// Findings split by a baseline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Split {
+    /// Findings the baseline does not cover, in their original order.
+    pub new: Vec<Finding>,
+    /// How many findings the baseline covered.
+    pub baselined: usize,
+    /// How many recorded findings no longer occur: the baseline can shrink.
+    pub resolved: usize,
+}
+
+type Key = (String, Option<String>, Option<String>, String);
+
+static LINE_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Regex::new(r"\b(lines?) \d+(?:[-–]\d+)?").expect("valid regex")
+});
+
+fn key(f: &Finding, root: &Path) -> Key {
+    let root_text = root.to_string_lossy();
+    let path = f.location.as_ref().map(|l| {
+        let rel = l.path.strip_prefix(root).unwrap_or(&l.path);
+        rel.to_string_lossy().replace('\\', "/")
+    });
+    let message = f.message.replace(&format!("{root_text}/"), "");
+    let message = LINE_NUMBER.replace_all(&message, "$1 N").into_owned();
+    (
+        f.check.as_str().to_owned(),
+        path,
+        f.spec.as_ref().map(ToString::to_string),
+        message,
+    )
+}
+
+impl Baseline {
+    /// A baseline that records every finding in `findings`.
+    #[must_use]
+    pub fn from_findings(findings: &[Finding], root: &Path) -> Self {
+        let mut counts: BTreeMap<Key, usize> = BTreeMap::new();
+        for f in findings {
+            *counts.entry(key(f, root)).or_default() += 1;
+        }
+        Self {
+            version: BASELINE_VERSION,
+            findings: counts
+                .into_iter()
+                .map(|((check, path, spec, message), count)| BaselineEntry {
+                    check,
+                    path,
+                    spec,
+                    message,
+                    count,
+                })
+                .collect(),
+        }
+    }
+
+    /// Read a baseline from its JSON text.
+    ///
+    /// # Errors
+    /// [`BaselineError::Parse`] when the text is not a baseline, and
+    /// [`BaselineError::UnsupportedVersion`] for another format version.
+    pub fn parse(text: &str) -> Result<Self, BaselineError> {
+        let baseline: Self = serde_json::from_str(text)?;
+        if baseline.version != BASELINE_VERSION {
+            return Err(BaselineError::UnsupportedVersion {
+                found: baseline.version,
+            });
+        }
+        Ok(baseline)
+    }
+
+    /// The baseline as pretty-printed JSON, ending in a newline.
+    ///
+    /// # Errors
+    /// Only if serialisation fails, which plain strings and counts cannot.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self).map(|s| s + "\n")
+    }
+
+    /// Split `findings` into those the baseline covers and the new ones.
+    #[must_use]
+    pub fn split(&self, findings: Vec<Finding>, root: &Path) -> Split {
+        let mut left: BTreeMap<Key, usize> = BTreeMap::new();
+        for e in &self.findings {
+            *left
+                .entry((
+                    e.check.clone(),
+                    e.path.clone(),
+                    e.spec.clone(),
+                    e.message.clone(),
+                ))
+                .or_default() += e.count;
+        }
+        let mut new = Vec::new();
+        let mut baselined = 0;
+        for f in findings {
+            match left.get_mut(&key(&f, root)) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    baselined += 1;
+                }
+                _ => new.push(f),
+            }
+        }
+        Split {
+            new,
+            baselined,
+            resolved: left.values().sum(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::checks::{Category, CheckId, Location, Severity};
+    use crate::model::SpecId;
+
+    fn finding(path: &str, line: usize, message: &str) -> Finding {
+        Finding {
+            check: CheckId::ReverseOrphan,
+            severity: Severity::Error,
+            category: Category::Orphans,
+            message: message.to_owned(),
+            location: Some(Location {
+                path: PathBuf::from("/repo").join(path),
+                line: Some(line),
+            }),
+            spec: Some(SpecId::parse("AUTH-009").unwrap()),
+            remediation: None,
+            related: Vec::new(),
+        }
+    }
+
+    fn root() -> &'static Path {
+        Path::new("/repo")
+    }
+
+    #[test]
+    fn a_finding_that_moves_lines_stays_baselined() {
+        let before = vec![finding("src/a.rs", 3, "`AUTH-009` is cited here (line 3)")];
+        let baseline = Baseline::from_findings(&before, root());
+        let after = vec![finding("src/a.rs", 9, "`AUTH-009` is cited here (line 9)")];
+
+        let split = baseline.split(after, root());
+
+        assert_eq!(
+            (split.new.len(), split.baselined, split.resolved),
+            (0, 1, 0)
+        );
+    }
+
+    #[test]
+    fn a_second_copy_of_a_baselined_finding_is_new() {
+        let one = finding("src/a.rs", 3, "orphan");
+        let baseline = Baseline::from_findings(std::slice::from_ref(&one), root());
+
+        let split = baseline.split(vec![one.clone(), finding("src/a.rs", 4, "orphan")], root());
+
+        assert_eq!((split.new.len(), split.baselined), (1, 1));
+        assert_eq!(split.new[0].location.as_ref().unwrap().line, Some(4));
+    }
+
+    #[test]
+    fn fixed_findings_are_counted_as_resolved() {
+        let baseline = Baseline::from_findings(
+            &[
+                finding("src/a.rs", 3, "orphan"),
+                finding("src/b.rs", 1, "orphan"),
+            ],
+            root(),
+        );
+
+        let split = baseline.split(vec![finding("src/b.rs", 1, "orphan")], root());
+
+        assert_eq!(
+            (split.new.len(), split.baselined, split.resolved),
+            (0, 1, 1)
+        );
+    }
+
+    #[test]
+    fn the_file_records_root_relative_paths_and_round_trips() {
+        let baseline = Baseline::from_findings(&[finding("src/a.rs", 3, "orphan")], root());
+        let text = baseline.to_json().unwrap();
+
+        assert!(text.contains("\"path\": \"src/a.rs\""), "{text}");
+        assert!(!text.contains("/repo"), "{text}");
+        assert_eq!(Baseline::parse(&text).unwrap(), baseline);
+    }
+
+    #[test]
+    fn another_format_version_is_refused() {
+        let err = Baseline::parse(r#"{"version": 2, "findings": []}"#).unwrap_err();
+        assert!(matches!(
+            err,
+            BaselineError::UnsupportedVersion { found: 2 }
+        ));
+        assert!(Baseline::parse("not json").is_err());
+    }
+}

@@ -6,6 +6,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+### Added
+
+- `lidc check --baseline FILE` reports and gates on only the findings a baseline does not record, and
+  `--write-baseline FILE` records the current ones, so a project with existing findings can turn the gate on and
+  fix them over time. A finding that moves to another line stays baselined. `lid_check` takes the same file as
+  `baseline`.
+
 ### Fixed
 
 - A `@spec` on a line inside a string that spans lines (`"""…"""`, a Rust raw string, a `"…"` string left open where

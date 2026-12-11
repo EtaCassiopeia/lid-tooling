@@ -48,3 +48,4 @@ prefix: MCP
 - [x] **MCP-061**: The server instructions shall describe the stateless project_root contract.
 - [x] **MCP-062**: The lid_impact tool shall return the same impact as lidc --json impact for the same files.
 - [x] **MCP-063**: The server shall serve each check's explanation as the resource lid://checks/<id>.
+- [x] **MCP-064**: When lid_check is given a baseline file inside the project, it shall leave out of its findings and counts the findings the baseline records, and report how many.
