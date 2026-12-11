@@ -95,15 +95,15 @@ pub fn summarize(map: &WorkspaceMap, uri: impl Fn(&Path) -> Option<Url>) -> Chec
         summary.errors += errors;
         summary.warnings += warnings;
         summary.infos += infos;
-        if errors + warnings + infos > 0 {
-            if let Some(uri) = uri(path) {
-                summary.files.push(FileSummary {
-                    uri,
-                    errors,
-                    warnings,
-                    infos,
-                });
-            }
+        if errors + warnings + infos > 0
+            && let Some(uri) = uri(path)
+        {
+            summary.files.push(FileSummary {
+                uri,
+                errors,
+                warnings,
+                infos,
+            });
         }
     }
     summary

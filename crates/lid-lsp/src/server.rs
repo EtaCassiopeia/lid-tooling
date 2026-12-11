@@ -754,10 +754,10 @@ impl LanguageServer for LidServer {
     async fn initialized(&self, _: InitializedParams) {
         // Load the repo now, so the problem list fills before any file is
         // opened. A request may already have loaded it.
-        if let Some(root) = self.workspace_root.get().cloned() {
-            if self.repo.read().await.is_none() {
-                self.discover_and_store(root).await;
-            }
+        if let Some(root) = self.workspace_root.get().cloned()
+            && self.repo.read().await.is_none()
+        {
+            self.discover_and_store(root).await;
         }
 
         tracing::info!("client connected, server is ready");
@@ -898,10 +898,10 @@ impl LanguageServer for LidServer {
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);
         };
-        if is_index_buffer(&uri) {
-            if let Some(h) = handlers::segment::hover_in_index(&repo, &doc.text, position) {
-                return Ok(Some(h));
-            }
+        if is_index_buffer(&uri)
+            && let Some(h) = handlers::segment::hover_in_index(&repo, &doc.text, position)
+        {
+            return Ok(Some(h));
         }
         Ok(handlers::hover::hover_at_position(
             &repo,
@@ -1043,10 +1043,10 @@ impl LanguageServer for LidServer {
         let Some(doc) = self.store.get(uri.as_str()) else {
             return Ok(None);
         };
-        if is_index_buffer(&uri) {
-            if let Some(loc) = handlers::segment::definition_in_index(&uri, &doc.text, position) {
-                return Ok(Some(GotoDefinitionResponse::Scalar(loc)));
-            }
+        if is_index_buffer(&uri)
+            && let Some(loc) = handlers::segment::definition_in_index(&uri, &doc.text, position)
+        {
+            return Ok(Some(GotoDefinitionResponse::Scalar(loc)));
         }
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);
@@ -1066,15 +1066,15 @@ impl LanguageServer for LidServer {
         let Some(doc) = self.store.get(uri.as_str()) else {
             return Ok(None);
         };
-        if is_index_buffer(&uri) {
-            if let Some(locs) = handlers::segment::references_in_index(
+        if is_index_buffer(&uri)
+            && let Some(locs) = handlers::segment::references_in_index(
                 &uri,
                 &doc.text,
                 position,
                 include_declaration,
-            ) {
-                return Ok(Some(locs));
-            }
+            )
+        {
+            return Ok(Some(locs));
         }
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);

@@ -155,16 +155,16 @@ fn index_findings(repo: &LidRepo) -> Vec<Finding> {
                     ));
                 }
             }
-            if let Some(parent_id) = &seg.parent {
-                if !known.contains(parent_id) {
-                    findings.push(error_at(
-                        format!("segment `{seg_id}` references unknown parent `{parent_id}`"),
-                        &index_yaml_path,
-                        Some(format!(
-                            "add `{parent_id}` under `arrows` or remove `parent` from `{seg_id}`"
-                        )),
-                    ));
-                }
+            if let Some(parent_id) = &seg.parent
+                && !known.contains(parent_id)
+            {
+                findings.push(error_at(
+                    format!("segment `{seg_id}` references unknown parent `{parent_id}`"),
+                    &index_yaml_path,
+                    Some(format!(
+                        "add `{parent_id}` under `arrows` or remove `parent` from `{seg_id}`"
+                    )),
+                ));
             }
         }
 
