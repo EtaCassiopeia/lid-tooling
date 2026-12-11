@@ -1156,3 +1156,169 @@ fn unusable_settings_are_reported_and_ignored() {
         .sum();
     assert_eq!(schema, 3, "every check runs, and schema reports the three");
 }
+
+// ── Opt-in checks ─────────────────────────────────────────────────────
+
+/// One segment whose specs break the opt-in checks: AUTH-001 is not in an
+/// EARS form, AUTH-002 states two obligations, AUTH-003 uses `fast`, and
+/// none is cited from code (all are cited from a test).
+fn opt_in_project(root: &Path, settings: &str) {
+    write(
+        root,
+        "docs/arrows/index.yaml",
+        &format!(
+            "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n{settings}"
+        ),
+    );
+    write(
+        root,
+        "docs/arrows/auth.md",
+        "# auth\n\n## References\n\n### EARS\n\n- docs/intent/auth/auth-specs.md\n",
+    );
+    write(
+        root,
+        "docs/intent/auth/auth-specs.md",
+        "# auth\n\n\
+         - [x] **AUTH-001**: Users can log in.\n\
+         - [x] **AUTH-002**: The system shall log in and shall log out.\n\
+         - [x] **AUTH-003**: When asked, the system shall answer FAST. *(eval)*\n",
+    );
+    write(
+        root,
+        "tests/auth.rs",
+        "// @spec AUTH-001, AUTH-002, AUTH-003\n",
+    );
+}
+
+fn json_findings(root: &Path, extra: &[&str]) -> Vec<(String, String, u64)> {
+    let mut args = vec!["--root", root.to_str().unwrap(), "--json", "check"];
+    args.extend_from_slice(extra);
+    let out = cli::run(&args);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut got: Vec<(String, String, u64)> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["check"].as_str().unwrap().to_owned(),
+                f["message"].as_str().unwrap().to_owned(),
+                f["location"]["line"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    got.sort();
+    got
+}
+
+fn opt_in_checks_of(findings: &[(String, String, u64)]) -> Vec<&str> {
+    let mut v: Vec<&str> = findings
+        .iter()
+        .map(|f| f.0.as_str())
+        .filter(|c| *c == "ears-lint" || *c == "code-coverage")
+        .collect();
+    v.dedup();
+    v
+}
+
+// @spec CORE-020
+#[test]
+fn opt_in_checks_run_only_when_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    opt_in_project(root, "");
+    assert_eq!(opt_in_checks_of(&json_findings(root, &[])), [] as [&str; 0]);
+    let mcp = lid_conformance::norm::only(
+        &Mcp::start().findings(root),
+        &["ears-lint", "code-coverage"],
+    );
+    assert!(mcp.is_empty(), "{mcp:?}");
+
+    assert_eq!(
+        opt_in_checks_of(&json_findings(root, &["--only", "ears-lint,code-coverage"])),
+        ["code-coverage", "ears-lint"]
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    opt_in_project(dir.path(), "settings:\n  checks: [code-coverage]\n");
+    assert_eq!(
+        opt_in_checks_of(&json_findings(dir.path(), &[])),
+        ["code-coverage"]
+    );
+}
+
+// @spec CORE-025
+#[test]
+fn settings_enable_adds_opt_in_checks_to_the_default_set() {
+    let dir = tempfile::tempdir().unwrap();
+    opt_in_project(dir.path(), "settings:\n  enable: [ears-lint]\n");
+    write(dir.path(), "src/ghost.rs", "// @spec AUTH-999\n");
+    let all = json_findings(dir.path(), &[]);
+    assert_eq!(opt_in_checks_of(&all), ["ears-lint"]);
+    // The default checks still run alongside it.
+    assert!(all.iter().any(|f| f.0 == "reverse-orphan"), "{all:?}");
+    // An explicit request replaces the project's set, enable included.
+    assert_eq!(
+        opt_in_checks_of(&json_findings(dir.path(), &["--only", "coverage"])),
+        [] as [&str; 0]
+    );
+}
+
+// @spec CORE-021, CORE-022, CORE-023, CORE-024
+#[test]
+fn opt_in_checks_report_at_the_spec_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    opt_in_project(
+        root,
+        "settings:\n  checks: [ears-lint, code-coverage]\n  ears_lint:\n    imprecise_terms: [fast]\n",
+    );
+    let s = |c: &str, m: &str, l: u64| (c.to_owned(), m.to_owned(), l);
+    assert_eq!(
+        json_findings(root, &[]),
+        [
+            s(
+                "code-coverage",
+                "spec `AUTH-001` is marked [x] (implemented) but no code cites it",
+                3
+            ),
+            s(
+                "code-coverage",
+                "spec `AUTH-002` is marked [x] (implemented) but no code cites it",
+                4
+            ),
+            s(
+                "code-coverage",
+                "spec `AUTH-003` is marked [x] (implemented) but no code cites it",
+                5
+            ),
+            s(
+                "ears-lint",
+                "spec `AUTH-001` is not in an EARS form (The … shall …; When/While/Where/If …, the … shall …)",
+                3
+            ),
+            s(
+                "ears-lint",
+                "spec `AUTH-002` has 2 obligations (`shall` appears 2 times); split it into one spec each",
+                4
+            ),
+            s(
+                "ears-lint",
+                "spec `AUTH-003` uses the imprecise term `fast`; say what it means measurably",
+                5
+            ),
+        ]
+    );
+
+    // A code citation clears code-coverage; a test citation alone did not.
+    write(
+        root,
+        "src/auth.rs",
+        "// @spec AUTH-001, AUTH-002, AUTH-003\n",
+    );
+    assert!(
+        json_findings(root, &[])
+            .iter()
+            .all(|f| f.0 != "code-coverage"),
+    );
+}

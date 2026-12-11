@@ -25,7 +25,7 @@ contract (see [below](#lid-conformance)).
 - **Discover and parse** the project: find `docs/arrows/index.yaml` by walking up from a directory, then load
   segments, arrow docs, design docs, spec files, decision docs and every citation in the source tree, respecting
   `.gitignore` and `.ignore`.
-- **Check** it: the fourteen [checks](checks.md), each a function from the loaded project to a list of findings.
+- **Check** it: the sixteen [checks](checks.md) (two of them opt-in), each a function from the loaded project to a list of findings.
 - **Build the graph** that the [Intent Navigator](navigator.md) draws.
 - **Answer queries**: specs by segment, prefix, status or ID, the citations of an ID, the next free ID, the specs and
   segments a set of changed files touches, and what each check guards. `lidc specs`, `refs`, `next-id`, `impact` and
@@ -76,7 +76,7 @@ one loaded snapshot of the project.
 **Reloading.** The snapshot is rebuilt when a file is saved, and when the client reports a change to a watched file.
 `lid-lsp` asks the client to watch `**/*.md`, `**/index.yaml` and source files in Rust, TypeScript, JavaScript,
 Python, Go, Java and Scala. Bursts of changes are debounced: the reload runs 300 ms after the last one. Each reload
-runs the project's checks (`settings.checks`, else all), sets aside what `settings.baseline` records, and publishes the findings per file, for open and closed files alike. A finding that involves a second
+runs the project's checks (`settings.checks`, else all but the opt-in ones), sets aside what `settings.baseline` records, and publishes the findings per file, for open and closed files alike. A finding that involves a second
 place, such as the first definition of a duplicated spec ID, carries it as the diagnostic's related information. Open
 buffers are also checked as you type, for unknown citations, uncovered specs and out-of-date markers. A reload that has
 been overtaken by a newer one is dropped, and the check, store and publish of a reload happen under one lock, so an

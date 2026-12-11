@@ -438,7 +438,7 @@ async fn check_leaves_out_what_a_baseline_records() {
     );
 }
 
-// @spec MCP-065
+// @spec MCP-065, MCP-066
 #[tokio::test]
 async fn fix_lists_marker_changes_and_writes_them_only_when_asked() {
     let dir = tempfile::tempdir().unwrap();

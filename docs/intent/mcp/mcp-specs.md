@@ -49,4 +49,5 @@ prefix: MCP
 - [x] **MCP-062**: The lid_impact tool shall return the same impact as lidc --json impact for the same files.
 - [x] **MCP-063**: The server shall serve each check's explanation as the resource lid://checks/<id>.
 - [x] **MCP-064**: When lid_check is given a baseline file inside the project, it shall leave out of its findings and counts the findings the baseline records, and report how many.
-- [x] **MCP-065**: The lid_fix tool shall list the spec-marker changes that resolve current findings, and shall write them only when apply is true.
+- [x] **MCP-065**: The lid_fix tool shall list the spec-marker changes that resolve current findings.
+- [x] **MCP-066**: If lid_fix is not given apply true, then it shall leave every file unchanged.

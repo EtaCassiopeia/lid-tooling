@@ -261,6 +261,10 @@ pub struct Settings {
     /// Check IDs to run when a front end is not asked for specific ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<String>,
+    /// Checks to run in addition to `checks` (or the default set), such as
+    /// the opt-in `ears-lint` and `code-coverage`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enable: Vec<String>,
     /// The lowest severity that fails `lidc check` when `--fail-on` is not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail_on: Option<String>,
@@ -268,12 +272,34 @@ pub struct Settings {
     /// front end sets aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<String>,
+    /// Options of the opt-in `ears-lint` check.
+    #[serde(default, skip_serializing_if = "EarsLintSettings::is_empty")]
+    pub ears_lint: EarsLintSettings,
 }
 
 impl Settings {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.checks.is_empty() && self.fail_on.is_none() && self.baseline.is_none()
+        self.checks.is_empty()
+            && self.fail_on.is_none()
+            && self.baseline.is_none()
+            && self.ears_lint.is_empty()
+    }
+}
+
+/// The `settings.ears_lint` block of `index.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EarsLintSettings {
+    /// Words and phrases a spec line should not use, such as `fast`; matched
+    /// as whole words, ignoring case. Empty by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imprecise_terms: Vec<String>,
+}
+
+impl EarsLintSettings {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.imprecise_terms.is_empty()
     }
 }
 
