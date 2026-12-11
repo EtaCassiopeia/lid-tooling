@@ -1,9 +1,10 @@
 //! Baselines: the findings a project has accepted for now, so a gate can
 //! fail only on new ones.
 //!
-//! A finding is matched by its check, its root-relative path, its spec ID
-//! and its message with line numbers removed, so findings that only move
-//! within a file still match. Each entry carries a count: two identical
+//! A finding is matched by its check, its root-relative path and its spec
+//! ID, so findings that only move within a file, or whose message a later
+//! release rewords, still match. A finding with no spec ID is matched by its
+//! message too, with line numbers removed. Each entry carries a count: two identical
 //! findings in one file need two entries' worth of count to be baselined.
 
 use std::collections::BTreeMap;
@@ -81,6 +82,17 @@ fn key(f: &Finding, root: &Path) -> Key {
     )
 }
 
+/// The part of a key two findings must share to match: the message counts
+/// only when there is no spec ID to tell findings apart.
+fn match_key((check, path, spec, message): Key) -> Key {
+    let message = if spec.is_some() {
+        String::new()
+    } else {
+        message
+    };
+    (check, path, spec, message)
+}
+
 impl Baseline {
     /// A baseline that records every finding in `findings`.
     #[must_use]
@@ -133,18 +145,18 @@ impl Baseline {
         let mut left: BTreeMap<Key, usize> = BTreeMap::new();
         for e in &self.findings {
             *left
-                .entry((
+                .entry(match_key((
                     e.check.clone(),
                     e.path.clone(),
                     e.spec.clone(),
                     e.message.clone(),
-                ))
+                )))
                 .or_default() += e.count;
         }
         let mut new = Vec::new();
         let mut baselined = 0;
         for f in findings {
-            match left.get_mut(&key(&f, root)) {
+            match left.get_mut(&match_key(key(&f, root))) {
                 Some(n) if *n > 0 => {
                     *n -= 1;
                     baselined += 1;
@@ -201,6 +213,20 @@ mod tests {
             (split.new.len(), split.baselined, split.resolved),
             (0, 1, 0)
         );
+    }
+
+    #[test]
+    fn a_reworded_message_still_matches_when_the_finding_names_a_spec() {
+        let baseline = Baseline::from_findings(&[finding("src/a.rs", 3, "old wording")], root());
+
+        let split = baseline.split(vec![finding("src/a.rs", 3, "new wording")], root());
+        assert_eq!((split.new.len(), split.baselined), (0, 1));
+
+        let mut no_spec = finding("src/a.rs", 3, "old wording");
+        no_spec.spec = None;
+        let baseline = Baseline::from_findings(&[no_spec.clone()], root());
+        no_spec.message = "new wording".into();
+        assert_eq!(baseline.split(vec![no_spec], root()).new.len(), 1);
     }
 
     #[test]

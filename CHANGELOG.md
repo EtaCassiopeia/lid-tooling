@@ -12,7 +12,7 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   `coverage` findings, the quick fixes `lid-lsp` offers, and write them with `--apply` / `apply: true`.
 - `lidc check --baseline FILE` reports and gates on only the findings a baseline does not record, and
   `--write-baseline FILE` records the current ones, so a project with existing findings can turn the gate on and
-  fix them over time. A finding that moves to another line stays baselined. `lid_check` takes the same file as
+  fix them over time. A finding that moves to another line, or whose message is reworded, stays baselined. `lid_check` takes the same file as
   `baseline`.
 
 ### Fixed
