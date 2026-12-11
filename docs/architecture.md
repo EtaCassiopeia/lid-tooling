@@ -25,14 +25,15 @@ contract (see [below](#lid-conformance)).
 - **Discover and parse** the project: find `docs/arrows/index.yaml` by walking up from a directory, then load
   segments, arrow docs, design docs, spec files, decision docs and every citation in the source tree, respecting
   `.gitignore` and `.ignore`.
-- **Check** it: the eighteen [checks](checks.md), each a function from the loaded project to a list of findings. Two are opt-in, `lost-links` runs only with a base revision (it compares the project with itself at a git revision read with `git archive`), and `proven-coverage` only with JUnit XML test results.
+- **Check** it: the nineteen [checks](checks.md), each a function from the loaded project to a list of findings. `staleness` also reads the stamps file and the test files its specs are cited from. Two are opt-in, `lost-links` runs only with a base revision (it compares the project with itself at a git revision read with `git archive`), and `proven-coverage` only with JUnit XML test results.
 - **Build the graph** that the [Intent Navigator](navigator.md) draws.
 - **Answer queries**: specs by segment, prefix, status or ID, the citations of an ID, the next free ID, the specs and
   segments a set of changed files touches, and what each check guards. `lidc specs`, `refs`, `next-id`, `impact` and
   `explain` and their `lid-mcp` twins all call these.
 - **Baseline and fix** findings: record the findings a project accepts for now and split new ones from them
   (`lidc check --baseline`, `lid_check`), and turn fixable findings into spec-marker changes (`lidc fix`, `lid_fix`,
-  the same changes as `lid-lsp`'s quick fixes).
+  the same changes as `lid-lsp`'s quick fixes), and stamp reviewed specs with a hash of their text and citing tests
+  (`lidc stamp`, `lid_stamp`).
 - **Edit** it: add segments and specs, change statuses and notes. Every edit is validated first, and `index.yaml` is
   rewritten in place so that its comments and formatting survive.
 

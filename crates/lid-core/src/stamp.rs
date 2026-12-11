@@ -1,0 +1,806 @@
+//! Stamps: a record that someone judged an implemented spec's tests to
+//! check it, tied to a hash of the text that judgement covered, so the
+//! `staleness` check can say when either side changed since.
+//!
+//! An `[x]` marker and a citing test say nothing about whether either
+//! changed after someone looked at them together. `lidc stamp` records, in
+//! `docs/arrows/stamps.yaml`, a hash of each spec's text and of the block of
+//! every test that cites it; `staleness` recomputes the hash and warns when it
+//! differs. No git history is needed.
+//!
+//! ```yaml
+//! version: 1
+//! stamps:
+//!   AUTH-001:
+//!     hash: 3f2a9c0d41e7b865
+//!     verdict: ok
+//! ```
+//!
+//! # The test block of a citation
+//!
+//! The block is the citation's line and the lines after it in the same file:
+//!
+//! - The first non-blank line after the citation line is the *header*; its
+//!   indentation is the block's `base`.
+//! - A line indented deeper than `base` belongs to the block.
+//! - A non-blank line at indentation `base` or less ends the block once a
+//!   line deeper than `base` has been seen, or straight away when it is
+//!   indented less than `base`. Until then, lines at `base` (attributes,
+//!   decorators, a signature) belong to it.
+//! - A line ending the block that starts with a closer (`}`, `)`, `]` or the
+//!   word `end`) is included in it; any other is not.
+//! - A later line holding an `@spec` citation at indentation `base` or less
+//!   ends the block and is not included.
+//! - The end of the file ends the block.
+//!
+//! So a Rust `#[test] fn … { … }` block runs to its closing brace, a Python
+//! `def` to the next line back at its indentation, and a citation inside a
+//! function body to the brace that closes the function.
+//!
+//! # The hash
+//!
+//! FNV-1a (64 bits, 16 hex digits) over the spec's text with whitespace
+//! collapsed, then, for each test citation of the spec sorted by
+//! root-relative path and block text, the path and the block with each line
+//! trimmed and blank lines dropped. Moving a block to another line or
+//! re-indenting it keeps the hash; editing the spec or the block changes it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::LidRepo;
+use crate::checks::{Category, CheckId, Finding, Location, Severity};
+use crate::edit;
+use crate::model::{CitationKind, SpecId, SpecLine, SpecStatus};
+
+/// The stamps file, relative to the project root.
+pub const STAMPS_PATH: &str = "docs/arrows/stamps.yaml";
+
+/// The only stamps format this version reads and writes.
+pub const STAMPS_VERSION: u32 = 1;
+
+/// The verdict `lidc stamp` records when none is given.
+pub const DEFAULT_VERDICT: &str = "ok";
+
+/// Why stamps could not be read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum StampError {
+    #[error("{STAMPS_PATH} is not valid YAML in the expected shape: {0}")]
+    Parse(#[from] serde_yaml_ng::Error),
+    #[error("{STAMPS_PATH} version {found} is not supported (supported: {STAMPS_VERSION})")]
+    UnsupportedVersion { found: u32 },
+    #[error("spec not defined: {0}")]
+    UnknownSpec(String),
+    #[error("spec {0} is not implemented ([x]); only implemented specs can be stamped")]
+    NotImplemented(String),
+    #[error("io error on {STAMPS_PATH}: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// The contents of the stamps file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamps {
+    pub version: u32,
+    #[serde(default)]
+    pub stamps: BTreeMap<SpecId, Stamp>,
+}
+
+impl Default for Stamps {
+    fn default() -> Self {
+        Self {
+            version: STAMPS_VERSION,
+            stamps: BTreeMap::new(),
+        }
+    }
+}
+
+/// One spec's stamp.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub hash: String,
+    #[serde(default = "default_verdict")]
+    pub verdict: String,
+}
+
+fn default_verdict() -> String {
+    DEFAULT_VERDICT.to_owned()
+}
+
+/// One stamp `stamp` wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StampedSpec {
+    pub id: SpecId,
+    pub hash: String,
+    pub verdict: String,
+}
+
+/// What `stamp` wrote, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stamped {
+    /// The stamps file, relative to the project root.
+    pub path: PathBuf,
+    pub stamped: Vec<StampedSpec>,
+}
+
+impl Stamps {
+    /// Read stamps from their YAML text.
+    ///
+    /// # Errors
+    /// [`StampError::Parse`] when the text is not a stamps file, and
+    /// [`StampError::UnsupportedVersion`] for another format version.
+    pub fn parse(text: &str) -> Result<Self, StampError> {
+        let stamps: Self = serde_yaml_ng::from_str(text)?;
+        if stamps.version != STAMPS_VERSION {
+            return Err(StampError::UnsupportedVersion {
+                found: stamps.version,
+            });
+        }
+        Ok(stamps)
+    }
+
+    /// The stamps as YAML.
+    ///
+    /// # Errors
+    /// Only if serialisation fails, which plain strings cannot.
+    pub fn to_yaml(&self) -> Result<String, StampError> {
+        Ok(serde_yaml_ng::to_string(self)?)
+    }
+}
+
+/// The project's stamps, or `None` when it has no stamps file.
+///
+/// # Errors
+/// A [`StampError`] when the file exists but cannot be read or parsed.
+pub fn read(root: &Path) -> Result<Option<Stamps>, StampError> {
+    match std::fs::read_to_string(root.join(STAMPS_PATH)) {
+        Ok(text) => Stamps::parse(&text).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Write `stamps` to the project's stamps file, atomically.
+///
+/// # Errors
+/// [`StampError::Io`] when the file cannot be written.
+pub fn write(root: &Path, stamps: &Stamps) -> Result<(), StampError> {
+    let path = root.join(STAMPS_PATH);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    edit::atomic_write(&path, &stamps.to_yaml()?)?;
+    Ok(())
+}
+
+/// Stamp `ids`, or, without them, every implemented spec a test cites, with
+/// `verdict`: record their current hashes in the stamps file, keeping the
+/// entries of other specs.
+///
+/// # Errors
+/// [`StampError::UnknownSpec`] or [`StampError::NotImplemented`] for an ID
+/// that cannot be stamped, before anything is written; otherwise an error
+/// reading or writing the stamps file.
+pub fn stamp(repo: &LidRepo, ids: Option<&[SpecId]>, verdict: &str) -> Result<Stamped, StampError> {
+    let defined = definitions(repo);
+    let targets: Vec<&SpecLine> = if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for id in ids {
+            let line = defined
+                .get(id)
+                .ok_or_else(|| StampError::UnknownSpec(id.to_string()))?;
+            if line.status != SpecStatus::Implemented {
+                return Err(StampError::NotImplemented(id.to_string()));
+            }
+            if seen.insert(id) {
+                out.push(*line);
+            }
+        }
+        out
+    } else {
+        let tested: BTreeSet<&SpecId> = repo
+            .citations
+            .iter()
+            .filter(|c| c.kind == CitationKind::Test)
+            .map(|c| &c.id)
+            .collect();
+        defined
+            .values()
+            .filter(|l| l.status == SpecStatus::Implemented && tested.contains(&l.id))
+            .copied()
+            .collect()
+    };
+
+    let mut stamps = read(&repo.root)?.unwrap_or_default();
+    let mut files = FileCache::default();
+    let mut stamped = Vec::new();
+    for line in targets {
+        let hash = spec_hash(repo, line, &mut files);
+        stamps.stamps.insert(
+            line.id.clone(),
+            Stamp {
+                hash: hash.clone(),
+                verdict: verdict.to_owned(),
+            },
+        );
+        stamped.push(StampedSpec {
+            id: line.id.clone(),
+            hash,
+            verdict: verdict.to_owned(),
+        });
+    }
+    stamped.sort_by(|a, b| a.id.cmp(&b.id));
+    write(&repo.root, &stamps)?;
+    Ok(Stamped {
+        path: PathBuf::from(STAMPS_PATH),
+        stamped,
+    })
+}
+
+/// The `staleness` findings: nothing without a stamps file; otherwise a
+/// warning for each stamp whose spec or citing tests changed, and for each
+/// stamp whose spec is gone or no longer implemented.
+#[must_use]
+pub fn staleness(repo: &LidRepo) -> Vec<Finding> {
+    let path = repo.root.join(STAMPS_PATH);
+    let stamps = match read(&repo.root) {
+        Ok(None) => return Vec::new(),
+        Ok(Some(s)) => s,
+        Err(e) => {
+            return vec![Finding {
+                check: CheckId::Staleness,
+                severity: Severity::Error,
+                category: Category::Staleness,
+                message: format!("cannot use the stamps file: {e}"),
+                location: Some(Location { path, line: None }),
+                spec: None,
+                remediation: Some(format!(
+                    "fix or delete {STAMPS_PATH}, then run `lidc stamp`"
+                )),
+                related: Vec::new(),
+            }];
+        }
+    };
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let defined = definitions(repo);
+    let mut files = FileCache::default();
+    let mut out = Vec::new();
+    for (id, entry) in &stamps.stamps {
+        let obsolete = |why: &str| Finding {
+            check: CheckId::Staleness,
+            severity: Severity::Warning,
+            category: Category::Staleness,
+            message: format!("the stamp of `{id}` is obsolete: {why}"),
+            location: Some(Location {
+                path: path.clone(),
+                line: entry_line(&text, id),
+            }),
+            spec: Some(id.clone()),
+            remediation: Some(format!("remove `{id}` from {STAMPS_PATH}")),
+            related: Vec::new(),
+        };
+        let Some(line) = defined.get(id) else {
+            out.push(obsolete("the spec is no longer defined"));
+            continue;
+        };
+        if line.status != SpecStatus::Implemented {
+            out.push(obsolete("the spec is no longer implemented ([x])"));
+            continue;
+        }
+        if spec_hash(repo, line, &mut files) != entry.hash {
+            out.push(Finding {
+                check: CheckId::Staleness,
+                severity: Severity::Warning,
+                category: Category::Staleness,
+                message: format!(
+                    "spec `{id}` or a test citing it changed since it was stamped (verdict: {})",
+                    entry.verdict
+                ),
+                location: Some(Location {
+                    path: spec_path(repo, id),
+                    line: Some(line.line),
+                }),
+                spec: Some(id.clone()),
+                remediation: Some(format!("review it and run `lidc stamp {id}`")),
+                related: Vec::new(),
+            });
+        }
+    }
+    out
+}
+
+/// The first definition of each spec ID.
+fn definitions(repo: &LidRepo) -> BTreeMap<&SpecId, &SpecLine> {
+    let mut out = BTreeMap::new();
+    for file in &repo.specs {
+        for line in &file.specs {
+            out.entry(&line.id).or_insert(line);
+        }
+    }
+    out
+}
+
+fn spec_path(repo: &LidRepo, id: &SpecId) -> PathBuf {
+    repo.specs
+        .iter()
+        .find(|f| f.specs.iter().any(|s| &s.id == id))
+        .map(|f| f.path.clone())
+        .unwrap_or_default()
+}
+
+/// The 1-based line of `id`'s entry in the stamps file text.
+fn entry_line(text: &str, id: &SpecId) -> Option<usize> {
+    let key = format!("{id}:");
+    text.lines()
+        .position(|l| l.trim_start().starts_with(&key))
+        .map(|i| i + 1)
+}
+
+/// File texts read so far, by root-relative path.
+#[derive(Default)]
+struct FileCache(HashMap<PathBuf, String>);
+
+impl FileCache {
+    fn get(&mut self, root: &Path, file: &Path) -> &str {
+        self.0.entry(file.to_path_buf()).or_insert_with(|| {
+            // A cited file that cannot be read hashes as empty, which
+            // changes the hash: staleness then asks for a review.
+            std::fs::read_to_string(root.join(file)).unwrap_or_default()
+        })
+    }
+}
+
+/// The current hash of `spec` and the blocks of the tests citing it.
+fn spec_hash(repo: &LidRepo, spec: &SpecLine, files: &mut FileCache) -> String {
+    let mut sites: Vec<(&Path, usize)> = repo
+        .citations
+        .iter()
+        .filter(|c| c.kind == CitationKind::Test && c.id == spec.id)
+        .map(|c| (c.file.as_path(), c.line))
+        .collect();
+    sites.sort_unstable();
+    sites.dedup();
+    let mut blocks: Vec<(String, String)> = sites
+        .into_iter()
+        .map(|(file, line)| {
+            let rel = file.strip_prefix(&repo.root).unwrap_or(file);
+            let text = files.get(&repo.root, rel);
+            (
+                rel.to_string_lossy().replace('\\', "/"),
+                normalize_block(&test_block(text, line)),
+            )
+        })
+        .collect();
+    blocks.sort();
+    hash(&spec.text, &blocks)
+}
+
+/// The hash of a spec's `text` and its tests' `(path, normalized block)`
+/// pairs, which must already be sorted.
+#[must_use]
+pub fn hash(text: &str, blocks: &[(String, String)]) -> String {
+    let mut h = Fnv1a::default();
+    h.write(
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .as_bytes(),
+    );
+    for (path, block) in blocks {
+        h.write(b"\0");
+        h.write(path.as_bytes());
+        h.write(b"\0");
+        h.write(block.as_bytes());
+    }
+    format!("{:016x}", h.0)
+}
+
+struct Fnv1a(u64);
+
+impl Default for Fnv1a {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv1a {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// The lines of the test block of the citation on 1-based `line` of `text`,
+/// by the rule in the module docs.
+#[must_use]
+pub fn test_block(text: &str, line: usize) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(start) = line.checked_sub(1).filter(|&i| i < lines.len()) else {
+        return Vec::new();
+    };
+    let mut out = vec![lines[start]];
+    let mut base = None;
+    let mut deeper = false;
+    for &l in &lines[start + 1..] {
+        let trimmed = l.trim();
+        if trimmed.is_empty() {
+            out.push(l);
+            continue;
+        }
+        let ind = indent(l);
+        let Some(b) = base else {
+            base = Some(ind);
+            out.push(l);
+            continue;
+        };
+        if ind > b {
+            deeper = true;
+            out.push(l);
+            continue;
+        }
+        if trimmed.contains("@spec") {
+            break;
+        }
+        if is_closer(trimmed) {
+            out.push(l);
+            break;
+        }
+        if deeper || ind < b {
+            break;
+        }
+        out.push(l);
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+/// A block's lines trimmed, without blank ones, joined by newlines.
+#[must_use]
+pub fn normalize_block(lines: &[&str]) -> String {
+    lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn indent(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| c.is_whitespace())
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
+}
+
+fn is_closer(trimmed: &str) -> bool {
+    trimmed.starts_with(['}', ')', ']'])
+        || trimmed
+            .strip_prefix("end")
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_rust_block_runs_to_its_closing_brace() {
+        let text = "use x;\n\n// @spec A-1\n#[test]\n#[ignore]\nfn a() {\n    let v = 1;\n\n    assert!(v == 1);\n}\n\nfn b() {}\n";
+        assert_eq!(
+            test_block(text, 3),
+            [
+                "// @spec A-1",
+                "#[test]",
+                "#[ignore]",
+                "fn a() {",
+                "    let v = 1;",
+                "",
+                "    assert!(v == 1);",
+                "}"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_block_ends_at_the_next_line_back_at_its_indentation() {
+        let text = "# @spec A-1\n@pytest.mark.slow\ndef test_a():\n    x = 1\n    assert x\n\ndef test_b():\n    pass\n";
+        assert_eq!(
+            test_block(text, 1),
+            [
+                "# @spec A-1",
+                "@pytest.mark.slow",
+                "def test_a():",
+                "    x = 1",
+                "    assert x"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_ends_at_the_next_citation() {
+        let text = "// @spec A-1\n#[test]\n// @spec A-2\nfn a() {\n}\n";
+        assert_eq!(test_block(text, 1), ["// @spec A-1", "#[test]"]);
+        assert_eq!(test_block(text, 3), ["// @spec A-2", "fn a() {", "}"]);
+    }
+
+    #[test]
+    fn a_citation_inside_a_body_runs_to_the_closing_brace() {
+        let text = "fn a() {\n    // @spec A-1\n    check();\n}\nfn b() {}\n";
+        assert_eq!(
+            test_block(text, 2),
+            ["    // @spec A-1", "    check();", "}"]
+        );
+    }
+
+    #[test]
+    fn a_ruby_block_includes_its_end() {
+        let text = "# @spec A-1\nit 'works' do\n  expect(1).to eq 1\nend\nendpoint\n";
+        assert_eq!(
+            test_block(text, 1),
+            ["# @spec A-1", "it 'works' do", "  expect(1).to eq 1", "end"]
+        );
+        assert!(!is_closer("endpoint()"));
+    }
+
+    #[test]
+    fn the_end_of_file_ends_a_block() {
+        assert_eq!(test_block("x\n// @spec A-1\n", 2), ["// @spec A-1"]);
+        assert_eq!(test_block("x\n", 5), Vec::<&str>::new());
+    }
+
+    fn block_hash(text: &str, file: &str, line: usize) -> String {
+        hash(
+            "the system shall work.",
+            &[(file.to_owned(), normalize_block(&test_block(text, line)))],
+        )
+    }
+
+    #[test]
+    fn moving_or_reindenting_a_block_keeps_the_hash() {
+        let a = "// @spec A-1\n#[test]\nfn a() {\n    assert!(true);\n}\n";
+        let moved = "use y;\n\n\n// @spec A-1\n#[test]\nfn a() {\n\n        assert!(true);\n}\n";
+        let indented = "mod t {\n    // @spec A-1\n    #[test]\n    fn a() {\n        assert!(true);\n    }\n}\n";
+        let h = block_hash(a, "tests/a.rs", 1);
+        assert_eq!(h.len(), 16);
+        assert_eq!(block_hash(moved, "tests/a.rs", 4), h);
+        assert_eq!(block_hash(indented, "tests/a.rs", 2), h);
+        assert_eq!(
+            hash(
+                "the  system\nshall   work.",
+                &[("tests/a.rs".into(), normalize_block(&test_block(a, 1)))]
+            ),
+            h,
+            "whitespace in the spec text is collapsed"
+        );
+    }
+
+    #[test]
+    fn editing_the_spec_or_the_block_changes_the_hash() {
+        let a = "// @spec A-1\n#[test]\nfn a() {\n    assert!(true);\n}\n";
+        let edited = "// @spec A-1\n#[test]\nfn a() {\n    assert!(false);\n}\n";
+        let h = block_hash(a, "tests/a.rs", 1);
+        assert_ne!(block_hash(edited, "tests/a.rs", 1), h);
+        assert_ne!(block_hash(a, "tests/b.rs", 1), h);
+        let blocks = [("tests/a.rs".to_owned(), normalize_block(&test_block(a, 1)))];
+        assert_ne!(hash("the system shall not work.", &blocks), h);
+    }
+
+    fn project(dir: &Path) -> LidRepo {
+        let w = |rel: &str, text: &str| {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        w(
+            "docs/arrows/index.yaml",
+            "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+        );
+        w("docs/arrows/auth.md", "# auth\n");
+        w(
+            "docs/intent/auth/auth-specs.md",
+            "# auth\n\n- [x] **AUTH-001**: a.\n- [x] **AUTH-002**: b.\n- [ ] **AUTH-003**: c.\n- [x] **AUTH-004**: d.\n",
+        );
+        w(
+            "tests/a.rs",
+            "// @spec AUTH-001\n#[test]\nfn a() {\n    assert!(true);\n}\n\n// @spec AUTH-002\n#[test]\nfn b() {\n    assert!(true);\n}\n",
+        );
+        LidRepo::discover(dir).unwrap()
+    }
+
+    fn ids(stamped: &Stamped) -> Vec<&str> {
+        stamped.stamped.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn stamping_without_ids_records_every_tested_implemented_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        let got = stamp(&repo, None, DEFAULT_VERDICT).unwrap();
+        assert_eq!(ids(&got), ["AUTH-001", "AUTH-002"]);
+        assert_eq!(got.path, Path::new(STAMPS_PATH));
+        let stamps = read(dir.path()).unwrap().unwrap();
+        assert_eq!(stamps.stamps.len(), 2);
+        assert_eq!(stamps.stamps.values().next().unwrap().verdict, "ok");
+    }
+
+    #[test]
+    fn stamping_some_ids_keeps_the_other_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        stamp(&repo, None, "ok").unwrap();
+        let one = [SpecId::parse("AUTH-004").unwrap()];
+        let got = stamp(&repo, Some(&one), "reviewed by mz").unwrap();
+        assert_eq!(ids(&got), ["AUTH-004"]);
+        let stamps = read(dir.path()).unwrap().unwrap();
+        let keys: Vec<&str> = stamps.stamps.keys().map(SpecId::as_str).collect();
+        assert_eq!(keys, ["AUTH-001", "AUTH-002", "AUTH-004"]);
+        assert_eq!(stamps.stamps[&one[0]].verdict, "reviewed by mz");
+    }
+
+    #[test]
+    fn an_unknown_or_open_spec_cannot_be_stamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        let open = [SpecId::parse("AUTH-003").unwrap()];
+        assert!(matches!(
+            stamp(&repo, Some(&open), "ok"),
+            Err(StampError::NotImplemented(_))
+        ));
+        let unknown = [SpecId::parse("AUTH-999").unwrap()];
+        assert!(matches!(
+            stamp(&repo, Some(&unknown), "ok"),
+            Err(StampError::UnknownSpec(_))
+        ));
+        assert!(read(dir.path()).unwrap().is_none(), "nothing was written");
+    }
+
+    #[test]
+    fn an_unknown_version_is_an_error() {
+        assert!(matches!(
+            Stamps::parse("version: 2\nstamps: {}\n"),
+            Err(StampError::UnsupportedVersion { found: 2 })
+        ));
+        assert!(Stamps::parse("version: 1\n").unwrap().stamps.is_empty());
+    }
+
+    fn messages(repo: &LidRepo) -> Vec<(Severity, String)> {
+        staleness(repo)
+            .into_iter()
+            .map(|f| (f.severity, f.message))
+            .collect()
+    }
+
+    #[test]
+    fn staleness_reports_nothing_without_a_stamps_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        assert_eq!(messages(&repo), []);
+    }
+
+    #[test]
+    fn staleness_reports_nothing_while_nothing_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        stamp(&repo, None, "ok").unwrap();
+        // Re-indenting and moving the tests keeps their hash.
+        let test = dir.path().join("tests/a.rs");
+        let moved = format!(
+            "\n\n{}",
+            fs::read_to_string(&test).unwrap().replace("    ", "\t")
+        );
+        fs::write(&test, moved).unwrap();
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        assert_eq!(messages(&repo), []);
+    }
+
+    #[test]
+    fn staleness_warns_when_a_citing_test_or_the_spec_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        stamp(&repo, None, "ok").unwrap();
+        let test_file = dir.path().join("tests/a.rs");
+        let text = fs::read_to_string(&test_file).unwrap();
+        fs::write(
+            &test_file,
+            text.replacen("assert!(true)", "assert!(1 > 0)", 1),
+        )
+        .unwrap();
+        let specs_file = dir.path().join("docs/intent/auth/auth-specs.md");
+        let text = fs::read_to_string(&specs_file).unwrap();
+        fs::write(
+            &specs_file,
+            text.replace("**AUTH-002**: b.", "**AUTH-002**: b, now."),
+        )
+        .unwrap();
+
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        let findings = staleness(&repo);
+        let got: Vec<(&str, Severity)> = findings
+            .iter()
+            .map(|f| (f.spec.as_ref().unwrap().as_str(), f.severity))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("AUTH-001", Severity::Warning),
+                ("AUTH-002", Severity::Warning)
+            ]
+        );
+        assert_eq!(
+            findings[0].message,
+            "spec `AUTH-001` or a test citing it changed since it was stamped (verdict: ok)"
+        );
+        assert_eq!(findings[0].location.as_ref().unwrap().line, Some(3));
+        assert_eq!(findings[0].category, Category::Staleness);
+        assert_eq!(
+            findings[0].remediation.as_deref(),
+            Some("review it and run `lidc stamp AUTH-001`")
+        );
+
+        stamp(&repo, None, "ok").unwrap();
+        assert_eq!(messages(&LidRepo::discover(dir.path()).unwrap()), []);
+    }
+
+    #[test]
+    fn staleness_warns_about_obsolete_stamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        stamp(&repo, None, "ok").unwrap();
+        let specs = dir.path().join("docs/intent/auth/auth-specs.md");
+        let text = fs::read_to_string(&specs).unwrap();
+        let text = text
+            .replace("- [x] **AUTH-001**: a.\n", "")
+            .replace("- [x] **AUTH-002**", "- [ ] **AUTH-002**");
+        fs::write(&specs, text).unwrap();
+
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        let findings = staleness(&repo);
+        assert_eq!(
+            messages(&repo),
+            [
+                (
+                    Severity::Warning,
+                    "the stamp of `AUTH-001` is obsolete: the spec is no longer defined".into()
+                ),
+                (
+                    Severity::Warning,
+                    "the stamp of `AUTH-002` is obsolete: the spec is no longer implemented ([x])"
+                        .into()
+                ),
+            ]
+        );
+        let loc = findings[0].location.as_ref().unwrap();
+        assert!(loc.path.ends_with(STAMPS_PATH));
+        assert_eq!(loc.line, Some(3));
+    }
+
+    #[test]
+    fn an_unreadable_stamps_file_is_one_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        fs::write(dir.path().join(STAMPS_PATH), "version: 1\nstamps: [oops\n").unwrap();
+        let findings = staleness(&repo);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, Severity::Error);
+        assert_eq!(findings[0].check, CheckId::Staleness);
+        assert!(
+            findings[0]
+                .location
+                .as_ref()
+                .unwrap()
+                .path
+                .ends_with(STAMPS_PATH)
+        );
+        // A stamps file that cannot be read is not overwritten.
+        assert!(stamp(&repo, None, "ok").is_err());
+    }
+}

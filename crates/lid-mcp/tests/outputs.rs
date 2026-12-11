@@ -482,6 +482,51 @@ async fn fix_lists_marker_changes_and_writes_them_only_when_asked() {
     assert_eq!(r.is_error, Some(true));
 }
 
+// @spec MCP-069
+#[tokio::test]
+async fn stamp_records_hashes_that_lid_check_compares() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+
+    let v = ok(&c, "lid_stamp", json!({"project_root": root})).await;
+    assert_eq!(v["path"], "docs/arrows/stamps.yaml", "{v}");
+    assert_eq!(v["stamped"][0]["id"], "AUTH-001", "{v}");
+    assert_eq!(v["stamped"][0]["verdict"], "ok", "{v}");
+    assert_eq!(v["stamped"][0]["hash"].as_str().unwrap().len(), 16, "{v}");
+    assert_eq!(v["stamped"].as_array().unwrap().len(), 1, "{v}");
+    assert!(v["rediscover_error"].is_null(), "{v}");
+
+    let checks = json!({"project_root": root, "checks": ["staleness"]});
+    let v = ok(&c, "lid_check", checks.clone()).await;
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0, "{v}");
+
+    write(
+        dir.path(),
+        "tests/login.rs",
+        "// @spec AUTH-001\nfn changed() {}\n",
+    );
+    let v = ok(&c, "lid_check", checks.clone()).await;
+    assert_eq!(v["findings"][0]["check"], "staleness", "{v}");
+    assert_eq!(v["findings"][0]["spec"], "AUTH-001", "{v}");
+
+    let v = ok(
+        &c,
+        "lid_stamp",
+        json!({"project_root": root, "ids": ["AUTH-001"], "verdict": "reviewed"}),
+    )
+    .await;
+    assert_eq!(v["stamped"][0]["verdict"], "reviewed", "{v}");
+    let v = ok(&c, "lid_check", checks).await;
+    assert_eq!(v["findings"].as_array().unwrap().len(), 0, "{v}");
+
+    for id in ["AUTH-002", "AUTH-999"] {
+        let r = raw(&c, "lid_stamp", json!({"project_root": root, "ids": [id]})).await;
+        assert_eq!(r.is_error, Some(true), "{id}");
+    }
+}
+
 fn git(dir: &Path, args: &[&str]) -> bool {
     std::process::Command::new("git")
         .arg("-C")

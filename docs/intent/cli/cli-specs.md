@@ -24,3 +24,5 @@ prefix: CLI
 - [x] **CLI-023**: If lidc check is given --base with a revision that does not name a commit, then it shall exit 2 with an error naming the revision.
 - [x] **CLI-024**: When lidc check is given --results with a JUnit XML path or glob, it shall also report the proven-coverage findings for the test cases those files record.
 - [x] **CLI-025**: If a --results pattern matches no file, or names a file that is not JUnit XML, then lidc check shall exit 2 with an error naming it.
+- [x] **CLI-026**: When lidc stamp is run, it shall stamp the given spec IDs, or without IDs every implemented spec a test cites, with the --verdict text or ok, and print each stamped spec, or with --json the stamps file path and the stamped IDs, hashes and verdicts.
+- [x] **CLI-027**: If lidc stamp is given an ID that is not defined or not implemented, then it shall exit 2 without changing any file.

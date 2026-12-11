@@ -90,7 +90,7 @@ The server's instructions to the client say the same: every tool takes `project_
 
 ## Tools
 
-`lid-mcp` has 21 tools. Results are JSON text, except `lid_read_file` and `lid_get_decision`, which return the file's contents. A failed call returns a result with `isError` set and the text `error: <message>`, naming the problem, such as an unknown segment or a duplicate spec ID.
+`lid-mcp` has 22 tools. Results are JSON text, except `lid_read_file` and `lid_get_decision`, which return the file's contents. A failed call returns a result with `isError` set and the text `error: <message>`, naming the problem, such as an unknown segment or a duplicate spec ID.
 
 The write tools (`lid_add_segment`, `lid_update_segment`, `lid_add_spec`, `lid_update_spec_status`, `lid_update_spec_text`, `lid_append_to_design_doc`, and `lid_fix` with `apply`) return `{action, rediscover_error}`: what was done, and why the project no longer loads after the write, or `null`.
 
@@ -132,6 +132,7 @@ The write tools (`lid_add_segment`, `lid_update_segment`, `lid_add_spec`, `lid_u
 | `lid_update_spec_text` | `project_root`, `spec_id`, `new_text` | Replaces the requirement text, keeping the ID and marker. |
 | `lid_append_to_design_doc` | `project_root`, `segment_id`, `content` | Appends Markdown to the segment's existing `<segment>-design.md`, after a blank line, wherever it sits under `docs/intent/`. When there is none, creates it with a stub header where `lidc init` would (`docs/intent/[<parent>/]<segment>/`). Fails, writing nothing, if the segment has more than one design doc or `segment_id` is not a valid segment name. |
 | `lid_fix` | `project_root`, `checks?` (default `settings.checks`), `apply?` (default `false`) | Lists the spec-marker fixes for current findings, as [`lidc fix`](cli.md#lidc-fix) does: an open or deferred spec cited from code or tests is marked implemented, and an implemented spec nothing cites is marked open. Writes them only when `apply` is `true`. Returns `{applied, fixes, rediscover_error?}`, each fix `{check, spec, path, line, from, to, title}`. |
+| `lid_stamp` | `project_root`, `ids?` (default every implemented spec a test cites), `verdict?` (default `ok`) | Records that the specs were reviewed against the tests citing them, as [`lidc stamp`](cli.md#lidc-stamp) does: writes each spec's hash and the verdict to `docs/arrows/stamps.yaml`, keeping other entries, for the [`staleness`](checks.md#staleness) check. Fails, writing nothing, for an ID that is not defined or not implemented. Returns `{path, stamped, rediscover_error}`, each entry `{id, hash, verdict}`. |
 
 ### Decisions
 

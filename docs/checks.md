@@ -1,6 +1,6 @@
 # Checks
 
-`lid-core` has eighteen checks: fourteen run by default, two [opt-in checks](#opt-in-checks) run only when a project asks for them, [`lost-links`](#lost-links) runs only when you compare with a base revision, and [`proven-coverage`](#proven-coverage) only when you pass test results. You get the same findings from every tool: `lidc check` in CI, the
+`lid-core` has nineteen checks: fifteen run by default ([`staleness`](#staleness) reports only once specs are stamped), two [opt-in checks](#opt-in-checks) run only when a project asks for them, [`lost-links`](#lost-links) runs only when you compare with a base revision, and [`proven-coverage`](#proven-coverage) only when you pass test results. You get the same findings from every tool: `lidc check` in CI, the
 Problems panel and status bar in your editor, `lid_check` for agents, and the status item in Orca. This page lists each
 check, what it verifies and how to fix what it reports.
 
@@ -32,6 +32,7 @@ unusable [`settings`](project-layout.md#settings) entry. See
 | [`reverse-orphan`](#reverse-orphan) | error | Every spec cited from tests or code is defined |
 | [`coverage`](#coverage) | warning | Every implemented `[x]` spec is cited by a test |
 | [`spec-status-counts`](#spec-status-counts) | warning | No open `[ ]` or deferred `[D]` spec is cited by tests or code |
+| [`staleness`](#staleness) | error, warning | No implemented spec, or test citing it, changed since `lidc stamp` recorded it |
 | [`orphan`](#orphan) | warning | Every design doc and spec file is referenced from an arrow doc |
 | [`lld-decisions`](#lld-decisions) | warning, info | Every design doc records its decisions |
 | [`decisions-structure`](#decisions-structure) | warning | Decision docs have a title, belong to a segment and cite no specs |
@@ -74,7 +75,7 @@ flowchart TB
     end
     subgraph CIT["tests and code"]
         direction LR
-        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn ~~~ code-coverage:::optin ~~~ lost-links:::optin ~~~ proven-coverage:::optin
+        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn ~~~ staleness:::warn ~~~ code-coverage:::optin ~~~ lost-links:::optin ~~~ proven-coverage:::optin
     end
     IDX --> ARW --> LLD --> SPC
     CIT -- "cite with @spec" --> SPC
@@ -209,6 +210,17 @@ An open `[ ]` or deferred `[D]` spec that tests or code already cite is probably
 date.
 
 **Fix:** mark it `[x]` (the editor's quick fix), or remove the citations.
+
+### `staleness`
+
+Runs when `docs/arrows/stamps.yaml` exists, and reports nothing otherwise. An `[x]` marker and a citing test say
+nothing about whether either changed since someone judged that the test checks the spec. `lidc stamp` records, for
+each spec, a hash of its text and of the block of every test that cites it, with a verdict. This check hashes them
+again: a stamped `[x]` spec whose hash differs is a warning, as is a stamp whose spec is no longer defined or no longer
+`[x]`. Moving or re-indenting a test block keeps its hash. A stamps file that cannot be read is an error.
+
+**Fix:** review the spec and its tests, then run `lidc stamp ID` to record the new hash; remove an obsolete stamp from
+the file.
 
 ## Design and decisions
 

@@ -11,6 +11,7 @@ pub mod list_specs;
 pub mod next_id;
 pub mod read_file;
 pub mod search;
+pub mod stamp;
 pub mod status;
 pub mod write_segment;
 pub mod write_spec;

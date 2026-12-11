@@ -20,7 +20,7 @@ pub struct Explanation {
 
 impl CheckId {
     /// Every check, in the order `docs/checks.md` lists them.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Schema,
         Self::Dag,
         Self::ReferenceCoherence,
@@ -29,6 +29,7 @@ impl CheckId {
         Self::ReverseOrphan,
         Self::Coverage,
         Self::SpecStatusCounts,
+        Self::Staleness,
         Self::Orphan,
         Self::LldDecisions,
         Self::DecisionsStructure,
@@ -108,6 +109,17 @@ offers that quick fix when nothing cites the spec.",
                 "An open `[ ]` or deferred `[D]` spec that tests or code already cite is probably implemented, and its marker is out of \
 date.\n\n\
 **Fix:** mark it `[x]` (the editor's quick fix), or remove the citations.",
+            ),
+            Self::Staleness => (
+                "error, warning",
+                "No implemented spec, or test citing it, changed since `lidc stamp` recorded it",
+                "Runs when `docs/arrows/stamps.yaml` exists, and reports nothing otherwise. An `[x]` marker and a citing test say \
+nothing about whether either changed since someone judged that the test checks the spec. `lidc stamp` records, for \
+each spec, a hash of its text and of the block of every test that cites it, with a verdict. This check hashes them \
+again: a stamped `[x]` spec whose hash differs is a warning, as is a stamp whose spec is no longer defined or no longer \
+`[x]`. Moving or re-indenting a test block keeps its hash. A stamps file that cannot be read is an error.\n\n\
+**Fix:** review the spec and its tests, then run `lidc stamp ID` to record the new hash; remove an obsolete stamp from \
+the file.",
             ),
             Self::Orphan => (
                 "warning",

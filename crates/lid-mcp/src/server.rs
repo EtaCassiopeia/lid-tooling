@@ -27,6 +27,7 @@ use crate::tools::{
     next_id::NextSpecIdInput,
     read_file::{AppendToDesignDocInput, ReadFileInput},
     search::SearchInput,
+    stamp::StampInput,
     status::StatusInput,
     write_segment::{AddSegmentInput, UpdateSegmentInput},
     write_spec::{AddSpecInput, UpdateSpecStatusInput, UpdateSpecTextInput},
@@ -110,6 +111,15 @@ impl LidMcpServer {
         Parameters(input): Parameters<ImpactInput>,
     ) -> Result<String, String> {
         crate::tools::impact::lid_impact(&self.registry, input)
+            .await
+            .map_err(|e| format!("error: {}", e.message))
+    }
+
+    #[tool(
+        description = "Record that implemented specs were reviewed against the tests citing them: write a hash of each spec's text and of its citing test blocks, with a verdict (default \"ok\"), to docs/arrows/stamps.yaml, keeping other entries. Without `ids` every implemented spec a test cites is stamped. The `staleness` check warns when a stamped spec or its tests change. Returns `{path, stamped: [{id, hash, verdict}], rediscover_error}`."
+    )]
+    async fn lid_stamp(&self, Parameters(input): Parameters<StampInput>) -> Result<String, String> {
+        crate::tools::stamp::lid_stamp(&self.registry, input)
             .await
             .map_err(|e| format!("error: {}", e.message))
     }
