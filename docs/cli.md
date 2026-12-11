@@ -37,10 +37,10 @@ It creates:
 - `docs/arrows/index.yaml` with `schema_version: 2` and the segment at `status: UNMAPPED`, `detail: <segment>/overview.md`;
 - `docs/arrows/<segment>/overview.md`, an arrow doc whose `## References` lists the two intent files;
 - `docs/intent/<segment>/<segment>-specs.md` with `prefix:` frontmatter;
-- `docs/intent/<segment>/<segment>-design.md`, with an empty `## Decisions & Alternatives` table. Until you add a row, `lidc check` reports it as an `lld-decisions` warning;
+- `docs/intent/<segment>/<segment>-design.md`, with an empty `## Decisions & Alternatives` table. Until you add a row, `lidc check` reports it as an `lld-decisions` info, so a fresh project passes `--fail-on warning`;
 - `AGENTS.md` with the LID instruction block (LID 1.4.7), and `CLAUDE.md`. On Unix `CLAUDE.md` is a symlink to `AGENTS.md`; elsewhere it is a one-line file containing `@AGENTS.md`. Either file is left alone if it already exists.
 
-`init` fails if `docs/arrows/index.yaml` already exists. Any of the other files that already exist are left as they are, and the summary lists them under **Kept (already existed)** instead of **Created**. It does not validate the segment name; a name that is not lowercase kebab-case gives an `index.yaml` that later commands reject.
+`init` fails if `docs/arrows/index.yaml` already exists. Any of the other files that already exist are left as they are, and the summary lists them under **Kept (already existed)** instead of **Created**. Before writing anything, it checks that the segment name is lowercase kebab-case (`core`, `payment-gateway`) and that the prefix is upper-case groups (`AUTH`, `PAYMENT-GATEWAY`); either one wrong is an error (exit 2).
 
 ```text
 $ lidc init --segment auth
@@ -138,6 +138,7 @@ With the default `--fail-on error`, warnings and infos are reported but the exit
 | `findings[].location` | Optional. `path` is absolute; `line` is present when the finding has one. |
 | `findings[].spec` | Optional. The spec ID involved. |
 | `findings[].remediation` | Optional. Suggested fix. |
+| `findings[].related` | Optional. Other locations the finding involves, such as the first definition of a duplicated spec ID, each `{path, line?}`. Left out when empty. |
 
 Text and JSON are the only output formats.
 
@@ -294,12 +295,14 @@ Exit 2 covers:
 - no `docs/arrows/index.yaml` at or above `--root`;
 - a `schema_version` other than `2`;
 - a file that cannot be read, or invalid YAML;
-- a value in `index.yaml` the model rejects, such as an unknown status or a segment ID that is not lowercase kebab-case (these fail the load; they are not `schema` findings);
+- an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line;
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
 - for the query commands, an unknown segment, check or status, an invalid spec ID, or an undefined ID given to `specs`;
-- `init` in a directory that already has a LID project.
+- `init` in a directory that already has a LID project, or with an invalid `--segment` or `--spec-prefix`.
 
-The error is printed to stderr as `error: …`.
+The error is printed to stderr as `error: …` (with `--json`, to stdout as `{"error": {"message": …}}`).
+
+A bad value in `index.yaml` does not stop the load. An unknown or missing segment `status` is read as `UNMAPPED`, and a taxonomy cluster that is not a list of segment IDs (or `standalone`) is ignored; `lidc check` reports each as a `schema` error, so it exits 1, and the other commands run on the repaired index.
 
 ## Using lidc in CI
 

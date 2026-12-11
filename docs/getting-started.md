@@ -110,13 +110,15 @@ ERRORS (1)
     `AUTH-009` is cited here but is not defined in any spec file
     → either add `AUTH-009` to a spec file, delete the citation, or alias it to an existing spec
 
-WARNINGS (2)
+WARNINGS (1)
   docs/intent/auth/auth-specs.md:8  [coverage]
     spec `AUTH-002` is marked [x] (implemented) but no test file cites it
     → cite `AUTH-002` from a test that exercises this requirement: `@spec AUTH-002` in a comment, or `spec_ids` in an eval JSON file
+
+INFO (1)
   docs/intent/auth/auth-design.md  [lld-decisions]
-    LLD `docs/intent/auth/auth-design.md` has no `## Decisions & Alternatives` rows
-    → add a `## Decisions & Alternatives` table with rows recording the key design choices
+    LLD `docs/intent/auth/auth-design.md` has a `## Decisions & Alternatives` table with no rows yet
+    → record the first design choice as a row of the table
 
 3 finding(s)
 ```
@@ -126,7 +128,7 @@ Three things need fixing:
 - The test cites `AUTH-009`, which no spec defines. That is an **error**, and `lidc check` exits with status 1.
 - `AUTH-002` says it is implemented, but no test proves it. That is a **warning**. On its own it would not fail the
   build, unless you run `lidc check --fail-on warning`.
-- The design doc records no decisions yet. Also a **warning**.
+- The design doc records no decisions yet. That is an **info**: it fails the build only with `--fail-on info`.
 
 To fix them, delete `AUTH-009` from the test, add a test that cites `AUTH-002`, and add a row to the decisions table
 `lidc init` put at the end of the design doc:

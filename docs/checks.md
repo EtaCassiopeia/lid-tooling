@@ -13,8 +13,11 @@ check, what it verifies and how to fix what it reports.
 | **info** | A hint about structure | Only with `--fail-on info` |
 
 `lidc check` exits with status 1 when any finding is at or above `--fail-on`, which defaults to `error`. A project that
-cannot be loaded at all, such as an `index.yaml` that does not parse or has an unknown status, is not a finding. It
-stops the run with status 2. See [Exit codes](cli.md).
+cannot be loaded at all is not a finding. It stops the run with status 2: an `index.yaml` that is not valid YAML, that
+has the wrong shape (a field of the wrong type, an invalid segment ID, a segment without `detail:`, no
+`schema_version`), or whose `schema_version` is not `2`. The error names the line. An unknown or missing segment status
+and a malformed taxonomy cluster do not stop the run: the index loads and `schema` reports them. See
+[Exit codes](cli.md).
 
 ## All checks
 
@@ -86,6 +89,14 @@ ignored; each is reported here (error) instead of stopping the load.
 
 **Fix:** correct the segment name, path, status or cluster, or add the missing segment.
 
+#### Entries the loader repaired
+
+Statuses are upper case, so `ok` is unknown. A `standalone` cluster is a single segment named like the cluster; one whose
+name is not a valid segment ID is ignored too. An empty cluster (`core:`) is an empty list, not a finding.
+
+A `detail:` path is resolved against `docs/arrows/` and only has to exist, so it may point into the intent tree
+(`../intent/auth/auth-design.md`).
+
 ### `dag`
 
 The `blocks` edges must not form a cycle, and a segment must not block itself. Each cycle is reported once, with the
@@ -113,6 +124,11 @@ doc's `## References`. Otherwise nothing leads to it.
 
 **Fix:** add the file to its segment's arrow doc, under `### LLD` or `### EARS`.
 
+#### Files that are not orphans
+
+A file listed under `unmapped` in `index.yaml` is not reported, and neither is a design doc that a segment's `detail:`
+points at.
+
 ### `arrow-doc-structure`
 
 The tools recognise a `###` subsection under `## References` by its first word: `HLD`, `LLD`, `EARS`, `Tests` or
@@ -131,12 +147,25 @@ sections, is reported, and its paths do not count for anything.
 
 The exact form is in [Project layout](project-layout.md).
 
+#### Other `spec-id-format` findings
+
+- **Error:** a line in the exact form whose ID is not a valid spec ID, such as `**CORE-ABC**` with no digit. It is not
+  loaded either.
+- **Warning:** an ID that belongs to another spec file. An ID belongs to the file whose effective prefix is the longest
+  one it starts with, so `TASK-TRACKER-001` in a `TASK` file is reported when a `TASK-TRACKER` file exists. See
+  [Prefix](project-layout.md#prefix).
+
 ### `path-coherent-prefix`
 
 A spec file's declared `prefix:` should match the prefix its folder implies: `AUTH` for `docs/intent/auth/`, and
 `PAYMENT-GATEWAY` for `docs/intent/payment/gateway/`.
 
 **Fix:** change the `prefix:`, or move the file to the folder that matches it.
+
+#### When the design doc declares a prefix
+
+When a design doc in the same folder declares `prefix:`, as LID 1.4's template does, the spec file's `prefix:` is
+compared with that instead of the folder path. A spec file without `prefix:` is not checked.
 
 ### `misplaced-ears`
 

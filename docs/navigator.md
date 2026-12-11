@@ -49,7 +49,8 @@ Right-click
 
 **+ Add spec**
 :   In edit mode, appends a spec line to the segment's spec file. Enter its ID and text; the server rejects an ID
-    that already exists or does not carry the segment's prefix.
+    that already exists, does not carry the segment's prefix, or belongs to another spec file whose prefix is a
+    longer match.
 
 ## How edits are made
 
@@ -88,8 +89,9 @@ describes the protocol.
 
 The panel shows a message instead of the graph when:
 
-- **The project does not load.** For example, `index.yaml` has a syntax error or an unknown status. The message is
-  the load error; fix it and save.
+- **The project does not load.** For example, `index.yaml` has a syntax error or a field of the wrong shape. The
+  message is the load error; fix it and save. A bad value, such as an unknown status or a malformed `taxonomy`
+  cluster, does not stop the load: the graph is drawn and the value is reported as a `schema` finding.
 - **`lid-lsp` is too old.** The Navigator needs a `lid-lsp` that advertises Navigator support (0.4 or later). In VS
   Code this usually means `lid.serverPath` points at an old binary; clear the setting to use the bundled one.
 - **`lid-lsp` is not running.** In Orca, it is not on `PATH`. See [Orca](orca.md).

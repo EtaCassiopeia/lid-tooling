@@ -14,11 +14,65 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - `lidc explain [<check>]`: what each check guards and how to fix it, also served by `lid-mcp` as `lid://checks/<id>` resources.
 - `lidc impact` and the `lid_impact` MCP tool: map changed files to the specs, segments and dependent segments they touch.
 - `lid_list_specs` takes `prefix` and `ids`, matching `lidc specs`.
+- `lid_next_spec_id`: the next free spec ID of a segment, without changing any file.
+- A specs file can record `next: <n>` in its frontmatter. The next ID offered by `lidc next-id`, `lid_next_spec_id`
+  and editor completion never goes below it, and `lid_add_spec` moves it past the number it adds, so a deleted spec's
+  ID is not issued again.
+- A design doc can declare `prefix:` in its frontmatter, as LID 1.4 does, and it may differ from the folder name. It
+  is used when the specs file declares none, and `path-coherent-prefix` compares the specs file's prefix with it.
+- `index.yaml` accepts `standalone` as a `taxonomy` cluster value (upstream LID's form for a one-segment cluster).
+- Spec lines with the status marker in backticks (``- `[x]` **AUTH-001**: …``), the form upstream LID's own specs
+  use, are read as specs, and edits keep the backticks.
+- `lid_add_spec` takes an optional `section`: the heading to add the spec under, after its last spec.
+- `lid_list_specs` gives each spec's `line` and takes a `status` filter and `include_text`.
+- `lid_check` gives each finding a `{path, line}` location and returns an `infos` count.
+- Findings carry related locations: a duplicate spec ID points at its first definition, in `lidc --json`,
+  `lid_check` and as related information on `lid-lsp` diagnostics.
+- `spec-id-format` warns when a spec ID belongs to another spec file, the one whose prefix is the longest match
+  (`TASK-TRACKER-001` in the `TASK` file when a `TASK-TRACKER` file exists).
 
 ### Changed
 
 - `lid_find_spec_references` rejects an invalid spec ID instead of returning no citations.
 - `lid_next_spec_id` requires the segment to be registered in `index.yaml`.
+- An `index.yaml` with a bad value still loads. An unknown or missing segment `status` is read as `UNMAPPED` and a
+  malformed `taxonomy` cluster is dropped; each is reported as a `schema` error, so the rest of the project is still
+  checked on every surface. Only structural errors (YAML that does not parse, a field of the wrong shape, an
+  unsupported `schema_version`) stop the load, and they keep their line number.
+- `lld-decisions` reports a `## Decisions & Alternatives` table with only its header row, as `lidc init` scaffolds
+  it, as an info instead of a warning, so a fresh project passes `lidc check --fail-on warning`.
+- `lidc --json init` prints the same shape as `lid_init`, and `lidc --json` prints errors as a JSON object on stdout
+  (exit code 2, as before).
+- Failed `lid-mcp` tool calls set `isError`; the `error: …` text is unchanged.
+- `lid_check` rejects an unknown check ID, as `lidc check --only` does, instead of running nothing, counts info
+  findings in `total`, and reports the discovered root rather than the path passed in.
+- `lid_add_spec` fails when the segment is not in `index.yaml`, when the ID does not use the prefix the file's specs
+  use, or when the ID belongs to another spec file.
+- `lidc init` and `lid_init` refuse a segment ID or spec prefix that would scaffold a project that does not load.
+
+### Fixed
+
+- `lid_read_file` and `lid_get_decision` read only files inside the LID project. An absolute path, a symlink or an
+  arbitrary `project_root` could read any file the user can; hidden path components such as `.env` are refused too.
+  The write tools no longer follow a symlinked `docs/intent` or segment folder out of the project.
+- `lid_list_specs` and `lid_get_segment` select a segment's specs by its specs file, so `prior-src` no longer lists
+  `PRIOR-SRCH-*` specs and `task` no longer claims `TASK-TRACKER-*`. An unknown segment is an error.
+- The design doc `lid_append_to_design_doc` creates ends in a `## Decisions & Alternatives` table, like the one
+  `lidc init` writes. The server instructions no longer tell agents to register a project with `lid_discover`.
+- `@spec` inside a Rust raw string (`r#"…"#`) with an inner quote is no longer read as a citation.
+- `@spec` inside a code span in a comment (``/// write `@spec AUTH-001` ``) is prose, not a citation.
+- Citations inside a nested LID project (a directory with its own `docs/arrows/index.yaml`, such as a test fixture)
+  are no longer checked against the outer project's specs.
+- `lid-lsp` could store and publish an older reload's snapshot over a newer one, for example after a Navigator edit.
+  The generation check, store and publish of a reload now happen under one lock.
+- `lid_next_spec_id` failures set `isError`, like the other tools, instead of returning `error: …` as a result.
+- `lid_append_to_design_doc` writes through the same uniquely named temp file as the other write tools, not a fixed
+  `<name>.tmp` beside the design doc.
+- `lidc` load errors no longer print the YAML parser's message twice.
+- A load error names the structural error, not an earlier bad `status` that loading repairs.
+- A blank `prefix:` in a specs file's frontmatter is treated as no prefix.
+- The VS Code **Initialize Project** prompt rejects segment names ending in `-`, which would not load.
+- The minimum supported Rust version is 1.88 (`rust-version` said 1.85, but the code uses let-chains).
 
 ## [0.4.1]
 

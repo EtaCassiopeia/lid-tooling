@@ -40,7 +40,12 @@ for each one gives:
 - its **status**, from `UNMAPPED` (nothing written yet) to `OK` (designed, specified and verified);
 - its **arrow doc**, which says what the segment is and lists the paths of its design, specs, tests and code under
   `## References`;
-- how it relates to other segments: what it **blocks**, and its **parent** and **children**.
+- how it relates to other segments: what it **blocks** and is **blockedBy**, and its **parent** and **children**.
+
+Segments can also be grouped into named **taxonomy** clusters, which only organise the index.
+
+A segment status the tools do not know, or a missing one, does not stop them: the segment is read as `UNMAPPED` and
+`lidc check` reports the entry.
 
 ```yaml
 schema_version: 2

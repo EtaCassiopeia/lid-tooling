@@ -40,7 +40,7 @@ The tools find files by name and location:
 | Decision docs | `docs/decisions/*.md` (project) and `docs/intent/**/decisions/*.md` (node) |
 | Citations | Any file in the project, subject to the [ignore rules](#ignore-rules) |
 
-`README.md` and files whose name starts with `_` are skipped everywhere, so a folder can carry notes that are not LID artifacts.
+`README.md` (in any case) and files whose name starts with `_` are skipped everywhere, so a folder can carry notes that are not LID artifacts.
 
 `lidc`, `lid-lsp` and `lid-mcp` find the project by walking upward from the starting directory to the nearest `docs/arrows/index.yaml`.
 
@@ -79,16 +79,16 @@ arrows:
 |---|---|---|---|
 | `schema_version` | yes | integer | Must be `2`. Any other value stops every tool with an error. |
 | `last_updated` | no | date (`YYYY-MM-DD`) | When the index was last reviewed. |
-| `taxonomy` | no | map of cluster name to segment list | Groups segments into named clusters. Every listed segment must exist. |
+| `taxonomy` | no | map of cluster name to segment list, or `standalone` | Groups segments into named clusters. Every listed segment must exist. `<cluster>: standalone` is a cluster of one segment, the one named like the cluster. See [Load errors and repairs](#load-errors-and-repairs). |
 | `arrows` | no | map of segment ID to segment | The segments. An index without it has none. |
-| `unmapped` | no | `{docs: {intent: [path]}}` | Intent files that exist but are not yet attached to a segment. `unmapped.docs.llds` and `unmapped.docs.specs` are accepted for older projects. |
+| `unmapped` | no | `{docs: {intent: [path]}}` | Intent files that exist but are not yet attached to a segment, so `orphan` does not report them. Paths are relative to the project root. `unmapped.docs.llds` and `unmapped.docs.specs` are accepted for older projects. |
 
 ### Segment fields
 
 | Field | Required | Type | Meaning |
 |---|---|---|---|
-| `status` | yes | status | One of the nine [statuses](#segment-statuses). |
-| `detail` | yes | path | The segment's arrow doc, relative to `docs/arrows/`. |
+| `status` | yes | status | One of the nine [statuses](#segment-statuses). A missing or unknown status is read as `UNMAPPED` and reported by `schema`. |
+| `detail` | yes | path | The segment's arrow doc, relative to `docs/arrows/`. It may instead point at the segment's design doc through the intent tree (`../intent/auth/auth-design.md`); that design doc is then not an orphan. `schema` reports a path that does not exist. |
 | `parent` | no | segment ID | The segment this one sits under. |
 | `children` | no | segment IDs | Segments under this one. |
 | `blocks` | no | segment IDs | Segments that depend on this one. Must not form a cycle. |
@@ -106,7 +106,18 @@ Every segment ID used in `parent`, `children`, `blocks`, `blockedBy`, `merged_in
 
 A segment ID is lowercase kebab-case: it starts with a letter, contains only `a-z`, `0-9` and `-`, and does not end with `-` (`^[a-z](?:[a-z0-9-]*[a-z0-9])?$`). `auth`, `payment-gateway` and `v2-api` are valid; `Auth`, `2fa` and `auth-` are not.
 
-An invalid segment ID or status is a load error: the tools refuse the whole index rather than report a finding.
+### Load errors and repairs
+
+The tools refuse the whole index, with an error that names the line, when it is not valid YAML or does not have the
+shape on this page: a field of the wrong type, an invalid segment ID (as a key under `arrows` or in `parent`,
+`children`, `blocks`, `blockedBy` or `merged_into`), a segment without `detail`, a date that is not `YYYY-MM-DD`, a
+malformed `audited_sha`, or no `schema_version`.
+
+Some entries are repaired instead, so the rest of the project still loads, and each repair is a `schema` error:
+
+- a segment with no `status`, or a status that is not one of the nine below, is read as `UNMAPPED`;
+- a taxonomy cluster whose value is neither a list of segment IDs nor `standalone` is dropped, and so is a
+  `standalone` cluster whose name is not a valid segment ID. An empty cluster (`core:`) is an empty list.
 
 ### Segment statuses
 
@@ -122,7 +133,8 @@ An invalid segment ID or status is a load error: the tools refuse the whole inde
 | `OBSOLETE` | No longer relevant; kept for history. |
 | `MERGED` | Absorbed into another segment, named by `merged_into`. |
 
-The usual progression is `UNMAPPED` → `MAPPED` → `AUDITED` → `OK`. Status names are upper case in the file.
+The usual progression is `UNMAPPED` → `MAPPED` → `AUDITED` → `OK`. Status names are upper case in the file; `ok` is
+not a status and is read as `UNMAPPED`.
 
 ### Full example
 
@@ -133,6 +145,7 @@ last_updated: 2026-11-30
 taxonomy:
   core: [auth, payment]
   experimental: [recommendations]
+  legacy-auth: standalone
 
 arrows:
   auth:
@@ -232,7 +245,7 @@ prefix: AUTH
 
 ### Spec lines
 
-A spec line matches `^- \[([ xD])\] \*\*(ID)\*\*: (.+)$`: it starts at column 1 with `-`, a space, the marker in brackets, a space, the ID in bold, a colon, a space and the text.
+A spec line matches `^- \[([ xD])\] \*\*(ID)\*\*: (.+)$`: it starts at column 1 with `-`, a space, the marker in brackets, a space, the ID in bold, a colon, a space and the text. The marker may also be written in backticks, as upstream LID's own specs do (``- `[x]` **AUTH-001**: …``); editing the status keeps that form.
 
 | Marker | Status | Rule |
 |---|---|---|
@@ -240,7 +253,7 @@ A spec line matches `^- \[([ xD])\] \*\*(ID)\*\*: (.+)$`: it starts at column 1 
 | `[x]` | implemented | Needs at least one citation from a test (`coverage` warning). Citations from code do not count. |
 | `[D]` | deferred | Must not be cited from tests or code (`spec-status-counts` warning). |
 
-A line that is clearly meant as a spec but misses the form is not loaded and is reported as a `spec-id-format` error, so it is never dropped silently. Examples: an indented line, a `*` or `+` bullet, no space after `-`, `[X]` or another marker, a lowercase ID, `**AUTH-005:**` (colon inside the bold), or no colon after the ID.
+A line that is clearly meant as a spec but misses the form is not loaded and is reported as a `spec-id-format` error, so it is never dropped silently. Examples: an indented line, a `*` or `+` bullet, no space after `-`, `[X]` or another marker, a lowercase ID, `**AUTH-005:**` (colon inside the bold), no colon after the ID, extra spaces or no text after the colon, and an ID that is not a valid [spec ID](#spec-ids) (`**CORE-ABC**`). A bold label is taken as a meant spec only when it contains a digit and is all upper or all lower case, so task items such as `- [ ] **Follow-up**: …` or `- [x] **Phase-1**: …` are ordinary text.
 
 Lines inside fenced code blocks (```` ``` ```` or `~~~`) and HTML comments (`<!-- … -->`) are examples or commented-out text: they are not loaded, checked or rewritten. A fence or comment that is never closed hides nothing.
 
@@ -248,20 +261,22 @@ Lines inside fenced code blocks (```` ``` ```` or `~~~`) and HTML comments (`<!-
 
 The optional frontmatter `prefix:` declares the prefix the file's IDs use. When it is present, an ID that does not start with `<prefix>-` is a `spec-id-format` warning.
 
-The segment's design doc can declare `prefix:` in its frontmatter too, as LID 1.4's template does (`task-tracker/task-tracker-design.md` with `prefix: TASK`). That prefix need not match the folder name.
+The segment's design doc can declare `prefix:` in its frontmatter too, as LID 1.4's template does (`task-tracker/task-tracker-design.md` with `prefix: TASK`). That prefix need not match the folder name. It counts when the design docs in the spec file's folder declare exactly one prefix between them.
 
 The path implies a prefix as well: the folder names under `docs/intent/`, uppercased and joined with `-`. `docs/intent/payment/gateway/gateway-specs.md` implies `PAYMENT-GATEWAY`.
 
 The file's effective prefix, which editors use to suggest the next free ID, is the first of these that applies:
-1. the specs file's `prefix:`;
+1. the specs file's `prefix:`, unless it is blank;
 2. the design doc's `prefix:`;
 3. the path-derived prefix.
+
+An ID belongs to the spec file whose effective prefix is the longest one it starts with, followed by `-`: `AUTH-UI-001` belongs to an `AUTH-UI` file before an `AUTH` one, and `AUTHZ-001` to neither. `spec-id-format` warns when an ID is defined in a file it does not belong to, and the editor's quick fix for an undefined citation adds the ID to the file it belongs to.
 
 `path-coherent-prefix` warns when the specs file's `prefix:` differs from the design doc's. When the design doc declares no prefix, it warns when the specs file's `prefix:` differs from the path-derived one.
 
 ### Next ID
 
-The optional frontmatter `next: <n>` records the highest number issued so far plus one, so an ID that was deleted is not offered again: "Deleted IDs are not reused". `lid_next_spec_id` and editor completion never offer a number below it, and `lid_add_spec` moves it past the number it adds. Without it, the next ID is one past the highest number in use.
+The optional frontmatter `next: <n>` records the highest number issued so far plus one, so an ID that was deleted is not offered again: "Deleted IDs are not reused". `lid_next_spec_id` and editor completion never offer a number below it, and `lid_add_spec` moves it past the number it adds. Without it, the next ID is one past the highest number in use with that prefix anywhere in the project. Nested prefixes count separately (`AUTH-UI-003` does not raise the next `AUTH` number), the number keeps the width of the existing IDs, and the first ID of a prefix is `-001`.
 
 ### LLD and implementing artifacts
 
@@ -307,7 +322,7 @@ CREATE INDEX sessions_by_user ON sessions (user_id); -- @spec AUTH-002
 ```
 
 - `@spec` is case-sensitive and is followed by whitespace and one or more IDs, separated by commas and/or whitespace (`@spec AUTH-001, AUTH-002`).
-- The list ends at the first token that is not a spec ID, so prose after it is not cited: in `// @spec AUTH-001 — hashes with SHA-256` only `AUTH-001` is cited.
+- The list ends at the first token that is not a spec ID, so prose after it is not cited: in `// @spec AUTH-001 — hashes with SHA-256` only `AUTH-001` is cited. An ID-shaped token with no digit does not end the list but is not cited either: `@spec A-B, A-1` cites `A-1`.
 - Several citations on adjacent lines are fine.
 
 In code files, the `@spec` must be inside a comment, using the comment syntax of the file's extension:
@@ -428,7 +443,7 @@ Sessions live in Redis, keyed by an opaque token, rather than in signed cookies�
 
 `decisions-structure` warns when a decision doc has no H1, when its folder is not a registered segment, or when it contains `@spec` (decision docs explain choices; they do not cite specs). List them with [`lidc decisions`](cli.md) or the `lid_list_decisions` [MCP tool](mcp.md).
 
-LLDs record decisions in a `## Decisions & Alternatives` table. `lld-decisions` warns when an LLD has no rows there, unless its node has a non-empty `decisions/` folder.
+LLDs record decisions in a `## Decisions & Alternatives` table. `lld-decisions` warns when an LLD has no rows there, unless its node has a non-empty `decisions/` folder. A table with only its header row, as `lidc init` writes it, is an info rather than a warning.
 
 ## Schema versions
 

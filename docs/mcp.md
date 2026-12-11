@@ -78,17 +78,26 @@ Each client registers the server under a name (here `lid`) with the command `lid
 
 ## How projects are found
 
-Every tool except `lid_init` and `lid_discover` takes `project_root`, the absolute path of the project root (the directory that holds `docs/`).
+Every tool except `lid_init` and `lid_discover` takes `project_root`: the project root (the directory that holds `docs/`) or any directory inside it. The project is discovered from there by walking up to the nearest `docs/arrows/index.yaml`, as `lid_discover` does.
 
 - `lid_discover` takes any path at or below the root, finds the nearest `docs/arrows/index.yaml` above it, loads the project and returns the canonical `root`. Calling it first is recommended: it confirms the project loads and gives you the exact `root` to pass to the other tools.
-- It is not required. Every tool loads `project_root` itself.
+- It is not required. Every tool discovers and loads the project from `project_root` itself.
 - One server can work on several projects; each call names its root.
 
-Every call reads the project from disk, so edits made outside `lid-mcp` (by the agent's own file tools, an editor or `git checkout`) are seen by the next call. If the project no longer loads, for example because `index.yaml` has a syntax error, the read tools return that error. The write tools report it in `rediscover_error` after the write.
+Every call reads the project from disk, so edits made outside `lid-mcp` (by the agent's own file tools, an editor or `git checkout`) are seen by the next call. If the project no longer loads, for example because `index.yaml` has a syntax error, the read tools return that error. The write tools report it in `rediscover_error` after the write. Only structural errors stop the load (YAML that does not parse, a field of the wrong shape, an unsupported `schema_version`). An `index.yaml` with a bad value, such as an unknown segment status or a malformed taxonomy cluster, still loads, and `lid_check` reports the value as a `schema` finding.
+
+The server's instructions to the client say the same: every tool takes `project_root`, any directory inside the project; the project is read from disk on each call; `lid_discover` returns the canonical root; and failed calls set `isError`.
 
 ## Tools
 
-`lid-mcp` has 18 tools. Results are JSON text. A failed call returns an error message naming the problem, such as an unknown segment or a duplicate spec ID.
+`lid-mcp` has 20 tools. Results are JSON text, except `lid_read_file` and `lid_get_decision`, which return the file's contents. A failed call returns a result with `isError` set and the text `error: <message>`, naming the problem, such as an unknown segment or a duplicate spec ID.
+
+The write tools (`lid_add_segment`, `lid_update_segment`, `lid_add_spec`, `lid_update_spec_status`, `lid_update_spec_text`, `lid_append_to_design_doc`) return `{action, rediscover_error}`: what was done, and why the project no longer loads after the write, or `null`.
+
+### File safety
+
+- `lid_read_file` and `lid_get_decision` take a `path` relative to the project root. Absolute paths and `..` are refused, as is any path through a hidden file or directory (`.env`, `.git/config`), and a path that resolves outside the root through a symlink.
+- Every write checks its target first and refuses one that resolves outside the root, so a write does not follow a symlink that leads out of the project.
 
 ### Project
 
@@ -96,39 +105,39 @@ Every call reads the project from disk, so edits made outside `lid-mcp` (by the 
 |---|---|---|
 | `lid_init` | `path`, `segment` (default `core`; lowercase letters, digits and hyphens), `spec_prefix?` | Scaffolds a project at `path`, the same files as [`lidc init`](cli.md) including `AGENTS.md` and `CLAUDE.md`. Fails if `docs/arrows/index.yaml` already exists there. Any other scaffold file that already exists is left as it is and listed in `files_kept`. Returns `{root, segment, files_created, files_kept}`. |
 | `lid_discover` | `path` | Finds the project at or above `path`. Returns `{root, schema_version, segment_count}`. |
-| `lid_status` | `project_root` | Segments with their statuses, and spec counts (open, implemented, deferred). |
-| `lid_check` | `project_root`, `checks?` (array of check IDs) | Runs the [checks](checks.md), all of them when `checks` is absent. Returns `{root, total, errors, warnings, infos, findings}`, where `root` is the discovered project root and `total` counts every finding. Each finding has `check`, `severity`, `category` and `message` and, when present, `location` (`{path, line?}`), `spec` and `remediation`. An unknown check ID fails the call, as it does for `lidc check --only`. |
+| `lid_status` | `project_root` | Segments with their statuses, and spec counts. Returns `{root, schema_version, total_segments, segments, total_specs, open_specs, implemented_specs, deferred_specs}`, each segment `{id, status}`. |
+| `lid_check` | `project_root`, `checks?` (array of kebab-case check IDs, such as `reverse-orphan`) | Runs the [checks](checks.md), all of them when `checks` is absent. Returns `{root, total, errors, warnings, infos, findings}`, where `root` is the discovered project root and `total` counts every finding. Each finding has `check`, `severity`, `category` and `message` and, when present, `location` (`{path, line?}`), `spec`, `remediation` and `related` (other locations, each `{path, line?}`). An unknown check ID fails the call, as it does for `lidc check --only`. |
 
 ### Read
 
 | Tool | Parameters | Does |
 |---|---|---|
-| `lid_list_segments` | `project_root` | Every segment in `index.yaml`, with status, `blocks` and detail path. |
-| `lid_get_segment` | `project_root`, `segment_id` | One segment and its spec lines. |
-| `lid_list_specs` | `project_root`, `segment_id?`, `status?`, `prefix?`, `ids?`, `include_text?` | Spec lines with `{id, status, file, line, prefix?, text?}`. `segment_id` selects the segment's specs file; `prefix` matches the whole ID prefix (`TASK` is not `TASK-TRACKER`); `ids` must all be defined. The same query as `lidc specs`. |
+| `lid_list_segments` | `project_root` | Every segment in `index.yaml`, as `{id, status, next?, drift?, blocks, blocked_by, children, detail}`. |
+| `lid_get_segment` | `project_root`, `segment_id` | One segment: the `lid_list_segments` fields, plus `specs` (`{id, status, text}` for each spec in the segment's own `<segment>-specs.md`) and, when it has any, `decision_docs` (`{path, title}`). |
+| `lid_list_specs` | `project_root`, `segment_id?`, `status?`, `prefix?`, `ids?`, `include_text?` (default `true`) | Spec lines with `{id, status, file, line, prefix?, text?}`. `segment_id` selects the segment's specs file; `prefix` matches the whole ID prefix (`TASK` is not `TASK-TRACKER`); `ids` must all be defined. The same query as `lidc specs`. |
 | `lid_impact` | `project_root`, `files`, `transitive?` | Maps changed files to the specs they cite or define, their segments and the dependent segments, as `lidc impact` does. Returns `{files, specs, segments, dependents, unmapped}`. |
-| `lid_find_spec_references` | `project_root`, `spec_id` | Every citation of the spec: `@spec` comments and `spec_ids` entries in JSON files. An invalid spec ID is an error. |
-| `lid_search` | `project_root`, `query` | Case-insensitive substring search over segment IDs, spec IDs and spec text. |
-| `lid_read_file` | `project_root`, `path` | Contents of a file in the project. `path` is relative to the root and must not contain `..`. |
+| `lid_find_spec_references` | `project_root`, `spec_id` | Every citation of the spec (`@spec` comments and `spec_ids` entries in JSON files), each `{file, line, kind}`. The ID is matched case-insensitively; an invalid spec ID is an error. |
+| `lid_search` | `project_root`, `query` | Case-insensitive substring search over segment IDs, spec IDs and spec text. Each hit is `{kind: "Segment", id, status}` or `{kind: "Spec", id, status, text, file}`. |
+| `lid_read_file` | `project_root`, `path` | Contents of a file in the project. `path` is relative to the root; see [File safety](#file-safety) for what is refused. |
 
 ### Write
 
 | Tool | Parameters | Does |
 |---|---|---|
-| `lid_add_segment` | `project_root`, `segment_id`, `status`, `detail`, `blocks?`, `children?`, `parent?`, `spec_prefix?` | Adds a segment to `index.yaml` and scaffolds its arrow doc and intent folder. `detail` is relative to `docs/arrows/`. Adds the segment to its parent's `children` and sets `parent` on each listed child. Fails if the segment exists. |
+| `lid_add_segment` | `project_root`, `segment_id`, `status` (such as `UNMAPPED` or `MAPPED`), `detail`, `blocks?`, `children?`, `parent?`, `spec_prefix?` | Adds a segment to `index.yaml` and scaffolds its arrow doc and intent folder. `detail` is relative to `docs/arrows/`. Adds the segment to its parent's `children` and sets `parent` on each listed child. Fails if the segment exists. |
 | `lid_update_segment` | `project_root`, `segment_id`, `status?`, `next?`, `drift?`, `blocks?`, `children?`, `parent?` | Changes only the fields given. An empty string or empty list clears the field. |
 | `lid_add_spec` | `project_root`, `segment_id`, `spec_id`, `text`, `section?` | Adds an open `- [ ]` spec line to the segment's spec file: after the last spec under the `section` heading when given, else at the end. Creates the file if needed. Fails if the ID already exists, if the segment is not in `index.yaml`, or if the ID does not use the prefix the file's specs use (its declared `prefix:`, else its existing IDs'). |
 | `lid_next_spec_id` | `project_root`, `segment_id` | Returns `{spec_id, file}`: the next free ID for the segment's specs file. It is one past the highest number of the file's prefix used anywhere in the project, and never below the file's `next:` frontmatter. |
 | `lid_update_spec_status` | `project_root`, `spec_id`, `status` (`open`, `implemented` or `deferred`) | Rewrites the spec line's marker. The file is replaced atomically. |
 | `lid_update_spec_text` | `project_root`, `spec_id`, `new_text` | Replaces the requirement text, keeping the ID and marker. |
-| `lid_append_to_design_doc` | `project_root`, `segment_id`, `content` | Appends Markdown to the segment's existing `<segment>-design.md`, wherever it sits under `docs/intent/`. When there is none, creates it with a stub header where `lidc init` would (`docs/intent/[<parent>/]<segment>/`). Fails, writing nothing, if the segment has more than one design doc or `segment_id` is not a valid segment name. |
+| `lid_append_to_design_doc` | `project_root`, `segment_id`, `content` | Appends Markdown to the segment's existing `<segment>-design.md`, after a blank line, wherever it sits under `docs/intent/`. When there is none, creates it with a stub header where `lidc init` would (`docs/intent/[<parent>/]<segment>/`). Fails, writing nothing, if the segment has more than one design doc or `segment_id` is not a valid segment name. |
 
 ### Decisions
 
 | Tool | Parameters | Does |
 |---|---|---|
-| `lid_list_decisions` | `project_root`, `scope_filter?` (`project` or `node`) | Decision documents in `docs/decisions/` (project) and `docs/intent/<node>/decisions/` (node), with path, scope, segment and title. |
-| `lid_get_decision` | `project_root`, `path` | Full text of one decision document. `path` is relative to the root, such as `docs/decisions/0001-postgres.md`, and must not contain `..`. |
+| `lid_list_decisions` | `project_root`, `scope_filter?` (`project` or `node`) | Decision documents in `docs/decisions/` (project) and `docs/intent/<node>/decisions/` (node), each `{path, scope, title}`, where `scope` is `{kind: "project"}` or `{kind: "node", segment}`. |
+| `lid_get_decision` | `project_root`, `path` | Full text of one decision document. `path` is relative to the root, such as `docs/decisions/0001-postgres.md`; see [File safety](#file-safety) for what is refused. |
 
 ### Spec prefixes for new segments
 
