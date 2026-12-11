@@ -4,7 +4,9 @@
 //! `Vec<Finding>`. Checks never modify the repo, never touch the
 //! filesystem outside what `LidRepo` already loaded, and never short-
 //! circuit on the first finding — a single run should surface every
-//! issue a check can detect, so the CLI's report is complete.
+//! issue a check can detect, so the CLI's report is complete. The one
+//! exception to reading only the loaded repo is `staleness`, which reads
+//! the stamps file and the test files its specs are cited from.
 //!
 //! Concrete checks live in submodules; this module owns the trait and
 //! the common report types.
@@ -28,6 +30,7 @@ pub mod reverse_orphan;
 pub mod schema;
 pub mod spec_id_format;
 pub mod spec_status_counts;
+pub mod staleness;
 
 pub use arrow_doc_structure::ArrowDocStructureCheck;
 pub use code_coverage::CodeCoverageCheck;
@@ -47,6 +50,7 @@ pub use reverse_orphan::ReverseOrphanCheck;
 pub use schema::SchemaCheck;
 pub use spec_id_format::SpecIdFormatCheck;
 pub use spec_status_counts::SpecStatusCountsCheck;
+pub use staleness::StalenessCheck;
 
 /// The checks a `lidc check` pass runs when none are asked for: every
 /// check except the [opt-in](CheckId::is_opt_in) ones.
@@ -81,6 +85,7 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         Box::new(DecisionsStructureCheck),
         Box::new(PathCoherentPrefixCheck),
         Box::new(MisplacedEarsCheck),
+        Box::new(StalenessCheck),
         Box::new(EarsLintCheck),
         Box::new(CodeCoverageCheck),
         Box::new(LostLinksCheck),
@@ -120,6 +125,7 @@ pub enum CheckId {
     CodeCoverage,
     LostLinks,
     ProvenCoverage,
+    Staleness,
 }
 
 impl CheckId {
@@ -147,6 +153,7 @@ impl CheckId {
             Self::CodeCoverage => "code-coverage",
             Self::LostLinks => "lost-links",
             Self::ProvenCoverage => "proven-coverage",
+            Self::Staleness => "staleness",
         }
     }
 
@@ -189,6 +196,7 @@ impl std::str::FromStr for CheckId {
             Self::CodeCoverage,
             Self::LostLinks,
             Self::ProvenCoverage,
+            Self::Staleness,
         ] {
             if id.as_str() == s {
                 return Ok(id);
@@ -463,6 +471,7 @@ mod tests {
             CheckId::CodeCoverage,
             CheckId::LostLinks,
             CheckId::ProvenCoverage,
+            CheckId::Staleness,
         ] {
             let serde_form = serde_json::to_string(&id).unwrap();
             let serde_form = serde_form.trim_matches('"');
@@ -496,6 +505,7 @@ mod tests {
             CheckId::CodeCoverage,
             CheckId::LostLinks,
             CheckId::ProvenCoverage,
+            CheckId::Staleness,
         ] {
             let back: CheckId = id.as_str().parse().unwrap();
             assert_eq!(back, id);

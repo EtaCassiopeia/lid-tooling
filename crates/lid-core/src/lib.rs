@@ -24,6 +24,7 @@ pub mod repo;
 pub mod scaffold;
 pub mod settings;
 pub mod spec_ids;
+pub mod stamp;
 pub mod store;
 
 #[cfg(test)]

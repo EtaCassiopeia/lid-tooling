@@ -8,6 +8,8 @@
 //!   coverage, drift/next counts); always exits 0.
 //! * `lidc decisions` — list standalone decision documents; optionally filter
 //!   by scope (project-level or per-node).
+//! * `lidc stamp`     — record that implemented specs were reviewed against
+//!   their tests, for the `staleness` check.
 
 mod query;
 mod report;
@@ -23,6 +25,7 @@ use clap::{Args, Parser, Subcommand};
 use lid_core::baseline::Baseline;
 use lid_core::fix;
 use lid_core::model::{DecisionScope, SpecStatus};
+use lid_core::stamp;
 use lid_core::{CheckId, LidError, LidRepo, Severity};
 
 use crate::report::{RenderOptions, json, markdown};
@@ -77,6 +80,24 @@ enum Cmd {
     Fix(FixArgs),
     /// Map changed files to the specs, segments and dependent segments they touch.
     Impact(query::ImpactArgs),
+    /// Record that implemented specs were reviewed against the tests citing them.
+    ///
+    /// Writes a hash of each spec's text and its citing test blocks, with a
+    /// verdict, to docs/arrows/stamps.yaml. The `staleness` check warns when
+    /// either changes afterwards. Without IDs every implemented spec a test
+    /// cites is stamped; other entries in the file are kept.
+    Stamp(StampArgs),
+}
+
+#[derive(Args)]
+struct StampArgs {
+    /// The specs to stamp. Each must be defined and implemented `[x]`.
+    #[arg(value_name = "ID")]
+    ids: Vec<String>,
+
+    /// The verdict to record with each stamp.
+    #[arg(long, default_value = stamp::DEFAULT_VERDICT)]
+    verdict: String,
 }
 
 #[derive(Args)]
@@ -208,6 +229,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Cmd::Explain(args) => query::cmd_explain(cli.json, args),
         Cmd::Fix(args) => cmd_fix(cli.root.as_deref(), cli.json, args),
         Cmd::Impact(args) => query::cmd_impact(cli.root.as_deref(), cli.json, args),
+        Cmd::Stamp(args) => cmd_stamp(cli.root.as_deref(), cli.json, args),
     }
 }
 
@@ -553,6 +575,36 @@ fn cmd_fix(root: Option<&Path>, as_json: bool, args: &FixArgs) -> Result<ExitCod
                 planned.len()
             );
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_stamp(root: Option<&Path>, as_json: bool, args: &StampArgs) -> Result<ExitCode> {
+    let ids = args
+        .ids
+        .iter()
+        .map(|raw| lid_core::SpecId::parse(raw).map_err(|e| anyhow!("{e}")))
+        .collect::<Result<Vec<_>>>()?;
+    let repo = discover_repo(root)?;
+    let stamped = stamp::stamp(
+        &repo,
+        (!ids.is_empty()).then_some(ids.as_slice()),
+        &args.verdict,
+    )
+    .context("stamping specs")?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&stamped)?);
+    } else if stamped.stamped.is_empty() {
+        println!("no specs to stamp; {} written", stamped.path.display());
+    } else {
+        for s in &stamped.stamped {
+            println!("{}  {}  {}", s.id, s.hash, s.verdict);
+        }
+        println!(
+            "stamped {} specs in {}",
+            stamped.stamped.len(),
+            stamped.path.display()
+        );
     }
     Ok(ExitCode::SUCCESS)
 }

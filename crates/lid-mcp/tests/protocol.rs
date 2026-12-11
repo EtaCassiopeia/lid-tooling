@@ -82,6 +82,7 @@ async fn tools_list_returns_every_tool() {
             "lid_next_spec_id",
             "lid_read_file",
             "lid_search",
+            "lid_stamp",
             "lid_status",
             "lid_update_segment",
             "lid_update_spec_status",

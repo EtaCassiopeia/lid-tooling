@@ -10,6 +10,7 @@ This page is the reference for the files a LID project keeps on disk (schema ver
 │   ├── high-level-design.md          # root HLD (optional)
 │   ├── arrows/
 │   │   ├── index.yaml                # segment graph: statuses, links, taxonomy
+│   │   ├── stamps.yaml               # reviewed-spec hashes (optional, lidc stamp)
 │   │   └── <segment>/
 │   │       └── overview.md           # arrow doc: any *.md under docs/arrows/
 │   ├── decisions/
@@ -33,6 +34,7 @@ The tools find files by name and location:
 | Kind | Where |
 |---|---|
 | Arrow index | `docs/arrows/index.yaml` |
+| Stamps | `docs/arrows/stamps.yaml` (optional; see [Stamps](#stamps)) |
 | Arrow docs | Every `*.md` under `docs/arrows/`, at any depth |
 | Spec files | Every `*-specs.md` under `docs/intent/`, at any depth |
 | LLDs | Every `*-design.md` under `docs/intent/`, at any depth |
@@ -456,6 +458,42 @@ Citations are found by walking the whole project with the same rules as ripgrep 
 - Hidden files and directories (names starting with `.`, such as `.github/`) are never scanned.
 - Files that are not valid UTF-8 are skipped.
 - A directory below the root that has its own `docs/arrows/index.yaml` is a separate LID project (a test fixture, for example) and is not scanned.
+
+## Stamps
+
+`docs/arrows/stamps.yaml` records which implemented specs someone reviewed against the tests that cite them, and what
+those looked like then. [`lidc stamp`](cli.md#lidc-stamp) and `lid_stamp` write it; the
+[`staleness`](checks.md#staleness) check reads it. Commit it with the project. Without it, `staleness` reports nothing.
+
+```yaml
+version: 1
+stamps:
+  AUTH-001:
+    hash: 3f2a9c0d41e7b865
+    verdict: ok
+```
+
+`version` must be `1`. Each entry under `stamps` is a spec ID with its `hash` and a free-text `verdict` (default
+`ok`).
+
+The hash is FNV-1a (64 bits, 16 hex digits) over the spec's text with runs of whitespace collapsed to one space, then,
+for each test citation of the spec, sorted by root-relative path and then block text, the path and the citation's
+**test block** with each line trimmed and blank lines dropped. Moving a block to other lines or re-indenting it keeps
+the hash; editing the spec text, a line of the block, or moving the test to another file changes it.
+
+The test block of a citation starts at the citation's line:
+
+- The first non-blank line after it is the header, and its indentation is the block's base.
+- Lines indented deeper than the base belong to the block.
+- A non-blank line at the base indentation or less ends the block once a deeper line has been seen, or straight away
+  when it is indented less than the base. Before that, lines at the base (attributes, decorators, a signature) belong
+  to the block.
+- A line that ends the block and starts with a closer (`}`, `)`, `]` or the word `end`) is included; any other is not.
+- A later `@spec` citation at the base indentation or less ends the block, and is not included.
+- The end of the file ends the block.
+
+So a Rust `#[test] fn … { … }` runs to its closing brace, a Python `def` to the next line back at its indentation, and a
+citation inside a function body to the brace that closes the function.
 
 ## Decision docs
 

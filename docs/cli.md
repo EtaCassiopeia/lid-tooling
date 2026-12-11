@@ -80,11 +80,11 @@ lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | 
 | `--base REV` | none | Also compare with the project at git revision `REV` and report [lost links](#guarding-against-lost-links) as `lost-links` warnings. |
 | `--results GLOB` | none | Read JUnit XML test results (a path, or a glob with `*` and `**`, relative to the working directory; repeatable) and report [unproven coverage](#proving-coverage-with-test-results) as `proven-coverage` findings. |
 
-14 of the 18 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
+15 of the 19 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
 
-`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`, `lost-links`, `proven-coverage`
+`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`, `lost-links`, `proven-coverage`, `staleness`
 
-`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`. [`lost-links`](checks.md#lost-links) reports only with `--base`, and [`proven-coverage`](checks.md#proven-coverage) only with `--results`.
+`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`. [`lost-links`](checks.md#lost-links) reports only with `--base`, and [`proven-coverage`](checks.md#proven-coverage) only with `--results`. [`staleness`](checks.md#staleness) runs by default but reports nothing until [`lidc stamp`](#lidc-stamp) has written a stamps file.
 
 Text output groups findings by severity, errors first. Each finding shows the location, the check ID, the message and, after `→`, a suggested fix:
 
@@ -368,11 +368,32 @@ Without `--only` the fixes cover the project's `settings.checks` (see [Settings]
 
 Text output is one row per fix, `file:line  Mark AUTH-001 implemented  (check)`. `--json` prints `{applied, fixes}`, each fix `{check, spec, path, line, from, to, title}` with `path` relative to the root, the result of the `lid_fix` MCP tool. The exit code is 0 whether or not there are fixes.
 
+## lidc stamp
+
+```text
+lidc stamp [ID...] [--verdict TEXT]
+```
+
+Records that implemented specs were reviewed against the tests that cite them, for the [`staleness`](checks.md#staleness) check. For each spec it writes, to [`docs/arrows/stamps.yaml`](project-layout.md#stamps), a hash of the spec's text and of the block of every test citing it, with a verdict. When the spec or one of those test blocks changes, `lidc check` reports a `staleness` warning until someone reviews it and stamps it again.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `ID…` | every implemented spec a test cites | The specs to stamp. Each must be defined and implemented (`[x]`); any other ID is an error (exit 2) and nothing is written. |
+| `--verdict TEXT` | `ok` | The verdict to record, a free string such as `ok` or `reviewed by alice`. |
+
+Entries for other specs are kept, so `lidc stamp AUTH-002` re-stamps one spec only. The file is written atomically. Text output is one row per spec, `ID  HASH  VERDICT`, then a count. `--json` prints `{path, stamped}`, each entry `{id, hash, verdict}`, the result of the `lid_stamp` MCP tool. A stamps file that cannot be parsed is an error (exit 2) and is not overwritten.
+
+```text
+$ lidc stamp AUTH-002 --verdict reviewed
+AUTH-002  9c1e0b5f3a7d2e48  reviewed
+stamped 1 specs in docs/arrows/stamps.yaml
+```
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| `0` | Success. For `check`, no finding at or above `--fail-on`. For the query commands (`specs`, `next-id`, `refs`, `explain`, `impact`) and `fix`, any result, including an empty one. |
+| `0` | Success. For `check`, no finding at or above `--fail-on`. For the query commands (`specs`, `next-id`, `refs`, `explain`, `impact`), `fix` and `stamp`, any result, including an empty one. |
 | `1` | `check` found at least one finding at or above `--fail-on`. |
 | `2` | The command could not run. See below. |
 
@@ -387,6 +408,7 @@ Exit 2 covers:
 - a `--base` revision that does not name a commit or has no LID project at the same path, a project outside a git repository, or `git` not on PATH;
 - a `--results` pattern that matches no file, or a results file that cannot be read or holds no JUnit test case;
 - for the query commands, an unknown segment, check or status, an invalid spec ID, or an undefined ID given to `specs`;
+- for `stamp`, an invalid spec ID, an ID that is not defined or not implemented, or a `docs/arrows/stamps.yaml` that cannot be parsed or has another `version`;
 - `init` in a directory that already has a LID project, or with an invalid `--segment` or `--spec-prefix`.
 
 The error is printed to stderr as `error: …` (with `--json`, to stdout as `{"error": {"message": …}}`).
