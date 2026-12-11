@@ -81,6 +81,7 @@ pub fn scaffold_intent_dir(
         Some(p) => root.join("docs").join("intent").join(p).join(segment_id),
         None => root.join("docs").join("intent").join(segment_id),
     };
+    crate::edit::ensure_within(root, &intent_dir)?;
     std::fs::create_dir_all(&intent_dir)?;
 
     let files = [
@@ -143,6 +144,7 @@ pub fn scaffold_arrow_doc(
     if arrow_path.exists() {
         return Ok(None);
     }
+    crate::edit::ensure_within(root, &arrow_path)?;
     if let Some(arrow_parent) = arrow_path.parent() {
         std::fs::create_dir_all(arrow_parent)?;
     }

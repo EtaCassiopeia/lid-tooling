@@ -174,6 +174,7 @@ pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditErr
     let rendered = text.render_checked(&index_path)?;
     scaffold::scaffold_arrow_doc(&repo.root, &input.detail, seg, parent)?;
     scaffold::scaffold_intent_dir(&repo.root, parent, seg, &spec_prefix)?;
+    ensure_within(&repo.root, &index_path)?;
     atomic_write(&index_path, &rendered)?;
 
     Ok(format!("added segment {seg} (prefix: {spec_prefix})"))
@@ -210,6 +211,7 @@ pub fn update_segment(repo: &LidRepo, input: &UpdateSegment) -> Result<String, E
         set_parent(&mut text, &input.segment_id, non_empty(p))?;
     }
 
+    ensure_within(&repo.root, &index_path)?;
     atomic_write(&index_path, &text.render_checked(&index_path)?)?;
     Ok(format!("updated segment {seg}"))
 }
@@ -266,6 +268,7 @@ pub fn remove_connection(
         });
     }
 
+    ensure_within(&repo.root, &index_path)?;
     atomic_write(&index_path, &text.render_checked(&index_path)?)?;
     Ok(format!("removed connection {s} -> {t}"))
 }
@@ -357,6 +360,7 @@ pub fn add_spec_in(
     }
 
     let prefix = derive_prefix_from_id(spec_id.as_str());
+    ensure_within(&repo.root, &path)?;
     append_spec_line(&path, spec_id, text, prefix.as_deref(), section)?;
     bump_next(&path, spec_id)?;
     Ok(format!(
@@ -386,6 +390,7 @@ pub fn set_spec_status(
     let content = std::fs::read_to_string(&path)?;
     let updated =
         markdown::update_spec_status_in_text(&content, spec_id, status).ok_or_else(not_found)?;
+    ensure_within(&repo.root, &path)?;
     atomic_write(&path, &updated)?;
     Ok(format!("updated {} to {status}", spec_id.as_str()))
 }
@@ -402,6 +407,35 @@ fn temp_path(path: &Path) -> PathBuf {
         .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
+}
+
+/// Refuse to write `target` unless it resolves inside `root`.
+///
+/// The nearest existing ancestor of `target` is canonicalised, so a
+/// symlinked `docs/intent` or segment folder that leads out of the project
+/// is caught before any directory is created or file written.
+///
+/// # Errors
+/// `PermissionDenied` when `target` would land outside `root`, or the I/O
+/// error from canonicalising.
+pub fn ensure_within(root: &Path, target: &Path) -> Result<(), std::io::Error> {
+    let root = root.canonicalize()?;
+    let mut existing = target;
+    while !existing.exists() {
+        match existing.parent() {
+            Some(p) => existing = p,
+            None => break,
+        }
+    }
+    let resolved = existing.canonicalize()?;
+    if resolved.starts_with(&root) {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{} resolves outside the project", target.display()),
+        ))
+    }
 }
 
 /// Write `content` to `path` via a unique sibling temp file and a rename, so a

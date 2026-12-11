@@ -76,6 +76,9 @@ pub async fn lid_update_spec_text(
         .ok_or_else(|| McpToolError::SpecNotFound(input.spec_id.clone()))
         .map_err(ErrorData::from)?;
 
+    lid_core::edit::ensure_within(&repo.root, &spec_path)
+        .map_err(McpToolError::Io)
+        .map_err(ErrorData::from)?;
     let content = tokio::fs::read_to_string(&spec_path)
         .await
         .map_err(McpToolError::Io)

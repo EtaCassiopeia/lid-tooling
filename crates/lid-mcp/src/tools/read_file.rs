@@ -57,12 +57,12 @@ pub async fn lid_append_to_design_doc(
 
     // Append to the segment's existing design doc wherever it sits; only when
     // there is none, create it where the scaffold would, under its parent.
-    let design_path: PathBuf = {
+    let (root, design_path): (PathBuf, PathBuf) = {
         let repo = registry
             .load(&input.project_root)
             .await
             .map_err(ErrorData::from)?;
-        match repo.segment_design_docs(&seg).as_slice() {
+        let path = match repo.segment_design_docs(&seg).as_slice() {
             [doc] => repo.root.join(&doc.path),
             [] => {
                 let intent = repo.root.join("docs").join("intent");
@@ -81,9 +81,13 @@ pub async fn lid_append_to_design_doc(
                     paths.join(", ")
                 ))));
             }
-        }
+        };
+        (repo.root.clone(), path)
     };
 
+    lid_core::edit::ensure_within(&root, &design_path)
+        .map_err(McpToolError::Io)
+        .map_err(ErrorData::from)?;
     if design_path.exists() {
         let mut existing = tokio::fs::read_to_string(&design_path)
             .await
