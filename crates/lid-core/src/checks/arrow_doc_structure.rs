@@ -34,6 +34,7 @@ impl Check for ArrowDocStructureCheck {
                     .display()
                     .to_string();
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::ArrowDocStructure,
                     severity: Severity::Info,
                     category: Category::References,

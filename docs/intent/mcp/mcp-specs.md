@@ -26,6 +26,8 @@ prefix: MCP
 - [x] **MCP-031**: If a file tool's path resolves through a symlink to a location outside the project, then the server shall refuse it.
 - [x] **MCP-032**: The file tools shall resolve paths against the discovered project root.
 - [x] **MCP-033**: If a file tool's project_root is not in a LID project, then the server shall refuse the call.
+- [x] **MCP-034**: If a file tool's path names a hidden file or directory, then the server shall refuse it.
+- [x] **MCP-035**: If a write would land outside the project through a symlink, then the server shall refuse it and write nothing.
 
 ## Lookups
 

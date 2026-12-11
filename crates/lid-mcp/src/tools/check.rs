@@ -31,6 +31,8 @@ struct FindingSummary {
     spec: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remediation: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    related: Vec<LocationSummary>,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,6 +106,14 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
             }),
             spec: f.spec.map(|s| s.to_string()),
             remediation: f.remediation,
+            related: f
+                .related
+                .into_iter()
+                .map(|l| LocationSummary {
+                    path: l.path.to_string_lossy().into_owned(),
+                    line: l.line,
+                })
+                .collect(),
         })
         .collect();
 

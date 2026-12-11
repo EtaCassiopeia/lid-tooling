@@ -124,6 +124,7 @@ fn orphan_finding(repo: &LidRepo, path: &Path, kind: &str) -> Finding {
         .display()
         .to_string();
     Finding {
+        related: Vec::new(),
         check: CheckId::Orphan,
         severity: Severity::Warning,
         category: Category::Orphans,
@@ -183,6 +184,7 @@ mod tests {
             .iter()
             .map(|f| LldDoc {
                 prefix: None,
+                decisions_table: false,
                 path: root.join("docs/intent/auth").join(f),
                 decisions: vec![DecisionRow {
                     decision: "x".into(),
@@ -333,6 +335,7 @@ mod tests {
         let design_doc_path = root.join("docs/intent/storage/storage-design.md");
         let llds = vec![LldDoc {
             prefix: None,
+            decisions_table: false,
             path: design_doc_path,
             decisions: vec![],
             spec_lines: vec![],

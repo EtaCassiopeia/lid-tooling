@@ -54,6 +54,7 @@ impl Check for SpecIdFormatCheck {
                     _ => ("; it is not loaded as a spec", NEAR_MISS_FIX),
                 };
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::SpecIdFormat,
                     severity: Severity::Error,
                     category: Category::Schema,
@@ -75,6 +76,7 @@ impl Check for SpecIdFormatCheck {
                 for line in &spec_file.specs {
                     if !line.id.as_str().starts_with(&expected) {
                         findings.push(Finding {
+                            related: Vec::new(),
                             check: CheckId::SpecIdFormat,
                             severity: Severity::Warning,
                             category: Category::Schema,
@@ -96,6 +98,8 @@ impl Check for SpecIdFormatCheck {
             }
         }
 
+        findings.extend(ownership_findings(repo));
+
         for (id, locs) in &occurrences {
             if locs.len() < 2 {
                 continue;
@@ -105,6 +109,10 @@ impl Check for SpecIdFormatCheck {
             let (primary_path, primary_line) = locs[0];
             for (dup_path, dup_line) in locs.iter().skip(1) {
                 findings.push(Finding {
+                    related: vec![Location {
+                        path: primary_path.clone(),
+                        line: Some(primary_line),
+                    }],
                     check: CheckId::SpecIdFormat,
                     severity: Severity::Error,
                     category: Category::Schema,
@@ -126,6 +134,60 @@ impl Check for SpecIdFormatCheck {
         }
         findings
     }
+}
+
+/// IDs whose longest-prefix owner is another spec file.
+fn ownership_findings(repo: &LidRepo) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    // Ownership: an ID belongs to the file whose effective prefix is the
+    // longest that matches it, so `TASK-TRACKER-001` in a `TASK` file is
+    // misplaced when a `TASK-TRACKER` file exists. A starts-with test on the
+    // declared prefix alone cannot see this.
+    for spec_file in &repo.specs {
+        let declared_ok = |id: &SpecId| {
+            spec_file
+                .prefix
+                .as_ref()
+                .is_none_or(|p| id.as_str().starts_with(&format!("{p}-")))
+        };
+        for line in &spec_file.specs {
+            if !declared_ok(&line.id) {
+                continue; // already reported against the declared prefix
+            }
+            let owners = repo.spec_files_owning(&line.id);
+            let Some(owner) = owners.first() else {
+                continue;
+            };
+            if owners.iter().any(|f| f.path == spec_file.path) {
+                continue;
+            }
+            let owner_prefix = repo.effective_prefix(owner).unwrap_or_default();
+            findings.push(Finding {
+                related: vec![Location {
+                    path: owner.path.clone(),
+                    line: None,
+                }],
+                check: CheckId::SpecIdFormat,
+                severity: Severity::Warning,
+                category: Category::Schema,
+                message: format!(
+                    "spec ID `{}` belongs to `{}`, whose prefix `{owner_prefix}` is the longest match",
+                    line.id,
+                    display_relative(repo, &owner.path),
+                ),
+                location: Some(Location {
+                    path: spec_file.path.clone(),
+                    line: Some(line.line),
+                }),
+                spec: Some(line.id.clone()),
+                remediation: Some(format!(
+                    "move the spec to `{}`, or give it an ID with this file's prefix",
+                    display_relative(repo, &owner.path)
+                )),
+            });
+        }
+    }
+    findings
 }
 
 fn display_relative(repo: &LidRepo, path: &std::path::Path) -> String {

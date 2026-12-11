@@ -92,6 +92,7 @@ mod tests {
 
     fn finding(severity: Severity, check: CheckId, message: &str) -> Finding {
         Finding {
+            related: Vec::new(),
             check,
             severity,
             category: Category::Schema,

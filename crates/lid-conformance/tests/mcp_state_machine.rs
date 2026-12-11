@@ -19,7 +19,7 @@ use std::fs;
 use std::path::Path;
 
 use lid_conformance::generate::{
-    Declared, Form, GenProject, GenSeg, GenSpec, POOL, Status, write_project,
+    Decisions, Declared, Form, GenProject, GenSeg, GenSpec, POOL, Status, write_project,
 };
 use lid_conformance::norm::{diff, without_lines};
 use lid_conformance::surfaces::{self, mcp::Mcp};
@@ -92,7 +92,7 @@ fn start(dir: &Path) {
     let seg = |pool: usize| GenSeg {
         pool,
         declared: Declared::Derived,
-        decisions_table: true,
+        decisions: Decisions::Rows,
         specs: vec![GenSpec {
             prefix_of: pool,
             number: 1,

@@ -184,7 +184,9 @@ fn next_id_item(
         .iter()
         .flat_map(|f| f.specs.iter().map(|s| &s.id))
         .chain(&buffer_ids);
-    let id = next_spec_id(&prefix, in_use)?;
+    // The buffer's `next:` frontmatter, as lidc next-id and lid_next_spec_id
+    // read it from disk: a deleted ID is not offered again.
+    let id = lid_core::spec_ids::at_least_recorded_next(next_spec_id(&prefix, in_use)?, text)?;
 
     let (new_text, format) = if snippet_support {
         (
@@ -630,6 +632,18 @@ ok
         assert_eq!(e.new_text, "AUTH-005**: The system shall $0");
         assert_eq!((e.range.start.line, e.range.start.character), (8, 8));
         assert_eq!((e.range.end.line, e.range.end.character), (8, 8));
+    }
+
+    // @spec CORE-016
+    #[test]
+    fn next_id_honours_the_buffer_high_water_mark() {
+        let repo = repo_with_specs(&["AUTH-001", "AUTH-002", "AUTH-004"]);
+        let text = format!(
+            "{}- [ ] **",
+            AUTH_FILE.replacen("prefix: AUTH\n", "prefix: AUTH\nnext: 9\n", 1)
+        );
+        let item = next_id(&repo, SPECS, &text, true).unwrap();
+        assert_eq!(item.label, "AUTH-009");
     }
 
     #[test]

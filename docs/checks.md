@@ -172,9 +172,10 @@ date.
 
 ### `lld-decisions`
 
-A design doc should have a `## Decisions & Alternatives` table with at least one row (warning). A segment with a
-non-empty `decisions/` folder is exempt. When more than half the rows are marked `[inferred]`, an info says so: the
-decisions were reconstructed from the code, not recorded when they were made.
+A design doc should have a `## Decisions & Alternatives` table with at least one row (warning). A table with only
+its header row, as `lidc init` scaffolds it, is an info instead, so a fresh project passes `--fail-on warning`. A
+segment with a non-empty `decisions/` folder is exempt. When more than half the rows are marked `[inferred]`, an info
+says so: the decisions were reconstructed from the code, not recorded when they were made.
 
 ### `decisions-structure`
 

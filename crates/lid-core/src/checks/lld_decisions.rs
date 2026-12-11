@@ -57,8 +57,30 @@ impl Check for LldDecisionsCheck {
                 if has_decision_docs {
                     continue;
                 }
+                // A table with only its header row is a scaffold waiting for
+                // its first decision (`lidc init` writes one): say so, but do
+                // not fail a fresh project's `--fail-on warning` gate.
+                if lld.decisions_table {
+                    findings.push(Finding {
+                        related: Vec::new(),
+                        check: CheckId::LldDecisions,
+                        severity: Severity::Info,
+                        category: Category::Lint,
+                        message: format!(
+                            "LLD `{}` has a `## Decisions & Alternatives` table with no rows yet",
+                            display_relative(repo, &lld.path)
+                        ),
+                        location: location.clone(),
+                        spec: None,
+                        remediation: Some(
+                            "record the first design choice as a row of the table".to_owned(),
+                        ),
+                    });
+                    continue;
+                }
 
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::LldDecisions,
                     severity: Severity::Warning,
                     category: Category::Lint,
@@ -79,6 +101,7 @@ impl Check for LldDecisionsCheck {
             let inferred = lld.decisions.iter().filter(|d| d.inferred).count();
             if inferred * 2 > total {
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::LldDecisions,
                     severity: Severity::Info,
                     category: Category::Lint,
@@ -154,6 +177,7 @@ mod tests {
     fn lld(rel: &str, rows: Vec<DecisionRow>) -> LldDoc {
         LldDoc {
             prefix: None,
+            decisions_table: false,
             path: PathBuf::from("/fake/root").join(rel),
             decisions: rows,
             spec_lines: vec![],

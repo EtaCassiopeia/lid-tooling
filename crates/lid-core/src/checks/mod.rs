@@ -256,6 +256,10 @@ pub struct Finding {
     pub spec: Option<SpecId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remediation: Option<String>,
+    /// Other places the finding involves, such as the first definition of a
+    /// duplicated spec ID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<Location>,
 }
 
 /// A coherence check.
@@ -327,6 +331,7 @@ mod tests {
     #[test]
     fn finding_serializes_with_omitted_optional_fields() {
         let f = Finding {
+            related: Vec::new(),
             check: CheckId::Schema,
             severity: Severity::Error,
             category: Category::Schema,
@@ -345,6 +350,7 @@ mod tests {
     #[test]
     fn finding_round_trips_with_location_and_spec() {
         let f = Finding {
+            related: Vec::new(),
             check: CheckId::ReverseOrphan,
             severity: Severity::Warning,
             category: Category::Orphans,

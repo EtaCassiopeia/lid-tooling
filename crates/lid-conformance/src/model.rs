@@ -19,7 +19,8 @@ use regex::Regex;
 
 use crate::norm::Norm;
 
-pub const MODEL_CHECKS: [&str; 6] = [
+pub const MODEL_CHECKS: [&str; 7] = [
+    "lld-decisions",
     "spec-id-format",
     "coverage",
     "reverse-orphan",
@@ -94,6 +95,13 @@ pub struct Model {
     pub details: BTreeMap<String, String>,
     /// `(upstream, dependent)`: from `blocks`, `children`, and `blockedBy` reversed.
     pub depends: Vec<(String, String)>,
+    /// Per design doc: `(root-relative path, table present, rows, inferred rows)`
+    /// of its `## Decisions & Alternatives` section.
+    pub decisions: Vec<(String, bool, usize, usize)>,
+    /// Root-relative paths of `*.md` files in `docs/intent/**/decisions/`.
+    pub decision_files: Vec<String>,
+    /// Folder (root-relative) → `prefix:` declared in a design doc there.
+    pub design_prefixes: BTreeMap<String, Vec<String>>,
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -292,6 +300,36 @@ fn comment_start(line: &str, openers: &[&str], quotes: &[char]) -> Option<usize>
     None
 }
 
+/// `comment` with every closed code span (a backtick run up to the next run
+/// of the same length) replaced by spaces: an `@spec` there is prose.
+fn blank_code_spans(comment: &str) -> String {
+    let chars: Vec<char> = comment.chars().collect();
+    let mut out = chars.clone();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '`' {
+            i += 1;
+            continue;
+        }
+        let run = chars[i..].iter().take_while(|c| **c == '`').count();
+        let close = (i + run..chars.len()).find(|&j| {
+            chars[j] == '`'
+                && (j == 0 || chars[j - 1] != '`')
+                && chars[j..].iter().take_while(|c| **c == '`').count() == run
+        });
+        match close {
+            Some(j) => {
+                for c in &mut out[i..j + run] {
+                    *c = ' ';
+                }
+                i = j + run;
+            }
+            None => i += run,
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// IDs cited by every `@spec` in `s`.
 fn ids_after_at_spec(s: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -350,14 +388,14 @@ fn citations_in(rel: &str, text: &str) -> Vec<Citation> {
         return out;
     }
     for (i, line) in text.lines().enumerate() {
-        let scope = match comment_style(&ext) {
+        let scope: String = match comment_style(&ext) {
             Some((openers, quotes)) => match comment_start(line, openers, quotes) {
-                Some(at) => &line[at..],
+                Some(at) => blank_code_spans(&line[at..]),
                 None => continue,
             },
-            None => line,
+            None => line.to_owned(),
         };
-        for id in ids_after_at_spec(scope) {
+        for id in ids_after_at_spec(&scope) {
             push(id, i + 1);
         }
     }
@@ -376,8 +414,29 @@ impl Model {
             if rel.starts_with("docs/intent/") && name.ends_with("-specs.md") && lid_artifact_ok {
                 m.spec_files.push(parse_spec_file(root, p));
             }
+            if rel.starts_with("docs/intent/")
+                && rel.contains("/decisions/")
+                && Path::new(&name)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                && lid_artifact_ok
+            {
+                m.decision_files.push(rel.clone());
+            }
             if rel.starts_with("docs/intent/") && name.ends_with("-design.md") && lid_artifact_ok {
                 m.design_docs.push(rel.clone());
+                let (table, rows, inferred) =
+                    decisions_section(&fs::read_to_string(p).unwrap_or_default());
+                m.decisions.push((rel.clone(), table, rows, inferred));
+                if let Some(prefix) = frontmatter_prefix(&fs::read_to_string(p).unwrap_or_default())
+                {
+                    let dir = Path::new(&rel)
+                        .parent()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    m.design_prefixes.entry(dir).or_default().push(prefix);
+                }
             }
             if rel.starts_with("docs/") && Path::new(&rel).extension().is_some_and(|e| e == "md") {
                 continue; // LID documents, not tests or code.
@@ -463,6 +522,8 @@ impl Model {
                 }
             }
         }
+        self.lld_decisions_findings(&mut f);
+        self.ownership_findings(&mut f);
         // coverage, spec-status-counts
         let tested: BTreeSet<&str> = self
             .citations
@@ -629,5 +690,133 @@ impl Model {
         let mut files = Vec::new();
         walk(root, &mut files);
         files.iter().map(|p| rel_of(root, p)).collect()
+    }
+}
+
+/// The `prefix:` value of a leading `---` frontmatter block.
+fn frontmatter_prefix(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    lines
+        .take_while(|l| l.trim_end() != "---")
+        .filter_map(|l| l.strip_prefix("prefix:"))
+        .last()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+impl Model {
+    /// docs/project-layout.md §Prefix: the specs file's `prefix:`, else the
+    /// design doc's in the same folder (when exactly one), else the path.
+    fn effective_prefix(&self, sf: &SpecFile) -> String {
+        if let Some(d) = sf.declared.as_ref().filter(|d| !d.is_empty()) {
+            return d.clone();
+        }
+        let dir = Path::new(&sf.rel)
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if let Some(ps) = self.design_prefixes.get(&dir) {
+            let mut ps = ps.clone();
+            ps.dedup();
+            if let [one] = ps.as_slice() {
+                return one.clone();
+            }
+        }
+        sf.derived.clone()
+    }
+}
+
+/// `(table present, rows, inferred rows)` of the `## Decisions & Alternatives`
+/// (or `and`) section: table lines start with `|`; the first is the header,
+/// the second the `---` separator, the rest are rows.
+fn decisions_section(text: &str) -> (bool, usize, usize) {
+    let mut lines = text.lines().skip_while(|l| {
+        !matches!(
+            l.trim(),
+            "## Decisions & Alternatives" | "## Decisions and Alternatives"
+        )
+    });
+    if lines.next().is_none() {
+        return (false, 0, 0);
+    }
+    let table: Vec<&str> = lines
+        .take_while(|l| !l.starts_with("## "))
+        .map(str::trim)
+        .skip_while(|l| !l.starts_with('|'))
+        .take_while(|l| l.starts_with('|'))
+        .collect();
+    let rows: Vec<&&str> = table.iter().skip(2).collect();
+    let inferred = rows.iter().filter(|r| r.contains("[inferred]")).count();
+    (table.len() >= 2, rows.len(), inferred)
+}
+
+impl Model {
+    fn lld_decisions_findings(&self, f: &mut impl FnMut(&str, &str, &str, Option<usize>)) {
+        // lld-decisions (docs/checks.md): no rows is a warning, or an info
+        // when a header-only table is there; mostly `[inferred]` rows is an
+        // info. A non-empty `decisions/` folder beside the doc exempts it.
+        for (rel, table, rows, inferred) in &self.decisions {
+            if *rows == 0 {
+                let dir = Path::new(rel).parent().unwrap().join("decisions");
+                if self
+                    .decision_files
+                    .iter()
+                    .any(|d| Path::new(d).parent() == Some(dir.as_path()))
+                {
+                    continue;
+                }
+                f(
+                    "lld-decisions",
+                    if *table { "info" } else { "warning" },
+                    rel,
+                    None,
+                );
+            } else if inferred * 2 > *rows {
+                f("lld-decisions", "info", rel, None);
+            }
+        }
+    }
+
+    fn ownership_findings(&self, f: &mut impl FnMut(&str, &str, &str, Option<usize>)) {
+        // spec-id-format, ownership (docs/checks.md): an ID belongs to the
+        // spec file whose effective prefix is the longest that matches it.
+        let effective: Vec<String> = self
+            .spec_files
+            .iter()
+            .map(|sf| self.effective_prefix(sf))
+            .collect();
+        for sf in &self.spec_files {
+            for s in &sf.specs {
+                if sf
+                    .declared
+                    .as_ref()
+                    .is_some_and(|d| !s.id.starts_with(&format!("{d}-")))
+                {
+                    continue;
+                }
+                let best = effective
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| !p.is_empty() && s.id.starts_with(&format!("{p}-")))
+                    .map(|(i, p)| (p.len(), i))
+                    .max_by_key(|(len, _)| *len)
+                    .map(|(len, _)| len);
+                let Some(best) = best else { continue };
+                let owners: Vec<&str> = effective
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.len() == best && s.id.starts_with(&format!("{p}-")))
+                    .map(|(i, _)| self.spec_files[i].rel.as_str())
+                    .collect();
+                if !owners.contains(&sf.rel.as_str()) {
+                    f("spec-id-format", "warning", &sf.rel, Some(s.line));
+                }
+            }
+        }
     }
 }

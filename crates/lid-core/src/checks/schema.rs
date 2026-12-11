@@ -166,6 +166,7 @@ fn finding_at(
     remediation: Option<String>,
 ) -> Finding {
     Finding {
+        related: Vec::new(),
         check: CheckId::Schema,
         severity,
         category: Category::Schema,

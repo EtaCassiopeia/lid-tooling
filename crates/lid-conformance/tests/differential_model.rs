@@ -16,7 +16,7 @@ proptest! {
         std::env::var("LID_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256)
     ))]
 
-    // @spec CORE-001, CORE-002, CORE-003, CORE-004, CORE-005, CORE-006
+    // @spec CORE-001, CORE-002, CORE-003, CORE-004, CORE-005, CORE-006, CORE-014, CORE-015, CORE-017
     #[test]
     fn model_and_core_agree(project in arb_project()) {
         let dir = tempfile::tempdir().unwrap();
@@ -56,6 +56,8 @@ fn generator_exercises_every_modelled_check() {
         "spec-status-counts/warning",
         "dag/error",
         "path-coherent-prefix/warning",
+        "lld-decisions/warning",
+        "lld-decisions/info",
     ] {
         assert!(seen.contains_key(want), "generator never produced {want}");
     }

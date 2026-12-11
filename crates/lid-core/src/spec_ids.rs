@@ -64,6 +64,34 @@ fn most_frequent_prefix(ids: &[SpecId]) -> Option<&str> {
     prefixes.iter().rev().find(|p| counts[*p] == max).copied()
 }
 
+/// Whether `prefix` can start spec IDs: `<prefix>-001` is a valid ID whose
+/// whole prefix is `prefix` (`AUTH`, `PAYMENT-GATEWAY`; not `auth` or `AUTH-`).
+#[must_use]
+pub fn is_valid_prefix(prefix: &str) -> bool {
+    SpecId::parse(&format!("{prefix}-001")).is_ok_and(|id| id.prefix() == Some(prefix))
+}
+
+/// `id`, or the specs file's `next:` high-water mark when that is higher.
+///
+/// `specs_text` is the specs file's content; its frontmatter `next: <n>`
+/// records the highest number issued plus one, so an ID that was deleted is
+/// not offered again. The result keeps `id`'s prefix and zero-padding width.
+#[must_use]
+pub fn at_least_recorded_next(id: SpecId, specs_text: &str) -> Option<SpecId> {
+    let floor = crate::parse::markdown::frontmatter_value(specs_text, "next")
+        .and_then(|v| v.parse::<u64>().ok());
+    let Some(floor) = floor else {
+        return Some(id);
+    };
+    let (prefix, digits) = split_number(id.as_str())?;
+    let n: u64 = digits.parse().ok()?;
+    if n >= floor {
+        return Some(id);
+    }
+    let width = digits.len();
+    SpecId::parse(&format!("{prefix}-{floor:0width$}")).ok()
+}
+
 /// The next ID in the sequence `<prefix>-<digits>`, given every ID in use.
 ///
 /// Only IDs of exactly that form count: with prefix `AUTH`, `AUTH-UI-003`

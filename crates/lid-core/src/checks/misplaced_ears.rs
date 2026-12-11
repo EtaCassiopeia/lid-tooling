@@ -65,6 +65,7 @@ fn finding(repo: &LidRepo, doc: &LldDoc, line: &SpecLine, is_root_hld: bool) -> 
     let doc_rel = display_relative(repo, &doc.path);
     let target = suggested_specs_file(repo, doc, line, &node, is_root_hld);
     Finding {
+        related: Vec::new(),
         check: CheckId::MisplacedEars,
         severity: Severity::Warning,
         category: Category::Lint,
@@ -139,6 +140,7 @@ mod tests {
     fn doc(rel: &str, lines: Vec<SpecLine>) -> LldDoc {
         LldDoc {
             prefix: None,
+            decisions_table: false,
             path: PathBuf::from(ROOT).join(rel),
             decisions: vec![],
             spec_lines: lines,

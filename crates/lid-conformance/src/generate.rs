@@ -142,11 +142,24 @@ pub fn spec_id(prefix_of: usize, number: u16) -> String {
     format!("{}-{number:03}", POOL[prefix_of].derived_prefix())
 }
 
+/// The shape of a design doc's `## Decisions & Alternatives` section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decisions {
+    /// No section at all.
+    Missing,
+    /// The heading, with no table.
+    HeadingOnly,
+    /// A table with only its header row, as `lidc init` writes it.
+    HeaderRow,
+    /// A table with rows.
+    Rows,
+}
+
 #[derive(Debug, Clone)]
 pub struct GenSeg {
     pub pool: usize,
     pub declared: Declared,
-    pub decisions_table: bool,
+    pub decisions: Decisions,
     pub specs: Vec<GenSpec>,
 }
 
@@ -169,6 +182,8 @@ pub enum Site {
     StringLiteral,
     /// `notes/nN.md`, Markdown outside the intent tree: ignored.
     Markdown,
+    /// `src/dN.rs`, the `@spec` inside a code span in a doc comment: prose.
+    DocCommentProse,
     /// `src/cN.rs` with a trailing comment after code.
     TrailingCode,
 }
@@ -231,6 +246,7 @@ fn arb_site() -> impl Strategy<Value = Site> {
         1 => Just(Site::EvalJson),
         1 => Just(Site::StringLiteral),
         1 => Just(Site::Markdown),
+        1 => Just(Site::DocCommentProse),
         1 => Just(Site::TrailingCode),
     ]
 }
@@ -274,13 +290,18 @@ pub fn arb_project() -> impl Strategy<Value = GenProject> {
                     });
                 (
                     arb_declared(),
-                    any::<bool>(),
+                    prop_oneof![
+                        Just(Decisions::Missing),
+                        Just(Decisions::HeadingOnly),
+                        Just(Decisions::HeaderRow),
+                        Just(Decisions::Rows),
+                    ],
                     prop::collection::vec(spec, 0..6),
                 )
-                    .prop_map(move |(declared, decisions_table, specs)| GenSeg {
+                    .prop_map(move |(declared, decisions, specs)| GenSeg {
                         pool,
                         declared,
-                        decisions_table,
+                        decisions,
                         specs,
                     })
             })
@@ -376,18 +397,20 @@ pub fn write_project(root: &Path, p: &GenProject) {
                 def.specs_rel()
             ),
         );
-        let decisions = if seg.decisions_table {
-            "\n| Decision | Choice | Alternatives |\n|---|---|---|\n| Storage | Files | A database |\n"
-        } else {
-            ""
+        let section = match seg.decisions {
+            Decisions::Missing => "",
+            Decisions::HeadingOnly => "## Decisions & Alternatives\n",
+            Decisions::HeaderRow => {
+                "## Decisions & Alternatives\n\n| Decision | Chosen | Alternatives | Rationale |\n| --- | --- | --- | --- |\n"
+            }
+            Decisions::Rows => {
+                "## Decisions & Alternatives\n\n| Decision | Chosen | Alternatives | Rationale |\n| --- | --- | --- | --- |\n| Storage | Files | A database | Simple |\n"
+            }
         };
         write(
             root,
             &def.design_rel(),
-            &format!(
-                "# {} design\n\n## Overview\n\n## Decisions & Alternatives\n{decisions}",
-                def.id
-            ),
+            &format!("# {} design\n\n## Overview\n\n{section}", def.id),
         );
 
         let mut specs = match seg.declared {
@@ -465,6 +488,10 @@ fn write_citation(root: &Path, n: usize, c: &GenCitation) {
             ),
         ),
         Site::Markdown => (format!("notes/n{n}.md"), format!("See @spec {ids}.\n")),
+        Site::DocCommentProse => (
+            format!("src/d{n}.rs"),
+            format!("/// Cite a spec by writing `@spec {ids}` above it.\nfn d{n}() {{}}\n"),
+        ),
     };
     write(root, &rel, &body);
 }

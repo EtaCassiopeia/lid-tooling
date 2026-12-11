@@ -54,7 +54,12 @@ pub async fn lid_init(input: InitInput) -> Result<String, ErrorData> {
 fn init_blocking(path: &str, segment: &str, spec_prefix: &str) -> Result<InitOutput, McpToolError> {
     if !is_valid_segment(segment) {
         return Err(McpToolError::InvalidSegmentId(format!(
-            "'{segment}': must be lowercase letters, digits, and hyphens only"
+            "'{segment}': must be lowercase kebab-case, starting with a letter and not ending with '-'"
+        )));
+    }
+    if !lid_core::spec_ids::is_valid_prefix(spec_prefix) {
+        return Err(McpToolError::InvalidInput(format!(
+            "spec prefix '{spec_prefix}' cannot start spec IDs: use upper-case groups such as AUTH or PAYMENT-GATEWAY"
         )));
     }
 
@@ -129,9 +134,8 @@ fn init_blocking(path: &str, segment: &str, spec_prefix: &str) -> Result<InitOut
     })
 }
 
+/// The segment-ID grammar of `index.yaml` (`SegmentId::parse`): a scaffold
+/// with any other ID would not load.
 fn is_valid_segment(s: &str) -> bool {
-    !s.is_empty()
-        && s.starts_with(|c: char| c.is_ascii_lowercase())
-        && s.chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    lid_core::SegmentId::parse(s).is_ok()
 }

@@ -860,6 +860,7 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
     let mut collecting_h2 = false;
     let mut h2_buf = String::new();
     let mut in_table = false;
+    let mut decisions_table = false;
     let mut is_header_row = false;
     let mut current_row: Vec<String> = Vec::new();
     let mut in_cell = false;
@@ -883,7 +884,10 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
                     "Decisions & Alternatives" | "Decisions and Alternatives"
                 );
             }
-            Event::Start(Tag::Table(_)) if in_decisions_h2 => in_table = true,
+            Event::Start(Tag::Table(_)) if in_decisions_h2 => {
+                in_table = true;
+                decisions_table = true;
+            }
             Event::End(TagEnd::Table) => in_table = false,
             Event::Start(Tag::TableHead) => is_header_row = true,
             Event::End(TagEnd::TableHead) => is_header_row = false,
@@ -927,6 +931,7 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
     LldDoc {
         path: source_path.to_path_buf(),
         prefix: frontmatter_prefix(content),
+        decisions_table,
         decisions,
         spec_lines,
     }

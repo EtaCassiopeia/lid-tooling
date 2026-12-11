@@ -48,6 +48,7 @@ impl Check for CoverageCheck {
                     continue;
                 }
                 findings.push(Finding {
+                    related: Vec::new(),
                     check: CheckId::Coverage,
                     severity: Severity::Warning,
                     category: Category::Coverage,
