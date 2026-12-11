@@ -71,11 +71,27 @@ pub enum LidError {
     ///
     /// Returned by `LidRepo::discover` before any artifact loading so that
     /// callers never receive a partially-loaded repo from an unknown layout.
-    #[error("schema_version {found} is not supported (supported: {supported:?})")]
+    #[error(
+        "schema_version {found} is not supported (supported: {supported:?}){}",
+        schema_migration_hint(*found)
+    )]
     UnsupportedSchemaVersion {
         found: u32,
         supported: &'static [u32],
     },
+}
+
+/// What to do about an unsupported `schema_version`, as a suffix for its
+/// error message: empty when there is no known migration.
+#[must_use]
+pub fn schema_migration_hint(found: u32) -> &'static str {
+    match found {
+        1 => {
+            "; version 1 projects keep their docs in the old docs/llds/ and docs/specs/ layout. \
+             Migrate with LID's /update-lid, which moves them to docs/intent/ and sets schema_version: 2"
+        }
+        _ => "",
+    }
 }
 
 /// Convenience alias for results carrying a [`LidError`].

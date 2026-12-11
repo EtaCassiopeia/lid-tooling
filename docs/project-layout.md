@@ -449,7 +449,7 @@ LLDs record decisions in a `## Decisions & Alternatives` table. `lld-decisions` 
 
 | `schema_version` | Layout | Supported |
 |---|---|---|
-| 1 | `docs/specs/` and `docs/llds/`, flat | No. Migrate to version 2. |
+| 1 | `docs/specs/` and `docs/llds/`, flat | No. Migrate to version 2 with LID's `/update-lid`; the error says so. |
 | 2 | `docs/intent/` tree, as on this page | Yes |
 
 An unsupported version stops every tool with an error; there is no partial load.

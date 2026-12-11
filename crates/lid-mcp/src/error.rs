@@ -8,7 +8,10 @@ pub enum McpToolError {
     #[error("not a LID repository: {0}")]
     NotALidRepo(String),
 
-    #[error("schema_version {found} is not supported (supported: {supported:?})")]
+    #[error(
+        "schema_version {found} is not supported (supported: {supported:?}){}",
+        lid_core::error::schema_migration_hint(*found)
+    )]
     UnsupportedSchemaVersion {
         found: u32,
         supported: &'static [u32],
