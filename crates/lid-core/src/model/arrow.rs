@@ -183,6 +183,21 @@ pub struct ArrowIndex {
 
     #[serde(default)]
     pub unmapped: Unmapped,
+
+    /// Entries the loader could not take as written and repaired so the rest
+    /// of the project still loads: an unknown or missing status (read as
+    /// `UNMAPPED`) or a taxonomy entry that is not a list. The `schema` check
+    /// reports each as an error.
+    #[serde(skip)]
+    pub problems: Vec<IndexProblem>,
+}
+
+/// An `index.yaml` entry the loader repaired. See [`ArrowIndex::problems`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexProblem {
+    /// The YAML path, such as `arrows.auth.status` or `taxonomy.core`.
+    pub key: String,
+    pub message: String,
 }
 
 /// Kind of relationship represented by an [`Edge`].
@@ -256,6 +271,7 @@ mod tests {
             },
         );
         let idx = ArrowIndex {
+            problems: Vec::new(),
             schema_version: 1,
             last_updated: None,
             taxonomy: BTreeMap::new(),
@@ -297,6 +313,7 @@ mod tests {
             },
         );
         let idx = ArrowIndex {
+            problems: Vec::new(),
             schema_version: 1,
             last_updated: Some(NaiveDate::from_ymd_opt(2026, 5, 18).unwrap()),
             taxonomy: BTreeMap::from([("core".to_owned(), vec![seg("auth")])]),

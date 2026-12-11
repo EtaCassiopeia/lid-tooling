@@ -321,7 +321,7 @@ fn findings_are_published_on_their_files_without_opening_them() {
     // The index no longer loads: one load error replaces every finding.
     fs::write(
         &index,
-        ACYCLIC_INDEX.replacen("status: MAPPED", "status: MAPPEDX", 1),
+        ACYCLIC_INDEX.replacen("arrows:\n", "arrows: [a]\nunused:\n", 1),
     )
     .unwrap();
     s.save(&index);
@@ -539,7 +539,7 @@ fn the_check_summary_follows_saves_and_load_errors() {
     let seen = s.summaries.borrow().len();
     fs::write(
         &index,
-        ACYCLIC_INDEX.replacen("status: MAPPED", "status: MAPPEDX", 1),
+        ACYCLIC_INDEX.replacen("arrows:\n", "arrows: [a]\nunused:\n", 1),
     )
     .unwrap();
     s.save(&index);
