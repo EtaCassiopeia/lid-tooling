@@ -23,7 +23,7 @@ use clap::{Args, Parser, Subcommand};
 use lid_core::baseline::Baseline;
 use lid_core::fix;
 use lid_core::model::{DecisionScope, SpecStatus};
-use lid_core::{CheckId, LidError, LidRepo, Severity, checks};
+use lid_core::{CheckId, LidError, LidRepo, Severity};
 
 use crate::report::{RenderOptions, json, markdown};
 
@@ -103,22 +103,29 @@ struct CheckArgs {
     /// Only run the listed checks (comma-separated, kebab-case names).
     ///
     /// Example: `--only schema,reference-coherence`. The set of valid
-    /// names matches `CheckId::as_str()` in `lid-core`.
+    /// names matches `CheckId::as_str()` in `lid-core`. Without it the
+    /// project's `settings.checks` run, or every check.
     #[arg(long, value_delimiter = ',')]
     only: Vec<String>,
 
     /// Severity threshold for non-zero exit. The run "fails" (exit 1)
     /// when at least one finding has severity >= this value.
     ///
-    /// One of `error` (default), `warning`, or `info`.
-    #[arg(long, default_value = "error")]
-    fail_on: String,
+    /// One of `error`, `warning`, or `info`. Defaults to the project's
+    /// `settings.fail_on`, else `error`.
+    #[arg(long)]
+    fail_on: Option<String>,
 
     /// Report, and fail on, only findings not recorded in this baseline
     /// file. The report says how many were baselined, and how many recorded
-    /// findings no longer occur.
+    /// findings no longer occur. Defaults to the project's
+    /// `settings.baseline`.
     #[arg(long, value_name = "FILE", conflicts_with = "write_baseline")]
     baseline: Option<PathBuf>,
+
+    /// Ignore the project's `settings.baseline` and report every finding.
+    #[arg(long, conflicts_with = "baseline")]
+    no_baseline: bool,
 
     /// Record the current findings (after `--only`) in this baseline file,
     /// replacing it, and exit 0.
@@ -380,22 +387,16 @@ fn discover_repo(root: Option<&Path>) -> Result<LidRepo> {
 
 fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<ExitCode> {
     let only = parse_only(&args.only)?;
-    let fail_threshold: Severity = args
-        .fail_on
-        .parse()
-        .map_err(|e: String| anyhow!("invalid --fail-on value: {e}"))?;
-
     let repo = discover_repo(root)?;
+    let settings = repo.settings();
+    let fail_threshold: Severity = match &args.fail_on {
+        Some(v) => v
+            .parse()
+            .map_err(|e: String| anyhow!("invalid --fail-on value: {e}"))?,
+        None => settings.fail_on.unwrap_or(Severity::Error),
+    };
 
-    let mut findings = Vec::new();
-    for check in checks::default_checks() {
-        if let Some(filter) = &only
-            && !filter.contains(&check.id())
-        {
-            continue;
-        }
-        findings.extend(check.run(&repo));
-    }
+    let mut findings = lid_core::settings::run_checks(&repo, only.as_ref());
 
     if let Some(path) = &args.write_baseline {
         let baseline = Baseline::from_findings(&findings, &repo.root);
@@ -418,7 +419,14 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
     }
 
     let mut summary = None;
-    if let Some(path) = &args.baseline {
+    // An explicit --baseline is read from the working directory; the
+    // project's settings.baseline from the project root.
+    let baseline_path = match (&args.baseline, args.no_baseline) {
+        (Some(path), _) => Some(path.clone()),
+        (None, false) => settings.baseline.map(|p| repo.root.join(p)),
+        (None, true) => None,
+    };
+    if let Some(path) = &baseline_path {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading baseline {}", path.display()))?;
         let baseline = Baseline::parse(&text)
@@ -467,11 +475,7 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
 fn cmd_fix(root: Option<&Path>, as_json: bool, args: &FixArgs) -> Result<ExitCode> {
     let only = parse_only(&args.only)?;
     let repo = discover_repo(root)?;
-    let findings: Vec<_> = checks::default_checks()
-        .iter()
-        .filter(|c| only.as_ref().is_none_or(|o| o.contains(&c.id())))
-        .flat_map(|c| c.run(&repo))
-        .collect();
+    let findings = lid_core::settings::run_checks(&repo, only.as_ref());
     let planned = fix::fixes(&repo, &findings);
     if args.apply {
         fix::apply(&repo, &planned).context("writing fixes")?;

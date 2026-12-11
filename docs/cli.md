@@ -67,14 +67,15 @@ The file formats are described in [Project layout](project-layout.md).
 Runs the coherence checks and reports what it finds.
 
 ```sh
-lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --write-baseline FILE]
+lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --no-baseline | --write-baseline FILE]
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--only` | all checks | Comma-separated check IDs to run. An unknown ID is an error (exit 2). |
-| `--fail-on` | `error` | Lowest severity that makes the run fail (exit 1). |
-| `--baseline FILE` | none | Report, and fail on, only findings the baseline file does not record. See [Baselines](#baselines). |
+| `--only` | `settings.checks`, else all checks | Comma-separated check IDs to run. An unknown ID is an error (exit 2). |
+| `--fail-on` | `settings.fail_on`, else `error` | Lowest severity that makes the run fail (exit 1). |
+| `--baseline FILE` | `settings.baseline` | Report, and fail on, only findings the baseline file does not record. See [Baselines](#baselines). `FILE` is relative to the working directory; `settings.baseline` to the project root. |
+| `--no-baseline` | | Ignore `settings.baseline` and report every finding. |
 | `--write-baseline FILE` | none | Record the current findings (after `--only`) in `FILE`, replacing it, and exit 0. |
 
 All 14 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
@@ -322,7 +323,7 @@ Lists the spec-marker changes that resolve current findings, the quick fixes `li
 - `spec-status-counts`: an open (`[ ]`) or deferred (`[D]`) spec cited from code or tests is marked implemented (`[x]`).
 - `coverage`: an implemented spec that nothing cites, not even code, is marked open. A spec cited only from code keeps its `[x]`: marking it open would only trade one finding for another.
 
-Without `--apply` no file is changed. Both checks call their findings a judgement (was the work really done, or is the citation stale?), so review the list before applying it. `--only` limits the fixes to some checks. A spec ID defined more than once gets no fix, and neither does an undefined citation (`reverse-orphan`), whose fix is a requirement to write or a typo to correct.
+Without `--only` the fixes cover the project's `settings.checks` (see [Settings](project-layout.md#settings)). Without `--apply` no file is changed. Both checks call their findings a judgement (was the work really done, or is the citation stale?), so review the list before applying it. `--only` limits the fixes to some checks. A spec ID defined more than once gets no fix, and neither does an undefined citation (`reverse-orphan`), whose fix is a requirement to write or a typo to correct.
 
 Text output is one row per fix, `file:line  Mark AUTH-001 implemented  (check)`. `--json` prints `{applied, fixes}`, each fix `{check, spec, path, line, from, to, title}` with `path` relative to the root, the result of the `lid_fix` MCP tool. The exit code is 0 whether or not there are fixes.
 
@@ -383,7 +384,7 @@ To make warnings fail the build as well, for example an `[x]` spec that no test 
 lidc check --fail-on warning
 ```
 
-To turn the gate on in a project that already has findings, commit a baseline and gate on new findings only (see [Baselines](#baselines)):
+To turn the gate on in a project that already has findings, commit a baseline and gate on new findings only (see [Baselines](#baselines)). Naming it in `settings.baseline` makes the editors set the same findings aside:
 
 ```sh
 lidc check --fail-on warning --baseline lid-baseline.json

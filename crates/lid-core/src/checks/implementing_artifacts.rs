@@ -80,6 +80,7 @@ mod tests {
             root,
             index: ArrowIndex {
                 problems: Vec::new(),
+                settings: crate::model::Settings::default(),
                 schema_version: 2,
                 last_updated: None,
                 taxonomy: BTreeMap::new(),

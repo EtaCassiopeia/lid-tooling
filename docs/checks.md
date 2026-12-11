@@ -16,7 +16,8 @@ check, what it verifies and how to fix what it reports.
 cannot be loaded at all is not a finding. It stops the run with status 2: an `index.yaml` that is not valid YAML, that
 has the wrong shape (a field of the wrong type, an invalid segment ID, a segment without `detail:`, no
 `schema_version`), or whose `schema_version` is not `2`. The error names the line. An unknown or missing segment status
-and a malformed taxonomy cluster do not stop the run: the index loads and `schema` reports them. See
+and a malformed taxonomy cluster do not stop the run: the index loads and `schema` reports them, as it does an
+unusable [`settings`](project-layout.md#settings) entry. See
 [Exit codes](cli.md).
 
 ## All checks
@@ -85,7 +86,8 @@ Every segment named in `blocks`, `blockedBy`, `children`, `parent`, `merged_into
 `arrows`, and every `detail:` path must point at an arrow doc under `docs/arrows/`. A `MERGED` segment needs a
 `merged_into` (error). `merged_into` on a segment that is not `MERGED` is a warning. A missing or unknown
 `status` loads as `UNMAPPED`, and a `taxonomy` cluster that is neither a list of segment names nor `standalone` is
-ignored; each is reported here (error) instead of stopping the load.
+ignored; each is reported here (error) instead of stopping the load, as is a `settings` entry
+that cannot be used.
 
 **Fix:** correct the segment name, path, status or cluster, or add the missing segment.
 

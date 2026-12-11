@@ -12,8 +12,8 @@ pub mod lld;
 pub mod spec;
 
 pub use arrow::{
-    ArrowIndex, Edge, EdgeKind, IndexProblem, ParseStatusError, Segment, Status, Unmapped,
-    UnmappedDocs,
+    ArrowIndex, Edge, EdgeKind, IndexProblem, ParseStatusError, Segment, Settings, Status,
+    Unmapped, UnmappedDocs,
 };
 pub use arrow_doc::{ArrowDoc, ArrowReferences, KNOWN_REFERENCE_SECTIONS, reference_section};
 pub use citation::{CitationKind, SpecCitation};

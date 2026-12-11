@@ -43,6 +43,9 @@ pub fn load_from_str(content: &str, source_path: &Path) -> Result<ArrowIndex> {
     // `audited_sha: 8527123` into a number, and lose the error's line.
     let mut index: ArrowIndex = serde_yaml_ng::from_str(content).map_err(located)?;
     index.problems = problems;
+    index
+        .problems
+        .extend(crate::settings::resolve(&index.settings).1);
     Ok(index)
 }
 

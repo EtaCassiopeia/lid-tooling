@@ -18,6 +18,7 @@ pub mod parse;
 pub mod query;
 pub mod repo;
 pub mod scaffold;
+pub mod settings;
 pub mod spec_ids;
 pub mod store;
 

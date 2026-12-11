@@ -76,7 +76,7 @@ one loaded snapshot of the project.
 **Reloading.** The snapshot is rebuilt when a file is saved, and when the client reports a change to a watched file.
 `lid-lsp` asks the client to watch `**/*.md`, `**/index.yaml` and source files in Rust, TypeScript, JavaScript,
 Python, Go, Java and Scala. Bursts of changes are debounced: the reload runs 300 ms after the last one. Each reload
-runs every check and publishes the findings per file, for open and closed files alike. A finding that involves a second
+runs the project's checks (`settings.checks`, else all), sets aside what `settings.baseline` records, and publishes the findings per file, for open and closed files alike. A finding that involves a second
 place, such as the first definition of a duplicated spec ID, carries it as the diagnostic's related information. Open
 buffers are also checked as you type, for unknown citations, uncovered specs and out-of-date markers. A reload that has
 been overtaken by a newer one is dropped, and the check, store and publish of a reload happen under one lock, so an

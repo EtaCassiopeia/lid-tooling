@@ -104,6 +104,7 @@ mod tests {
             root,
             index: ArrowIndex {
                 problems: Vec::new(),
+                settings: lid_core::model::Settings::default(),
                 schema_version: 1,
                 last_updated: None,
                 taxonomy: BTreeMap::new(),

@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use lid_core::CheckId;
-use lid_core::checks;
 use lid_core::fix;
 use rmcp::model::ErrorData;
 use schemars::JsonSchema;
@@ -57,11 +56,8 @@ pub async fn lid_fix(registry: &RepoRegistry, input: FixInput) -> Result<String,
         .map_err(ErrorData::from)?;
     let apply = input.apply;
     let planned = tokio::task::spawn_blocking(move || {
-        let findings: Vec<_> = checks::default_checks()
-            .iter()
-            .filter(|c| filter.is_empty() || filter.contains(&c.id()))
-            .flat_map(|c| c.run(&repo))
-            .collect();
+        let requested = (!filter.is_empty()).then_some(filter);
+        let findings = lid_core::settings::run_checks(&repo, requested.as_ref());
         let planned = fix::fixes(&repo, &findings);
         if apply {
             fix::apply(&repo, &planned)?;

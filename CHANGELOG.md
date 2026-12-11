@@ -8,6 +8,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- A `settings:` block in `index.yaml` sets the project's default `checks`, `fail_on` level and `baseline` file, read by
+  `lidc check`, `lidc fix`, `lid_check`, `lid_fix` and `lid-lsp`, so the editor's diagnostics and status count match
+  the CI gate. Flags and tool parameters still override it; `lidc check --no-baseline` ignores the baseline. An entry
+  that cannot be used is ignored and reported as a `schema` error.
 - `lidc fix` and the `lid_fix` MCP tool list the spec-marker changes that resolve current `spec-status-counts` and
   `coverage` findings, the quick fixes `lid-lsp` offers, and write them with `--apply` / `apply: true`.
 - `lidc check --baseline FILE` reports and gates on only the findings a baseline does not record, and
