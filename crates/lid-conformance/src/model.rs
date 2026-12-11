@@ -275,8 +275,11 @@ fn comment_style(ext: &str) -> Option<(&'static [&'static str], &'static [char])
 }
 
 /// Byte offset where a line comment starts outside any string literal.
-fn comment_start(line: &str, openers: &[&str], quotes: &[char]) -> Option<usize> {
-    let mut in_str: Option<char> = None;
+/// `open` is a `"` string left open by the line before; it is updated to
+/// the one this line leaves open. A `'` string ends with its line.
+fn comment_start(line: &str, openers: &[&str], quotes: &[char], open: &mut bool) -> Option<usize> {
+    let mut in_str: Option<char> = open.then_some('"');
+    *open = false;
     let mut escaped = false;
     for (i, ch) in line.char_indices() {
         if let Some(q) = in_str {
@@ -297,6 +300,7 @@ fn comment_start(line: &str, openers: &[&str], quotes: &[char]) -> Option<usize>
             return Some(i);
         }
     }
+    *open = in_str == Some('"');
     None
 }
 
@@ -387,9 +391,10 @@ fn citations_in(rel: &str, text: &str) -> Vec<Citation> {
         }
         return out;
     }
+    let mut open = false;
     for (i, line) in text.lines().enumerate() {
         let scope: String = match comment_style(&ext) {
-            Some((openers, quotes)) => match comment_start(line, openers, quotes) {
+            Some((openers, quotes)) => match comment_start(line, openers, quotes, &mut open) {
                 Some(at) => blank_code_spans(&line[at..]),
                 None => continue,
             },

@@ -20,6 +20,7 @@ prefix: CORE
 - [x] **CORE-010**: Where a design doc declares `prefix:`, the system shall use it as the segment's effective spec prefix.
 - [x] **CORE-011**: When the next spec ID of a specs file is requested, the system shall return an unused ID with the file's whole prefix, numbered at least the `next:` value its frontmatter records.
 - [x] **CORE-012**: If a `@spec` mention sits inside a single-line Rust raw string, then the system shall not read it as a citation.
+- [x] **CORE-018**: If a `@spec` mention sits on a line inside a string literal that spans lines, then the system shall not read it as a citation.
 - [x] **CORE-013**: Where a subdirectory holds its own docs/arrows/index.yaml, the system shall not scan it as part of the enclosing project.
 - [x] **CORE-014**: When an ID's longest-prefix owner is another spec file, the system shall report a spec-id-format warning at the ID.
 - [x] **CORE-015**: If a `@spec` mention sits inside a code span in a comment, then the system shall not read it as a citation.
