@@ -50,6 +50,7 @@ async fn check_ids(registry: &RepoRegistry, root: &str) -> Vec<String> {
             project_root: root.to_owned(),
             checks: Vec::new(),
             baseline: None,
+            base: None,
         },
     )
     .await

@@ -20,7 +20,7 @@ pub struct Explanation {
 
 impl CheckId {
     /// Every check, in the order `docs/checks.md` lists them.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Schema,
         Self::Dag,
         Self::ReferenceCoherence,
@@ -37,6 +37,7 @@ impl CheckId {
         Self::ArrowDocStructure,
         Self::EarsLint,
         Self::CodeCoverage,
+        Self::LostLinks,
     ];
 
     /// What this check verifies, its severity and how to fix its findings.
@@ -170,6 +171,17 @@ spec marked `[x]` must be cited by at least one **code** file. A citation from a
 shows that a spec works, not where it is implemented. Together with `coverage`, it requires both.\n\n\
 **Fix:** cite the spec with `@spec` from the code that implements it. If it is not implemented after all, mark it \
 `[ ]`.",
+            ),
+            Self::LostLinks => (
+                "warning",
+                "No implemented, cited spec lost its marker or its last citation since a base revision",
+                "Runs only with `lidc check --base REV` or the `base` parameter of `lid_check`, which compare the project with \
+the same project at a git revision. A spec that was marked `[x]` and cited by a test or code at the base is reported \
+when nothing cites it now and either it is now `[ ]` or `[D]`, or no spec file defines it any more. Every other check \
+accepts both changes, so without this one a lost link goes unnoticed. LID allows removing specs that are no longer \
+wanted, so these are warnings.\n\n\
+**Fix:** restore the `[x]` marker or the spec, and a citation, if the behaviour is still wanted. Otherwise accept the \
+removal, or record the warning in a baseline.",
             ),
         };
         Explanation {

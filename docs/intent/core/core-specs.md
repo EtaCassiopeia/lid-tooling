@@ -36,3 +36,4 @@ prefix: CORE
 - [x] **CORE-023**: When ears-lint runs and a spec line uses a term listed in `settings.ears_lint.imprecise_terms`, ignoring case and trailing markers, the system shall report an ears-lint warning at the spec line.
 - [x] **CORE-025**: Where settings.enable lists a check, the system shall run it in addition to the project's other checks, unless specific checks are requested.
 - [x] **CORE-024**: When code-coverage runs and an implemented spec has no code citation, the system shall report a code-coverage warning at the spec line.
+- [x] **CORE-026**: When the system compares a project with the project at a base revision, it shall report a lost-links warning for each spec implemented and cited by tests or code at the base that is now cited by neither and is either open, deferred or no longer defined, at its spec line or, when deleted, at the spec file that defined it.

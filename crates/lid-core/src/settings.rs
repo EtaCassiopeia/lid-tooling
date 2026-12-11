@@ -260,8 +260,8 @@ mod tests {
         assert!(CheckId::EarsLint.is_opt_in() && CheckId::CodeCoverage.is_opt_in());
         assert_eq!(
             CheckId::ALL.iter().filter(|c| c.is_opt_in()).count(),
-            2,
-            "only the two new checks are opt-in"
+            3,
+            "only ears-lint, code-coverage and lost-links are opt-in"
         );
     }
 

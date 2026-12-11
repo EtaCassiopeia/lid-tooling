@@ -20,3 +20,5 @@ prefix: CLI
 - [x] **CLI-019**: When lidc check is given a baseline file, it shall report and gate on only the findings the baseline does not record, matching a recorded finding even after it moves to another line.
 - [x] **CLI-020**: The lidc fix command shall list the spec-marker changes that resolve current spec-status-counts and coverage findings.
 - [x] **CLI-021**: If lidc fix is not given --apply, then it shall leave every file unchanged.
+- [x] **CLI-022**: When lidc check is given --base with a git revision, it shall also report a lost-links warning for each spec that was implemented and cited by tests or code at that revision and now is uncited and either open, deferred or deleted, without changing the repository.
+- [x] **CLI-023**: If lidc check is given --base with a revision that does not name a commit, then it shall exit 2 with an error naming the revision.

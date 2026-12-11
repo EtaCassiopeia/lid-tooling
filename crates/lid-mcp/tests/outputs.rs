@@ -481,3 +481,85 @@ async fn fix_lists_marker_changes_and_writes_them_only_when_asked() {
     .await;
     assert_eq!(r.is_error, Some(true));
 }
+
+fn git(dir: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=lid",
+            "-c",
+            "user.email=lid@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        // A throwaway fixture repo: ignore the developer's git config.
+        // A config file that does not exist reads as empty on every OS.
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            std::env::temp_dir().join("lid-tooling-tests-no-gitconfig"),
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+// @spec MCP-067
+#[tokio::test]
+async fn check_with_a_base_reports_lost_links() {
+    let dir = tempfile::tempdir().unwrap();
+    if !git(dir.path(), &["--version"]) {
+        eprintln!("git is not on PATH; skipping");
+        return;
+    }
+    fixture(dir.path());
+    assert!(git(dir.path(), &["init", "-q"]));
+    assert!(git(dir.path(), &["add", "-A"]));
+    assert!(git(dir.path(), &["commit", "-q", "-m", "base"]));
+    // AUTH-001 flips to [ ] and loses its only citation.
+    write(
+        dir.path(),
+        "docs/intent/auth/auth-specs.md",
+        "---\nprefix: AUTH\n---\n\n# auth\n\n- [ ] **AUTH-001**: The system shall log users in.\n- [ ] **AUTH-002**: The system shall expire sessions.\n- [D] **AUTH-003**: The system shall support passkeys.\n",
+    );
+    fs::remove_file(dir.path().join("tests/login.rs")).unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["lost-links"], "base": "HEAD"}),
+    )
+    .await;
+    assert_eq!(v["warnings"], 1, "{v}");
+    let f = &v["findings"][0];
+    assert_eq!(f["check"], "lost-links", "{v}");
+    assert_eq!(f["spec"], "AUTH-001", "{v}");
+    assert_eq!(
+        f["message"],
+        "spec `AUTH-001` was implemented and cited at HEAD; it is now [ ] and nothing cites it"
+    );
+    assert_eq!(f["location"]["line"], 7, "{v}");
+
+    // Without base, nothing is compared.
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["lost-links"]}),
+    )
+    .await;
+    assert_eq!(v["total"], 0, "{v}");
+
+    let r = raw(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "base": "no-such-branch"}),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{r:?}");
+    let text = r.content.first().and_then(|c| c.as_text()).unwrap();
+    assert!(text.text.contains("unknown revision"), "{}", text.text);
+}
