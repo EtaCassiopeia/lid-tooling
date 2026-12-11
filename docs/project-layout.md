@@ -79,7 +79,7 @@ arrows:
 
 | Field | Required | Type | Meaning |
 |---|---|---|---|
-| `schema_version` | yes | integer | Must be `2`. Any other value stops every tool with an error. |
+| `schema_version` | yes | integer | `2`, or `1` for a project in LID 1.0/1.1's flat layout (see [Schema 1 projects](#schema-1-projects)). Any other value stops every tool with an error. |
 | `last_updated` | no | date (`YYYY-MM-DD`) | When the index was last reviewed. |
 | `taxonomy` | no | map of cluster name to segment list, or `standalone` | Groups segments into named clusters. Every listed segment must exist. `<cluster>: standalone` is a cluster of one segment, the one named like the cluster. See [Load errors and repairs](#load-errors-and-repairs). |
 | `arrows` | no | map of segment ID to segment | The segments. An index without it has none. |
@@ -282,7 +282,7 @@ A spec line matches `^- \[([ xD])\] \*\*(ID)\*\*: (.+)$`: it starts at column 1 
 | `[x]` | implemented | Needs at least one citation from a test (`coverage` warning). Citations from code do not count. |
 | `[D]` | deferred | Must not be cited from tests or code (`spec-status-counts` warning). |
 
-A line that is clearly meant as a spec but misses the form is not loaded and is reported as a `spec-id-format` error, so it is never dropped silently. Examples: an indented line, a `*` or `+` bullet, no space after `-`, `[X]` or another marker, a lowercase ID, `**AUTH-005:**` (colon inside the bold), no colon after the ID, extra spaces or no text after the colon, and an ID that is not a valid [spec ID](#spec-ids) (`**CORE-ABC**`). A bold label is taken as a meant spec only when it contains a digit and is all upper or all lower case, so task items such as `- [ ] **Follow-up**: …` or `- [x] **Phase-1**: …` are ordinary text.
+A line that is clearly meant as a spec but misses the form is not loaded and is reported as a `spec-id-format` error, so it is never dropped silently. Examples: an ID without the bold (`- [x] AUTH-001: …`), an indented line, a `*` or `+` bullet, no space after `-`, `[X]` or another marker, a lowercase ID, `**AUTH-005:**` (colon inside the bold), no colon after the ID, extra spaces or no text after the colon, and an ID that is not a valid [spec ID](#spec-ids) (`**CORE-ABC**`). A bold label is taken as a meant spec only when it contains a digit and is all upper or all lower case, so task items such as `- [ ] **Follow-up**: …` or `- [x] **Phase-1**: …` are ordinary text.
 
 Lines inside fenced code blocks (```` ``` ```` or `~~~`) and HTML comments (`<!-- … -->`) are examples or commented-out text: they are not loaded, checked or rewritten. A fence or comment that is never closed hides nothing.
 
@@ -310,7 +310,7 @@ The optional frontmatter `next: <n>` records the highest number issued so far pl
 ### LLD and implementing artifacts
 
 - `**LLD**: <path>` on its own line names the design doc the specs come from.
-- `**Implementing artifacts**:` on its own line starts a bullet list of files that implement the specs, relative to the project root. The list ends at the first line that is not a bullet or blank. `implementing-artifacts` reports paths that do not exist.
+- `**Implementing artifacts**:` on its own line starts a bullet list of files that implement the specs, relative to the project root. A bullet may be labelled and list several files in code spans (`- UI: `a.tsx`, `b.tsx``); each span that looks like a path is one file. The list ends at the first line that is not a bullet or blank. `implementing-artifacts` reports paths that do not exist.
 
 ### Spec IDs
 
@@ -516,7 +516,17 @@ LLDs record decisions in a `## Decisions & Alternatives` table. `lld-decisions` 
 
 | `schema_version` | Layout | Supported |
 |---|---|---|
-| 1 | `docs/specs/` and `docs/llds/`, flat | No. Migrate to version 2 with LID's `/update-lid`; the error says so. |
-| 2 | `docs/intent/` tree, as on this page | Yes |
+| 1 | `docs/specs/` and `docs/llds/`, flat (LID 1.0 and 1.1) | Yes: read and checked; see below |
+| 2 | `docs/intent/` tree, as on this page (LID 1.2 and later) | Yes |
 
 An unsupported version stops every tool with an error; there is no partial load.
+
+### Schema 1 projects
+
+A `schema_version: 1` index has the same fields as version 2 (without `parent` and `children`, which it does not use). What differs is where the intent documents are:
+
+- **Spec files:** every Markdown file under `docs/specs/`, with or without the `-specs` suffix, plus any other Markdown file an arrow doc lists under `### EARS`.
+- **Design docs:** every Markdown file under `docs/llds/`, plus any other an arrow doc lists under `### LLD`.
+- **`unmapped`:** `unmapped.docs.specs` and `unmapped.docs.llds` may list bare file names, as LID 1.1's schema does; they are read relative to `docs/specs/` and `docs/llds/`.
+
+Spec lines, IDs, citations, arrow docs and every check work as for version 2; checks about the `docs/intent/` tree (such as `path-coherent-prefix`) find nothing to report. Editing existing specs works too. Adding a segment, or creating a design doc for one, writes the version-2 tree, so `lid_add_segment` and `lid_append_to_design_doc` (for a segment with no design doc) refuse a version-1 project; migrate it with LID's `/update-lid` first.

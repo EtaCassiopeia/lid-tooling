@@ -15,7 +15,7 @@ check, what it verifies and how to fix what it reports.
 `lidc check` exits with status 1 when any finding is at or above `--fail-on`, which defaults to `error`. A project that
 cannot be loaded at all is not a finding. It stops the run with status 2: an `index.yaml` that is not valid YAML, that
 has the wrong shape (a field of the wrong type, an invalid segment ID, a segment without `detail:`, no
-`schema_version`), or whose `schema_version` is not `2`. The error names the line. An unknown or missing segment status
+`schema_version`), or whose `schema_version` is not `1` or `2`. The error names the line. An unknown or missing segment status
 and a malformed taxonomy cluster do not stop the run: the index loads and `schema` reports them, as it does an
 unusable [`settings`](project-layout.md#settings) entry. See
 [Exit codes](cli.md).
