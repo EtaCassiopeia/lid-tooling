@@ -1,6 +1,6 @@
 # Installation
 
-This page covers every way to install the LID tools: the editor extensions, the command-line tools (`lidc`, `lid-mcp`, `lid-lsp`) and the Orca plugin. Current version: 0.4.1.
+This page covers every way to install the LID tools: the editor extensions, the command-line tools (`lidc`, `lid-mcp`, `lid-lsp`) and the Orca plugin. Current version: 0.5.0.
 
 ## Which do I need
 
@@ -101,7 +101,7 @@ Three binaries:
     curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh | bash -s -- --mcp --lsp
 
     # a given version, into a directory you own
-    curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh | bash -s -- --version v0.4.1 --dir "$HOME/.local/bin"
+    curl -fsSL https://raw.githubusercontent.com/EtaCassiopeia/lid-tooling/main/install.sh | bash -s -- --version v0.5.0 --dir "$HOME/.local/bin"
     ```
 
     | Flag | Effect |
@@ -150,8 +150,8 @@ Three binaries:
     Each [release](https://github.com/EtaCassiopeia/lid-tooling/releases/latest) has an archive per platform with all three binaries, the README and the licenses: `lid-vX.Y.Z-<target-triple>.tar.gz` (`.zip` on Windows). For example:
 
     ```sh
-    tar -xzf lid-v0.4.1-aarch64-apple-darwin.tar.gz
-    sudo install lid-v0.4.1-aarch64-apple-darwin/lidc lid-v0.4.1-aarch64-apple-darwin/lid-mcp lid-v0.4.1-aarch64-apple-darwin/lid-lsp /usr/local/bin/
+    tar -xzf lid-v0.5.0-aarch64-apple-darwin.tar.gz
+    sudo install lid-v0.5.0-aarch64-apple-darwin/lidc lid-v0.5.0-aarch64-apple-darwin/lid-mcp lid-v0.5.0-aarch64-apple-darwin/lid-lsp /usr/local/bin/
     ```
 
     Each binary is also attached on its own as `lidc-<target-triple>`, `lid-mcp-<target-triple>` and `lid-lsp-<target-triple>` (with `.exe` on Windows). These are the files the install scripts download.
