@@ -71,6 +71,7 @@ async fn tools_list_returns_every_tool() {
             "lid_check",
             "lid_discover",
             "lid_find_spec_references",
+            "lid_fix",
             "lid_get_decision",
             "lid_get_segment",
             "lid_impact",

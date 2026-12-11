@@ -82,7 +82,7 @@ fn snapshot(root: &Path) -> Vec<(String, String)> {
 fn mcp_lists_its_tools_with_input_schemas() {
     let mut m = Mcp::start();
     let tools = m.tools();
-    assert_eq!(tools.len(), 20, "{tools:#?}");
+    assert_eq!(tools.len(), 21, "{tools:#?}");
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
 }
 

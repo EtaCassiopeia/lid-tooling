@@ -1,6 +1,7 @@
 pub mod check;
 pub mod discover;
 pub mod find_refs;
+pub mod fix;
 pub mod get_segment;
 pub mod impact;
 pub mod init;
