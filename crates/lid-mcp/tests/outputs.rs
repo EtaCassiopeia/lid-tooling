@@ -563,3 +563,57 @@ async fn check_with_a_base_reports_lost_links() {
     let text = r.content.first().and_then(|c| c.as_text()).unwrap();
     assert!(text.text.contains("unknown revision"), "{}", text.text);
 }
+
+// @spec MCP-068
+#[tokio::test]
+async fn check_with_results_reports_proven_coverage() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    write(
+        dir.path(),
+        "build/reports/junit.xml",
+        r#"<testsuite><testcase name="login" file="tests/login.rs"><failure/></testcase></testsuite>"#,
+    );
+    write(
+        dir.path(),
+        "build/reports/pass.xml",
+        r#"<testsuite><testcase name="login" file="tests/login.rs"/></testsuite>"#,
+    );
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["proven-coverage"], "results": ["build/**/*.xml"]}),
+    )
+    .await;
+    assert_eq!(v["errors"], 1, "{v}");
+    let f = &v["findings"][0];
+    assert_eq!(f["check"], "proven-coverage", "{v}");
+    assert_eq!(f["spec"], "AUTH-001", "{v}");
+    assert_eq!(
+        f["message"],
+        "spec `AUTH-001`: a test in tests/login.rs fails (login)"
+    );
+    assert_eq!(f["location"]["line"], 7, "{v}");
+
+    // A plain path; the passing run proves AUTH-001.
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["proven-coverage"], "results": ["build/reports/pass.xml"]}),
+    )
+    .await;
+    assert_eq!(v["total"], 0, "{v}");
+
+    for bad in ["build/*.json", "../outside.xml", "/etc/hosts", ".git/x.xml"] {
+        let r = raw(
+            &c,
+            "lid_check",
+            json!({"project_root": root, "results": [bad]}),
+        )
+        .await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {r:?}");
+    }
+}

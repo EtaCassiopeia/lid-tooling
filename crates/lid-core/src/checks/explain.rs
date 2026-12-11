@@ -20,7 +20,7 @@ pub struct Explanation {
 
 impl CheckId {
     /// Every check, in the order `docs/checks.md` lists them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Schema,
         Self::Dag,
         Self::ReferenceCoherence,
@@ -38,6 +38,7 @@ impl CheckId {
         Self::EarsLint,
         Self::CodeCoverage,
         Self::LostLinks,
+        Self::ProvenCoverage,
     ];
 
     /// What this check verifies, its severity and how to fix its findings.
@@ -182,6 +183,19 @@ accepts both changes, so without this one a lost link goes unnoticed. LID allows
 wanted, so these are warnings.\n\n\
 **Fix:** restore the `[x]` marker or the spec, and a citation, if the behaviour is still wanted. Otherwise accept the \
 removal, or record the warning in a baseline.",
+            ),
+            Self::ProvenCoverage => (
+                "error, warning",
+                "Every implemented, test-cited spec has a passing test in the test run's JUnit results",
+                "Runs only with `lidc check --results GLOB` or the `results` parameter of `lid_check`, which read the JUnit \
+XML reports a test run wrote. `coverage` accepts a spec once a test file cites it, though that test may be skipped, \
+never run, or failing. This check joins each `[x]` spec's test citations to the test cases reported for those files: \
+a case whose `file` attribute is the cited file's path, or a `/`-bounded suffix of it, or, without a `file`, whose \
+`classname` with `.` and `::` read as `/` ends the path without its extension. A failing case is an error. No matching \
+case, or only skipped ones, is a warning. A passing case and no failing one proves the spec. Specs no test cites are \
+left to `coverage`.\n\n\
+**Fix:** fix the failing test or the code it exercises; for a warning, make sure the citing tests run and that their \
+report is among the results.",
             ),
         };
         Explanation {

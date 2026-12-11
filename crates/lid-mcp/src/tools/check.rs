@@ -32,6 +32,14 @@ pub struct CheckInput {
     /// not changed. An unknown revision is an error.
     #[serde(default)]
     pub base: Option<String>,
+    /// Optional JUnit XML test results, as `lidc check --results` takes
+    /// them: paths or globs (`*`, `**`) relative to the project root and
+    /// inside it. Implemented specs whose citing tests fail are added as
+    /// `proven-coverage` errors, and those with no passing result as
+    /// warnings. A pattern matching no file, or a file that is not JUnit
+    /// XML, is an error.
+    #[serde(default)]
+    pub results: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,6 +121,7 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         }
         _ => None,
     };
+    let result_files = result_files(registry, &input.project_root, &input.results).await?;
     let root_path = repo.root.clone();
     let root = repo.root.to_string_lossy().into_owned();
     let base = input.base.filter(|b| !b.is_empty());
@@ -124,6 +133,11 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
                 McpToolError::InvalidInput(format!("base {rev}: {}", error_chain(&e)))
             })?;
             findings.extend(lost);
+        }
+        if !result_files.is_empty() {
+            let cases = lid_core::junit::read_results(&result_files)
+                .map_err(|e| McpToolError::InvalidInput(format!("results: {e}")))?;
+            findings.extend(lid_core::proven::proven_coverage(&repo, &cases));
         }
         Ok::<_, McpToolError>(findings)
     })
@@ -167,6 +181,31 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         findings: summaries,
     };
     serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
+}
+
+/// The files the `results` patterns name, sorted and without duplicates.
+async fn result_files(
+    registry: &RepoRegistry,
+    project_root: &str,
+    patterns: &[String],
+) -> Result<Vec<std::path::PathBuf>, ErrorData> {
+    let mut result_files = Vec::new();
+    for pattern in patterns {
+        let files = registry
+            .resolve_glob(project_root, pattern)
+            .await
+            .map_err(|e| match e {
+                McpToolError::Io(io) => {
+                    McpToolError::InvalidInput(format!("results {pattern}: {io}"))
+                }
+                other => other,
+            })
+            .map_err(ErrorData::from)?;
+        result_files.extend(files);
+    }
+    result_files.sort();
+    result_files.dedup();
+    Ok(result_files)
 }
 
 /// `e` and its sources, joined with `: `.

@@ -139,6 +139,13 @@ struct CheckArgs {
     /// repository is not changed.
     #[arg(long, value_name = "REV")]
     base: Option<String>,
+
+    /// Read these JUnit XML test results (a path or a glob with `*` and
+    /// `**`, relative to the working directory; repeatable) and report, as
+    /// `proven-coverage` findings, implemented specs whose citing tests
+    /// fail (error) or have no passing result (warning).
+    #[arg(long, value_name = "GLOB")]
+    results: Vec<String>,
 }
 
 #[derive(Args)]
@@ -409,6 +416,17 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
         let lost = lid_core::lost_links::lost_links_since(&repo, rev)
             .with_context(|| format!("comparing with --base {rev}"))?;
         findings.extend(lost);
+    }
+    if !args.results.is_empty() {
+        let cwd = std::env::current_dir().context("reading the working directory")?;
+        let mut files = Vec::new();
+        for pattern in &args.results {
+            files.extend(lid_core::junit::expand(&cwd, pattern).context("reading --results")?);
+        }
+        files.sort();
+        files.dedup();
+        let cases = lid_core::junit::read_results(&files).context("reading --results")?;
+        findings.extend(lid_core::proven::proven_coverage(&repo, &cases));
     }
 
     if let Some(path) = &args.write_baseline {

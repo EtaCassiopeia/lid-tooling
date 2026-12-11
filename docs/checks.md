@@ -1,6 +1,6 @@
 # Checks
 
-`lid-core` has seventeen checks: fourteen run by default, two [opt-in checks](#opt-in-checks) run only when a project asks for them, and [`lost-links`](#lost-links) runs only when you compare with a base revision. You get the same findings from every tool: `lidc check` in CI, the
+`lid-core` has eighteen checks: fourteen run by default, two [opt-in checks](#opt-in-checks) run only when a project asks for them, [`lost-links`](#lost-links) runs only when you compare with a base revision, and [`proven-coverage`](#proven-coverage) only when you pass test results. You get the same findings from every tool: `lidc check` in CI, the
 Problems panel and status bar in your editor, `lid_check` for agents, and the status item in Orca. This page lists each
 check, what it verifies and how to fix what it reports.
 
@@ -41,12 +41,13 @@ unusable [`settings`](project-layout.md#settings) entry. See
 | [`ears-lint`](#ears-lint) | warning | Spec lines are in an EARS form, state one obligation and avoid the project's imprecise terms |
 | [`code-coverage`](#code-coverage) | warning | Every implemented `[x]` spec is cited by code |
 | [`lost-links`](#lost-links) | warning | No implemented, cited spec lost its marker or its last citation since a base revision |
+| [`proven-coverage`](#proven-coverage) | error, warning | Every implemented, test-cited spec has a passing test in the test run's JUnit results |
 
 Run a subset with `lidc check --only coverage,reverse-orphan`, or pass `checks` to the `lid_check` MCP tool.
 
 `ears-lint` and `code-coverage` are opt-in: they run only when named in `--only`, the `checks` parameter or
 [`settings.checks`](project-layout.md#settings). `lost-links` runs only with `lidc check --base REV` or the `base`
-parameter of `lid_check`.
+parameter of `lid_check`, and `proven-coverage` only with `lidc check --results GLOB` or the `results` parameter.
 
 ## What each check guards
 
@@ -73,7 +74,7 @@ flowchart TB
     end
     subgraph CIT["tests and code"]
         direction LR
-        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn ~~~ code-coverage:::optin ~~~ lost-links:::optin
+        reverse-orphan:::err ~~~ coverage:::warn ~~~ spec-status-counts:::warn ~~~ code-coverage:::optin ~~~ lost-links:::optin ~~~ proven-coverage:::optin
     end
     IDX --> ARW --> LLD --> SPC
     CIT -- "cite with @spec" --> SPC
@@ -276,3 +277,20 @@ wanted, so these are warnings.
 
 **Fix:** restore the `[x]` marker or the spec, and a citation, if the behaviour is still wanted. Otherwise accept the
 removal, or record the warning in a baseline.
+
+## Checking test results
+
+A failing or unproven spec is reported at its spec line. See [Proving coverage with test results](cli.md#proving-coverage-with-test-results).
+
+### `proven-coverage`
+
+Runs only with `lidc check --results GLOB` or the `results` parameter of `lid_check`, which read the JUnit
+XML reports a test run wrote. `coverage` accepts a spec once a test file cites it, though that test may be skipped,
+never run, or failing. This check joins each `[x]` spec's test citations to the test cases reported for those files:
+a case whose `file` attribute is the cited file's path, or a `/`-bounded suffix of it, or, without a `file`, whose
+`classname` with `.` and `::` read as `/` ends the path without its extension. A failing case is an error. No matching
+case, or only skipped ones, is a warning. A passing case and no failing one proves the spec. Specs no test cites are
+left to `coverage`.
+
+**Fix:** fix the failing test or the code it exercises; for a warning, make sure the citing tests run and that their
+report is among the results.
