@@ -4,7 +4,10 @@
 //! Every directory under `LID_CORPUS` that holds a `docs/arrows/index.yaml`
 //! is a project. Hard failures (the test fails): a project lidc cannot load,
 //! surfaces that disagree, or query commands that disagree with their MCP
-//! twins. Differences between the reference model and lid-core are listed for
+//! twins. A project lidc refuses for its `schema_version` is skipped, as is
+//! one named in `LID_CORPUS/.lid-corpus-skip` (one `name  reason` per line,
+//! `#` comments): a known-malformed index. Any other load error is a
+//! regression. Differences between the reference model and lid-core are listed for
 //! triage, since real projects use inputs the model does not cover
 //! (`.gitignore`, arrow-doc `### Tests` / `### Code` declarations).
 //! The report goes to `target/corpus-report.md`.
@@ -89,6 +92,18 @@ fn real_projects_load_and_every_surface_agrees() {
         "# Corpus report\n\n| Project | Load | Segments | Specs | Citations | Findings (e/w/i) | Surfaces | Queries | Model diffs | Time |\n|---|---|---|---|---|---|---|---|---|---|\n",
     );
     let mut hard = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let known_skips: std::collections::BTreeMap<String, String> =
+        std::fs::read_to_string(Path::new(&dir).join(".lid-corpus-skip"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let (n, r) = l.split_once(char::is_whitespace).unwrap_or((l, "listed"));
+                (n.to_owned(), r.trim().to_owned())
+            })
+            .collect();
     let mut model_notes = String::new();
 
     for root in &roots {
@@ -101,6 +116,21 @@ fn real_projects_load_and_every_surface_agrees() {
         let fail = |what: String, hard: &mut Vec<String>| hard.push(format!("{name}: {what}"));
 
         let (code, check) = lidc_json(root, &["check"]);
+        let refusal = check["error"]["message"]
+            .as_str()
+            .filter(|_| code == Some(2));
+        if let Some(msg) = refusal {
+            let unsupported = msg.contains("schema_version") && msg.contains("is not supported");
+            if let Some(reason) = known_skips
+                .get(&name)
+                .cloned()
+                .or_else(|| unsupported.then(|| "unsupported schema_version".to_owned()))
+            {
+                skipped.push(format!("{name}: {reason}: {msg}"));
+                writeln!(report, "| {name} | skipped | | | | | | | | |").unwrap();
+                continue;
+            }
+        }
         if code == Some(2) || check.is_null() {
             let (_, err) = lidc_json(root, &["status"]);
             fail(format!("lidc cannot load it: {err}"), &mut hard);
@@ -252,6 +282,13 @@ fn real_projects_load_and_every_surface_agrees() {
             t.elapsed().as_secs_f64()
         )
         .unwrap();
+    }
+    report.push_str("\n## Skipped\n\n");
+    if skipped.is_empty() {
+        report.push_str("None.\n");
+    }
+    for sk in &skipped {
+        writeln!(report, "- {sk}").unwrap();
     }
     report.push_str("\n## Hard failures\n\n");
     if hard.is_empty() {
