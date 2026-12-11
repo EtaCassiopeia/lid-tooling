@@ -8,7 +8,9 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{LidError, Result};
-use crate::model::ArrowIndex;
+use serde_yaml_ng::Value;
+
+use crate::model::{ArrowIndex, IndexProblem, SegmentId};
 
 /// Load an [`ArrowIndex`] from a YAML file on disk.
 ///
@@ -30,10 +32,100 @@ pub fn load_from_path(path: &Path) -> Result<ArrowIndex> {
 /// # Errors
 /// Returns [`LidError::Yaml`] when the contents do not match the schema.
 pub fn load_from_str(content: &str, source_path: &Path) -> Result<ArrowIndex> {
-    serde_yaml_ng::from_str(super::strip_bom(content)).map_err(|source| LidError::Yaml {
+    let content = super::strip_bom(content);
+    let located = |source| LidError::Yaml {
         path: source_path.to_path_buf(),
         source: Box::new(source),
-    })
+    };
+    let mut value: Value = serde_yaml_ng::from_str(content).map_err(located)?;
+    let problems = repair(&mut value);
+    match serde_yaml_ng::from_value::<ArrowIndex>(value) {
+        Ok(mut index) => {
+            index.problems = problems;
+            Ok(index)
+        }
+        // Parse the text again for the error: it carries the line and column
+        // that a parse of the repaired value would lose.
+        Err(e) => Err(serde_yaml_ng::from_str::<ArrowIndex>(content)
+            .err()
+            .map_or_else(|| located(e), located)),
+    }
+}
+
+const STATUSES: [&str; 9] = [
+    "UNMAPPED", "MAPPED", "AUDITED", "OK", "PARTIAL", "BROKEN", "STALE", "OBSOLETE", "MERGED",
+];
+
+/// Repair what would otherwise refuse the whole index, recording each repair:
+///
+/// - `taxonomy.<cluster>: standalone` is a single-segment cluster (upstream
+///   LID's index schema) and becomes `[<cluster>]`;
+/// - any other taxonomy value that is not a list of names is dropped;
+/// - a segment's unknown or missing `status` is read as `UNMAPPED`.
+///
+/// Taxonomy is organisational only, and one bad status should not hide every
+/// other segment's findings.
+fn repair(value: &mut Value) -> Vec<IndexProblem> {
+    let mut problems = Vec::new();
+    let Some(root) = value.as_mapping_mut() else {
+        return problems;
+    };
+    if let Some(Value::Mapping(taxonomy)) = root.get_mut("taxonomy") {
+        let mut drop = Vec::new();
+        for (cluster, members) in taxonomy.iter_mut() {
+            let name = cluster.as_str().unwrap_or_default().to_owned();
+            match members {
+                Value::String(s) if s == "standalone" && SegmentId::parse(&name).is_ok() => {
+                    *members = Value::Sequence(vec![Value::String(name)]);
+                }
+                Value::Sequence(items)
+                    if items
+                        .iter()
+                        .all(|i| i.as_str().is_some_and(|s| SegmentId::parse(s).is_ok())) => {}
+                Value::Null => *members = Value::Sequence(Vec::new()),
+                _ => {
+                    problems.push(IndexProblem {
+                        key: format!("taxonomy.{name}"),
+                        message: format!(
+                            "taxonomy cluster `{name}` must be a list of segment IDs or `standalone`; it was ignored"
+                        ),
+                    });
+                    drop.push(cluster.clone());
+                }
+            }
+        }
+        for k in drop {
+            taxonomy.remove(&k);
+        }
+    }
+    if let Some(Value::Mapping(arrows)) = root.get_mut("arrows") {
+        for (seg, entry) in arrows.iter_mut() {
+            let name = seg.as_str().unwrap_or_default().to_owned();
+            let Value::Mapping(fields) = entry else {
+                continue;
+            };
+            let status = fields.get("status").cloned();
+            let message = match &status {
+                None | Some(Value::Null) => Some(format!(
+                    "segment `{name}` has no `status`; it was read as UNMAPPED"
+                )),
+                Some(Value::String(s)) if STATUSES.contains(&s.as_str()) => None,
+                Some(other) => Some(format!(
+                    "segment `{name}` has status `{}`, which is not one of {}; it was read as UNMAPPED",
+                    serde_yaml_ng::to_string(other).unwrap_or_default().trim(),
+                    STATUSES.join(", ")
+                )),
+            };
+            if let Some(message) = message {
+                fields.insert(Value::from("status"), Value::from("UNMAPPED"));
+                problems.push(IndexProblem {
+                    key: format!("arrows.{name}.status"),
+                    message,
+                });
+            }
+        }
+    }
+    problems
 }
 
 #[cfg(test)]
@@ -126,16 +218,51 @@ unmapped:
     }
 
     #[test]
-    fn invalid_status_returns_yaml_error() {
+    fn invalid_status_loads_as_unmapped_with_a_problem() {
         let bad = r"
 schema_version: 1
 arrows:
   auth:
     status: BOGUS
     detail: auth.md
+  billing:
+    detail: billing.md
 ";
-        let err = parse(bad).unwrap_err();
-        assert!(matches!(err, LidError::Yaml { .. }), "got {err:?}");
+        let idx = parse(bad).unwrap();
+        let auth = &idx.arrows[&SegmentId::parse("auth").unwrap()];
+        assert_eq!(auth.status, Status::Unmapped);
+        let keys: Vec<&str> = idx.problems.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["arrows.auth.status", "arrows.billing.status"]);
+        assert!(
+            idx.problems[0].message.contains("BOGUS"),
+            "{:?}",
+            idx.problems
+        );
+    }
+
+    #[test]
+    fn standalone_taxonomy_cluster_is_its_own_segment() {
+        let idx = parse(
+            "schema_version: 2\ntaxonomy:\n  core: [auth]\n  billing: standalone\n  bad: {x: 1}\n  Worse: standalone\narrows:\n  auth:\n    status: OK\n    detail: auth.md\n",
+        )
+        .unwrap();
+        assert_eq!(
+            idx.taxonomy["billing"],
+            vec![SegmentId::parse("billing").unwrap()]
+        );
+        assert_eq!(
+            idx.taxonomy["core"],
+            vec![SegmentId::parse("auth").unwrap()]
+        );
+        assert!(!idx.taxonomy.contains_key("bad") && !idx.taxonomy.contains_key("Worse"));
+        let keys: Vec<&str> = idx.problems.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["taxonomy.bad", "taxonomy.Worse"]);
+    }
+
+    #[test]
+    fn a_shape_error_keeps_its_line_number() {
+        let err = parse("schema_version: 2\narrows:\n  - auth\n").unwrap_err();
+        assert!(err.to_string().contains("line 3"), "{err}");
     }
 
     #[test]

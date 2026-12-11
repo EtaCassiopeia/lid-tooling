@@ -136,6 +136,7 @@ mod tests {
             root_hld: None,
             root: PathBuf::from("/fake/root"),
             index: ArrowIndex {
+                problems: Vec::new(),
                 schema_version: 2,
                 last_updated: None,
                 taxonomy: BTreeMap::new(),

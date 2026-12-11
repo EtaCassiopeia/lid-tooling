@@ -103,6 +103,7 @@ mod tests {
             root_hld: None,
             root,
             index: ArrowIndex {
+                problems: Vec::new(),
                 schema_version: 1,
                 last_updated: None,
                 taxonomy: BTreeMap::new(),

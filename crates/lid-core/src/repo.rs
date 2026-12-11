@@ -758,6 +758,7 @@ arrows:
             LidRepo {
                 root: PathBuf::from("/r"),
                 index: ArrowIndex {
+                    problems: Vec::new(),
                     schema_version: 2,
                     last_updated: None,
                     taxonomy: BTreeMap::new(),

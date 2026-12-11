@@ -38,7 +38,7 @@ use crate::model::{
 /// `SpecId::parse`.
 #[allow(clippy::expect_used)] // constant pattern; compilation is infallible
 static SPEC_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^- \[([ xD])\] \*\*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\*\*: (.+)$")
+    Regex::new(r"^- (?:\[(?P<m>[ xD])\]|`\[(?P<bm>[ xD])\]`) \*\*(?P<id>[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\*\*: (?P<text>.+)$")
         .expect("SPEC_LINE_RE compiles")
 });
 
@@ -122,10 +122,13 @@ pub struct SpecLineMatch {
     /// Byte range of the spec ID within the source line (without the
     /// surrounding `**`).
     pub id_byte_range: std::ops::Range<usize>,
-    /// Byte range of the one-character status marker inside `[ ]`. Always
-    /// `3..4`, since the line starts with `- [`; ASCII, so it is also the
-    /// UTF-16 range.
+    /// Byte range of the one-character status marker inside `[ ]`: `3..4`
+    /// for `- [x]`, `4..5` for ``- `[x]` ``. ASCII, so it is also the UTF-16
+    /// range.
     pub marker_byte_range: std::ops::Range<usize>,
+    /// The marker is written in backticks (``- `[x]` **ID**: ``), the form
+    /// upstream LID's own specs use. Rewrites keep it.
+    pub backticks: bool,
 }
 
 /// Parse a single line and return the spec it defines, if any.
@@ -137,10 +140,10 @@ pub struct SpecLineMatch {
 #[must_use]
 pub fn find_spec_line_match(line: &str) -> Option<SpecLineMatch> {
     let caps = SPEC_LINE_RE.captures(line)?;
-    let id_match = caps.get(2)?;
-    let marker = caps.get(1)?;
+    let id_match = caps.name("id")?;
+    let marker = marker_of(&caps)?;
     let id = SpecId::parse(id_match.as_str()).ok()?;
-    let status = match &caps[1] {
+    let status = match marker.as_str() {
         "x" => SpecStatus::Implemented,
         "D" => SpecStatus::Deferred,
         " " => SpecStatus::Open,
@@ -149,9 +152,10 @@ pub fn find_spec_line_match(line: &str) -> Option<SpecLineMatch> {
     Some(SpecLineMatch {
         id,
         status,
-        text: caps[3].to_owned(),
+        text: caps["text"].to_owned(),
         id_byte_range: id_match.start()..id_match.end(),
         marker_byte_range: marker.start()..marker.end(),
+        backticks: caps.name("bm").is_some(),
     })
 }
 
@@ -304,7 +308,7 @@ pub fn update_spec_status_in_text(
     new_status: SpecStatus,
 ) -> Option<String> {
     replace_definition_line(content, spec_id, |m| {
-        render_spec_line(&m.id, new_status, &m.text)
+        render_spec_line_as(&m.id, new_status, &m.text, m.backticks)
     })
 }
 
@@ -316,7 +320,7 @@ pub fn update_spec_status_in_text(
 #[must_use]
 pub fn update_spec_text_in_text(content: &str, spec_id: &SpecId, new_text: &str) -> Option<String> {
     replace_definition_line(content, spec_id, |m| {
-        render_spec_line(&m.id, m.status, new_text)
+        render_spec_line_as(&m.id, m.status, new_text, m.backticks)
     })
 }
 
@@ -324,7 +328,25 @@ pub fn update_spec_text_in_text(content: &str, spec_id: &SpecId, new_text: &str)
 /// The one format every tool writes.
 #[must_use]
 pub fn render_spec_line(id: &SpecId, status: SpecStatus, text: &str) -> String {
-    format!("- [{}] **{}**: {text}", status_marker(status), id.as_str())
+    render_spec_line_as(id, status, text, false)
+}
+
+/// [`render_spec_line`], with the marker in backticks (`` - `[x]` **ID**: ``)
+/// when `backticks`, so a rewrite keeps the form the file uses.
+#[must_use]
+pub fn render_spec_line_as(id: &SpecId, status: SpecStatus, text: &str, backticks: bool) -> String {
+    let marker = format!("[{}]", status_marker(status));
+    let marker = if backticks {
+        format!("`{marker}`")
+    } else {
+        marker
+    };
+    format!("- {marker} **{}**: {text}", id.as_str())
+}
+
+/// The status marker of a [`SPEC_LINE_RE`] match, in either form.
+fn marker_of<'h>(caps: &regex::Captures<'h>) -> Option<regex::Match<'h>> {
+    caps.name("m").or_else(|| caps.name("bm"))
 }
 
 /// How to append `line` as the last line of `content`: insert the returned
@@ -403,14 +425,14 @@ fn spec_line(
     line_no: usize,
     raw_line: &str,
 ) -> Result<SpecLine, MalformedSpecLine> {
-    let status = match &caps[1] {
-        "x" => SpecStatus::Implemented,
-        "D" => SpecStatus::Deferred,
-        " " => SpecStatus::Open,
+    let status = match marker_of(caps).map(|m| m.as_str()) {
+        Some("x") => SpecStatus::Implemented,
+        Some("D") => SpecStatus::Deferred,
+        Some(" ") => SpecStatus::Open,
         // Regex character class forbids any other value.
         _ => unreachable!("SPEC_LINE_RE constrains status marker to [ xD]"),
     };
-    let raw_id = &caps[2];
+    let raw_id = &caps["id"];
     let id = SpecId::parse(raw_id).map_err(|e| {
         let detail = match e {
             LidError::InvalidSpecId { reason, .. } => reason.to_owned(),
@@ -428,7 +450,7 @@ fn spec_line(
     Ok(SpecLine {
         id,
         status,
-        text: caps[3].to_owned(),
+        text: caps["text"].to_owned(),
         line: line_no,
     })
 }

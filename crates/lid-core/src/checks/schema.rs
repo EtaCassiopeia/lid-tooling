@@ -29,8 +29,35 @@ impl Check for SchemaCheck {
         CheckId::Schema
     }
 
-    #[allow(clippy::too_many_lines)] // The body is a flat list of specific cross-checks; splitting into helpers spreads the same logic across many tiny functions.
     fn run(&self, repo: &LidRepo) -> Vec<Finding> {
+        let index_yaml = repo.root.join("docs").join("arrows").join("index.yaml");
+        let mut repaired: Vec<Finding> = repo
+            .index
+            .problems
+            .iter()
+            .map(|p| Finding {
+                related: Vec::new(),
+                check: CheckId::Schema,
+                severity: Severity::Error,
+                category: Category::Schema,
+                message: p.message.clone(),
+                location: Some(Location {
+                    path: index_yaml.clone(),
+                    line: None,
+                }),
+                spec: None,
+                remediation: Some(format!("fix `{}` in docs/arrows/index.yaml", p.key)),
+            })
+            .collect();
+        repaired.extend(index_findings(repo));
+        repaired
+    }
+}
+
+/// The segment-reference and `detail:` rules.
+#[allow(clippy::too_many_lines)] // a flat list of specific cross-checks
+fn index_findings(repo: &LidRepo) -> Vec<Finding> {
+    {
         let known: BTreeSet<&SegmentId> = repo.index.arrows.keys().collect();
         let arrows_dir = repo.root.join("docs").join("arrows");
         let known_arrow_doc_files: BTreeSet<PathBuf> = repo
@@ -237,6 +264,7 @@ mod tests {
             root_hld: None,
             root,
             index: ArrowIndex {
+                problems: Vec::new(),
                 schema_version: 1,
                 last_updated: None,
                 taxonomy,

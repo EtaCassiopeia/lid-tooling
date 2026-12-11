@@ -234,7 +234,11 @@ async fn check_counts_each_severity() {
     fixture(dir.path());
     // An orphan citation (error), and AUTH-002, open but cited from code
     // (spec-status-counts warning). BILLING-001 is open and uncited: no finding.
-    write(dir.path(), "tests/ghost.rs", "// @spec AUTH-999\n");
+    write(
+        dir.path(),
+        "tests/ghost.rs",
+        "// @spec AUTH-999\n// @spec AUTH-998\n",
+    );
     let root = dir.path().to_string_lossy().into_owned();
     let c = connect().await;
     let v = ok(&c, "lid_check", json!({"project_root": root, "checks": ["reverse-orphan", "spec-status-counts", "arrow-doc-structure"]})).await;
@@ -249,7 +253,13 @@ async fn check_counts_each_severity() {
     assert_eq!(v["errors"].as_u64().unwrap() as usize, count("error"));
     assert_eq!(v["warnings"].as_u64().unwrap() as usize, count("warning"));
     assert_eq!(v["infos"].as_u64().unwrap() as usize, count("info"));
-    assert_eq!((count("error"), count("warning")), (1, 1), "{v}");
+    // Two errors and one warning, so a swapped severity filter shows.
+    assert_eq!((count("error"), count("warning")), (2, 1), "{v}");
+    assert_eq!(
+        (v["errors"].as_u64(), v["warnings"].as_u64()),
+        (Some(2), Some(1)),
+        "{v}"
+    );
     assert_eq!(
         v["total"].as_u64().unwrap() as usize,
         v["findings"].as_array().unwrap().len()
@@ -273,6 +283,16 @@ async fn writes_report_what_they_changed() {
     // Only AUTH-002 changed.
     assert!(text.contains("- [x] **AUTH-001**: The system shall log users in."));
 
+    // A spec in the second specs file: the lookup must pick the file that
+    // defines it, not the first one.
+    ok(&c, "lid_update_spec_text", json!({"project_root": root, "spec_id": "BILLING-001", "new_text": "The system shall bill monthly."})).await;
+    let billing =
+        fs::read_to_string(dir.path().join("docs/intent/billing/billing-specs.md")).unwrap();
+    assert!(
+        billing.contains("**BILLING-001**: The system shall bill monthly."),
+        "{billing}"
+    );
+
     let r = raw(
         &c,
         "lid_update_spec_text",
@@ -291,6 +311,8 @@ async fn writes_report_what_they_changed() {
         Some(true),
         "an empty prefix falls back to the derived one: {r:?}"
     );
+    let r = raw(&c, "lid_add_segment", json!({"project_root": root, "segment_id": "audit3", "status": "MAPPED", "detail": "audit3/overview.md", "blocks": [], "children": [], "parent": ""})).await;
+    assert_ne!(r.is_error, Some(true), "an empty parent means none: {r:?}");
 }
 
 #[tokio::test]
@@ -316,4 +338,36 @@ async fn init_reports_its_files() {
         .await;
         assert_eq!(r.is_error, Some(true), "segment {bad} accepted");
     }
+}
+
+#[tokio::test]
+async fn impact_and_check_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+    let v = ok(
+        &c,
+        "lid_impact",
+        json!({"project_root": root, "files": ["tests/login.rs", "nope.md"]}),
+    )
+    .await;
+    assert_eq!(v["specs"], json!(["AUTH-001"]));
+    assert_eq!(v["segments"], json!(["auth"]));
+    assert_eq!(v["dependents"], json!(["billing"]));
+    assert_eq!(v["unmapped"], json!(["nope.md"]));
+
+    let list = c.list_all_resources().await.unwrap();
+    assert_eq!(list.len(), lid_core::CheckId::ALL.len());
+    let read = c
+        .read_resource(rmcp::model::ReadResourceRequestParams::new(
+            "lid://checks/coverage",
+        ))
+        .await
+        .unwrap();
+    let rmcp::model::ResourceContents::TextResourceContents { text, .. } = &read.contents[0] else {
+        panic!("text expected")
+    };
+    assert!(text.starts_with("# `coverage`"), "{text}");
+    assert!(text.contains("**Fix:**"), "{text}");
 }
