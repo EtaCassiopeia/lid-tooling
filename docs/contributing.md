@@ -10,18 +10,21 @@ This page is for people working on lid-tooling itself: how the repository is lai
 | `crates/lid-cli` | `lidc`, the [command-line checker](cli.md). The package is `lid-cli`, the binary `lidc`. |
 | `crates/lid-lsp` | `lid-lsp`, the language server used by the editor extensions and the Intent Navigator. |
 | `crates/lid-mcp` | `lid-mcp`, the [MCP server](mcp.md). |
+| `crates/lid-conformance` | The conformance harness: a reference model, project generators, and drivers that check `lidc`, `lid-mcp` and `lid-lsp` against one contract. Not published. |
 | `extensions/vscode` | The [VS Code extension](vscode.md). |
 | `extensions/intellij` | The [IntelliJ plugin](intellij.md). |
 | `extensions/orca` | The [Orca plugin](orca.md). |
 | `extensions/navigator-ui` | The [Intent Navigator](navigator.md) page, shared by all three editor hosts. |
 | `extensions/test-fixtures` | The sample LID project the end-to-end suites open. |
-| `docs/` | This site. |
+| `docs/` | This site. `docs/arrows/` and `docs/intent/` are lid-tooling's own LID project, the agent-contract specs the harness tests; they are excluded from the site. |
+| `formal/lid-lsp` | A TLA+ model of `lid-lsp`'s reload (`LspReload.tla`) and its TLC configurations. |
+| `scripts/` | `hunt.sh` and `mutants-vs-harness.sh` (below), and `test-install.ps1`, the offline test of `install.ps1`. |
 
 [Architecture](architecture.md) explains how the parts fit together.
 
 ## Prerequisites
 
-- Rust stable, 1.85 or later (via [rustup](https://rustup.rs/)).
+- Rust stable, 1.88 or later (via [rustup](https://rustup.rs/)).
 - Node.js and npm for the extensions and the Navigator page. CI uses Node 24.
 - JDK 21 for the IntelliJ plugin.
 - Python 3 for the docs site.
@@ -37,6 +40,24 @@ cargo test --workspace
 ```
 
 Build the binaries with `cargo build --release`; they land in `target/release/`. To try a local `lid-mcp` in an MCP client, point the client's `command` at `target/release/lid-mcp`.
+
+### Conformance harness
+
+`crates/lid-conformance` runs as part of `cargo test --workspace`. Its tests spawn `lidc`, `lid-mcp` and `lid-lsp`, building them from the current sources first; set `LID_BIN_DIR` to test prebuilt binaries instead.
+
+```sh
+cargo test -p lid-conformance                 # contract, cross-surface, differential and state-machine tests
+cargo test -p lid-conformance -- --ignored --skip real_projects   # known gaps: each fails until its fix lands
+LID_CORPUS=<dir> cargo test -p lid-conformance --test corpus -- --ignored --nocapture
+```
+
+- `LID_CASES` (default 256) sets the number of generated projects for the differential test against the reference model, and `LID_SURFACE_CASES` the number for the tests that drive the binaries.
+- A test marked `#[ignore = "gap …"]` reproduces an open finding. When it starts passing, remove the `#[ignore]` and mark its spec `[x]`.
+- The corpus field test loads every project under `LID_CORPUS` (each directory with a `docs/arrows/index.yaml`). It fails when `lidc` cannot load a project, when the surfaces disagree, or when a query command disagrees with its MCP twin, and lists differences from the reference model for triage. The report is `target/corpus-report.md`.
+
+`scripts/hunt.sh` runs every layer and writes `target/hunt/report.md`: the must-pass tests, the known gaps, and `lidc check` on this repository. `scripts/hunt.sh --deep` uses more generated cases and adds [cargo-mutants](https://mutants.rs/) over the scope in `.cargo/mutants.toml` (the parser, the checks, the spec-ID logic, discovery and the MCP tools). `scripts/mutants-vs-harness.sh [missed.txt]` re-tests the mutants a first pass missed (default `mutants.out/missed.txt`) against the harness alone, to measure what it adds over each crate's own tests.
+
+`formal/lid-lsp/LspReload.tla` models `lid-lsp`'s live reload. Check it with TLC: `MC_fixed.cfg` and `MC_fixed5.cfg` model the code as it is and must pass; `MC_current.cfg` (the code before the fix) and `MC_mutant_no_gen_check.cfg` (the fix without its generation check) must report a violation; `tlc-current-counterexample.txt` is the trace TLC finds for the first.
 
 ## Navigator page
 

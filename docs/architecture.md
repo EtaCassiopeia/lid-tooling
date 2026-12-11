@@ -17,13 +17,19 @@ over it, each speaking a different protocol:
 | `lid-lsp` | binary | Language Server Protocol over stdio, plus the Navigator protocol | VS Code, IntelliJ IDEA (through LSP4IJ), Orca |
 | `lid-mcp` | binary | Model Context Protocol over stdio | AI coding agents |
 
-`lid-core` does four things:
+A fifth crate, `lid-conformance`, is not shipped: it is the test harness that checks the three binaries against one
+contract (see [below](#lid-conformance)).
+
+`lid-core` does five things:
 
 - **Discover and parse** the project: find `docs/arrows/index.yaml` by walking up from a directory, then load
   segments, arrow docs, design docs, spec files, decision docs and every citation in the source tree, respecting
   `.gitignore` and `.ignore`.
 - **Check** it: the fourteen [checks](checks.md), each a function from the loaded project to a list of findings.
 - **Build the graph** that the [Intent Navigator](navigator.md) draws.
+- **Answer queries**: specs by segment, prefix, status or ID, the citations of an ID, the next free ID, the specs and
+  segments a set of changed files touches, and what each check guards. `lidc specs`, `refs`, `next-id`, `impact` and
+  `explain` and their `lid-mcp` twins all call these.
 - **Edit** it: add segments and specs, change statuses and notes. Every edit is validated first, and `index.yaml` is
   rewritten in place so that its comments and formatting survive.
 
@@ -67,8 +73,11 @@ one loaded snapshot of the project.
 **Reloading.** The snapshot is rebuilt when a file is saved, and when the client reports a change to a watched file.
 `lid-lsp` asks the client to watch `**/*.md`, `**/index.yaml` and source files in Rust, TypeScript, JavaScript,
 Python, Go, Java and Scala. Bursts of changes are debounced: the reload runs 300 ms after the last one. Each reload
-runs every check and publishes the findings per file, for open and closed files alike. Open buffers are also checked as
-you type, for unknown citations, uncovered specs and out-of-date markers.
+runs every check and publishes the findings per file, for open and closed files alike. A finding that involves a second
+place, such as the first definition of a duplicated spec ID, carries it as the diagnostic's related information. Open
+buffers are also checked as you type, for unknown citations, uncovered specs and out-of-date markers. A reload that has
+been overtaken by a newer one is dropped, and the check, store and publish of a reload happen under one lock, so an
+older snapshot never replaces a newer one. `formal/lid-lsp/LspReload.tla` models this.
 
 **Language features.** Hover, go-to-definition, find references, rename, completion, workspace symbols, code lenses
 with citation counts, quick fixes, document links, outline symbols and semantic highlighting all work on spec IDs, in
@@ -90,11 +99,32 @@ show a web page and talk to a language server can host it. `extensions/navigator
 
 ## lid-mcp
 
-`lid-mcp` exposes the project to agents as [18 MCP tools](mcp.md): read the status, segments, specs and decisions,
-search, find citations, run the checks, and add or update segments and specs.
+`lid-mcp` exposes the project to agents as [20 MCP tools](mcp.md): read the status, segments, specs and decisions,
+search, find citations, get the next free spec ID, map changed files to the specs they touch, run the checks, and add
+or update segments and specs. Each check's explanation is also served as a `lid://checks/<id>` resource.
 
 Every tool call reads the project from disk, so files an agent edits with its own tools are seen by the next
 `lid_check`. [MCP server](mcp.md) has the details.
+
+## lid-conformance
+
+`lid-conformance` (`publish = false`) is a bug-finding harness. It runs under `cargo test --workspace` like any other
+crate.
+
+- `src/model.rs` is a reference model of the LID format and of seven checks (`lld-decisions`, `spec-id-format`,
+  `coverage`, `reverse-orphan`, `spec-status-counts`, `dag`, `path-coherent-prefix`), written from
+  [Project layout](project-layout.md) and [Checks](checks.md) without using `lid-core`'s parser, so that it is a
+  second, independent reading of the same rules.
+- `src/generate.rs` generates whole projects for property tests, including segment names that are prefixes of each
+  other, `blocks` cycles and near-miss spec lines.
+- `src/surfaces/` drives `lid-core`, `lidc`, `lid-mcp` and `lid-lsp` through their real interfaces and reduces what each
+  reports to one normalised form. It builds the binaries it spawns, or uses the ones in `LID_BIN_DIR`.
+
+The tests compare them: `differential_model` (model against `lid-core`), `cross_surface` (the same findings on every
+surface), `query_surfaces` (each `lidc` query command against its `lid-mcp` twin), `mcp_state_machine` (random
+sequences of `lid-mcp` writes and edits behind its back), and `agent_contract`, example tests of the contract in
+lid-tooling's own specs under `docs/intent/`. `corpus` is a field test on real projects, run only on request.
+[Development](contributing.md#conformance-harness) has the commands.
 
 ## The editor plugins
 
@@ -115,13 +145,16 @@ crates/
   lid-cli/         lidc
   lid-lsp/         the language server and the Navigator protocol
   lid-mcp/         the MCP server
+  lid-conformance/ the conformance harness: reference model, generators, surface drivers
 extensions/
   navigator-ui/    the Navigator page, shared by every host
   vscode/          the VS Code extension
   intellij/        the IntelliJ plugin
   orca/            the Orca plugin
   test-fixtures/   a small LID project used by the extension tests
-docs/              this site
+docs/              this site, plus lid-tooling's own LID project (docs/arrows/, docs/intent/)
+formal/            TLA+ models (lid-lsp's reload)
+scripts/           the bug-hunt and mutation-testing scripts, the install-script test
 ```
 
 [Development](contributing.md) covers building, testing and releasing.

@@ -137,7 +137,7 @@ Three binaries:
 
 === "Cargo"
 
-    Builds from source. Requires Rust 1.85 or later.
+    Builds from source. Requires Rust 1.88 or later.
 
     ```sh
     cargo install --git https://github.com/EtaCassiopeia/lid-tooling lid-cli lid-mcp lid-lsp
