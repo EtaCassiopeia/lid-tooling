@@ -44,6 +44,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- `proven-coverage` joins each test citation to its own test: the test the citation sits above (`fn`, `def`,
+  `it("…")`, …) and the JUnit cases naming it (`tests::NAME`, `NAME[param]`, …), so a failing test no longer fails
+  every spec cited in the same file. A citation above a group (`describe`, `mod`, `class`), or a test no case names,
+  counts the whole file as before, and a failure then says "matched by file".
 - **Breaking for JSON consumers:** `lidc check --json` and `lid_check` report finding paths (`location.path`,
   `related[].path`, and paths in `message`) relative to the project root instead of absolute, so
   reports no longer carry machine paths and diff across machines. `lid_check` still returns the absolute `root`.

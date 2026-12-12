@@ -203,7 +203,13 @@ removal, or record the warning in a baseline.",
 `settings.results`, which read the JUnit XML reports a test run wrote. `coverage` accepts a spec once a test file cites it, though that test may be skipped, \
 never run, or failing. This check joins each `[x]` spec's test citations to the test cases reported for those files: \
 a case whose `file` attribute is the cited file's path, or a `/`-bounded suffix of it, or, without a `file`, whose \
-`classname` with `.` and `::` read as `/` ends the path without its extension. A failing case is an error. No matching \
+`classname` with `.` and `::` read as `/` ends the path without its extension. Within a file, each citation is joined \
+to its own test where it can be: the test named on the citation's line or on the first line under it past attributes \
+and decorators (`fn`, `def`, `func`, `fun` or `void` NAME, or `it(\"…\")` / `test(\"…\")`); citations stacked on \
+consecutive lines share the test under the last. Its cases are those whose `name` is NAME, ends with it after `::`, \
+`.`, `/` or a space, or adds parameters (`NAME[1]`, `NAME()`, `NAME/sub`), keeping the shortest such names. When the \
+line is a group (`describe(`, `mod`, `class`) or no case names the test, every case of the file counts, and a failure \
+says \"matched by file\". A failing case is an error. No matching \
 case, or only skipped ones, is a warning. A passing case and no failing one proves the spec. Specs no test cites are \
 left to `coverage`.\n\n\
 **Fix:** fix the failing test or the code it exercises; for a warning, make sure the citing tests run and that their \

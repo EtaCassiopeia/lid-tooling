@@ -5,9 +5,20 @@
 //! joins each implemented spec's test citations to the test cases recorded
 //! for those files: a failing case is an error, no result (or only skipped
 //! ones) a warning, and a passing one proves the spec.
+//!
+//! A citation is joined to its own test where it can be: the test name on
+//! the header of the [test block](crate::stamp::test_block) under it (`fn`,
+//! `def`, `func`, `fun` or `void` NAME, or `it("…")` / `test("…")`), and the
+//! file's cases whose name is that name, ends with it (`tests::NAME`,
+//! `Class.NAME`, `describe NAME`), or adds parameters (`NAME[1]`, `NAME()`,
+//! `NAME/sub`). When no case names the test, every case of the file counts,
+//! and a failure says it was matched by file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::LidRepo;
 use crate::checks::{Category, CheckId, Finding, Location, Severity};
@@ -47,36 +58,143 @@ fn belongs_to(case: &TestCase, rel: &str) -> bool {
     path_suffix(&stem.to_string_lossy().replace('\\', "/"), &class)
 }
 
+static TEST_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)] // constant pattern
+    Regex::new(
+        r#"\b(?:fn|def|func|fun)\s+([A-Za-z_][A-Za-z0-9_]*)|\bvoid\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(|\b(?:it|test|specify)\s*\(\s*["'`]([^"'`]+)["'`]"#,
+    )
+    .expect("valid regex")
+});
+
+static GROUP: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)] // constant pattern
+    Regex::new(r"^\s*(?:(?:pub(?:\([^)]*\))?\s+)?(?:mod|impl|class|struct|object|trait)\b|(?:describe|context|suite)\s*[.(])")
+        .expect("valid regex")
+});
+
+/// The name of the test a citation sits above: the test header on the
+/// citation's own line or, past attributes and decorators, on the first
+/// line under it. A group (`describe(`, `mod`, `class`, …) names no single
+/// test, so the whole file counts for it.
+fn test_name(block: &[&str]) -> Option<String> {
+    let name = |l: &str| {
+        let c = TEST_NAME.captures(l)?;
+        c.iter()
+            .skip(1)
+            .flatten()
+            .next()
+            .map(|m| m.as_str().to_owned())
+    };
+    if let Some(n) = block.first().and_then(|l| name(l)) {
+        return Some(n);
+    }
+    let header = block
+        .iter()
+        .skip(1)
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty() && !l.starts_with("#[") && !l.starts_with('@'))?;
+    if GROUP.is_match(header) {
+        return None;
+    }
+    name(header)
+}
+
+/// Whether a JUnit case name (or its part before parameters) reports on the
+/// test called `test`.
+fn names_test(base: &str, test: &str) -> bool {
+    base.strip_prefix(test)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        || base
+            .strip_suffix(test)
+            .is_some_and(|head| head.ends_with([':', '.', ' ', '/']))
+}
+
+/// One test citation: its root-relative file, and the name of the test
+/// under it when one can be read.
+struct Cited {
+    rel: String,
+    test: Option<String>,
+}
+
+/// Every test citation, by spec, each file read once. Citations stacked on
+/// consecutive lines above one test all name that test.
+fn cited_tests(repo: &LidRepo) -> BTreeMap<&crate::model::SpecId, Vec<Cited>> {
+    let mut texts: BTreeMap<&Path, String> = BTreeMap::new();
+    let mut out: BTreeMap<&crate::model::SpecId, Vec<Cited>> = BTreeMap::new();
+    for c in repo
+        .citations
+        .iter()
+        .filter(|c| c.kind == CitationKind::Test)
+    {
+        let rel = c.file.strip_prefix(&repo.root).unwrap_or(&c.file);
+        // A file that cannot be read gives no test name: its citation is
+        // joined by file.
+        let text = texts
+            .entry(&c.file)
+            .or_insert_with(|| std::fs::read_to_string(repo.root.join(rel)).unwrap_or_default());
+        let lines: Vec<&str> = text.lines().collect();
+        let mut line = c.line;
+        while lines.get(line).is_some_and(|next| next.contains("@spec")) {
+            line += 1;
+        }
+        out.entry(&c.id).or_default().push(Cited {
+            rel: normalize(&rel.to_string_lossy()),
+            test: test_name(&crate::stamp::test_block(text, line)),
+        });
+    }
+    out
+}
+
+/// The cases in `in_file` that report on `test`: of those whose name names
+/// it, the ones with the shortest name, so `logs in` is not also matched by
+/// a sibling `user logs in`; parameterised runs share one length.
+fn cases_naming<'a>(in_file: &[&'a TestCase], test: &str) -> Vec<&'a TestCase> {
+    let base = |n: &'a str| n.split(['[', '(']).next().unwrap_or_default().trim_end();
+    let named: Vec<&TestCase> = in_file
+        .iter()
+        .copied()
+        .filter(|c| names_test(&c.name, test) || names_test(base(&c.name), test))
+        .collect();
+    let shortest = named.iter().map(|c| base(&c.name).len()).min();
+    named
+        .into_iter()
+        .filter(|c| Some(base(&c.name).len()) == shortest)
+        .collect()
+}
+
 /// The `proven-coverage` findings for `repo` given the test `cases` a run
 /// reported. Specs no test cites are left to `coverage`.
 #[must_use]
 pub fn proven_coverage(repo: &LidRepo, cases: &[TestCase]) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let all_cited = cited_tests(repo);
     for file in &repo.specs {
         for spec in &file.specs {
             if spec.status != SpecStatus::Implemented {
                 continue;
             }
-            let test_files: BTreeSet<String> = repo
-                .citations
-                .iter()
-                .filter(|c| c.kind == CitationKind::Test && c.id == spec.id)
-                .map(|c| {
-                    let rel = c.file.strip_prefix(&repo.root).unwrap_or(&c.file);
-                    normalize(&rel.to_string_lossy())
-                })
-                .collect();
-            if test_files.is_empty() {
+            let Some(cited) = all_cited.get(&spec.id) else {
                 continue;
-            }
+            };
+            let test_files: BTreeSet<&str> = cited.iter().map(|c| c.rel.as_str()).collect();
             let mut failed = None;
             let mut passed = false;
             let mut skipped = false;
-            for rel in &test_files {
-                for case in cases.iter().filter(|c| belongs_to(c, rel)) {
+            for c in cited {
+                let in_file: Vec<&TestCase> = cases
+                    .iter()
+                    .filter(|case| belongs_to(case, &c.rel))
+                    .collect();
+                let by_name = c
+                    .test
+                    .as_deref()
+                    .map(|t| cases_naming(&in_file, t))
+                    .unwrap_or_default();
+                let by_file = by_name.is_empty();
+                for case in if by_file { in_file } else { by_name } {
                     match case.outcome {
                         Outcome::Failed => {
-                            failed.get_or_insert((rel, &case.name));
+                            failed.get_or_insert((&c.rel, &case.name, by_file));
                         }
                         Outcome::Passed => passed = true,
                         Outcome::Skipped => skipped = true,
@@ -84,16 +202,17 @@ pub fn proven_coverage(repo: &LidRepo, cases: &[TestCase]) -> Vec<Finding> {
                 }
             }
             let id = &spec.id;
-            let (severity, message, remediation) = if let Some((rel, name)) = failed {
+            let (severity, message, remediation) = if let Some((rel, name, by_file)) = failed {
+                let how = if by_file { "; matched by file" } else { "" };
                 (
                     Severity::Error,
-                    format!("spec `{id}`: a test in {rel} fails ({name})"),
+                    format!("spec `{id}`: a test in {rel} fails ({name}{how})"),
                     format!("fix the failing test or the code it exercises; `{id}` is not proven"),
                 )
             } else if passed {
                 continue;
             } else {
-                let files = test_files.iter().cloned().collect::<Vec<_>>().join(", ");
+                let files = test_files.iter().copied().collect::<Vec<_>>().join(", ");
                 let why = if skipped {
                     "every matching test was skipped"
                 } else {
@@ -192,6 +311,118 @@ mod tests {
 
     use SpecStatus::Implemented;
 
+    #[test]
+    fn the_test_name_is_read_from_the_block_header() {
+        let name = test_name;
+        assert_eq!(
+            name(&["// @spec A-1", "#[test]", "fn logs_in() {"]).as_deref(),
+            Some("logs_in")
+        );
+        assert_eq!(
+            name(&["# @spec A-1", "@pytest.mark.slow", "def test_x(db):"]).as_deref(),
+            Some("test_x")
+        );
+        assert_eq!(
+            name(&["// @spec A-1", "it('logs in', () => {"]).as_deref(),
+            Some("logs in")
+        );
+        assert_eq!(
+            name(&["// @spec A-1", "test(`renders`, async () => {"]).as_deref(),
+            Some("renders")
+        );
+        assert_eq!(
+            name(&["// @spec A-1", "func TestLogin(t *testing.T) {"]).as_deref(),
+            Some("TestLogin")
+        );
+        assert_eq!(
+            name(&["// @spec A-1", "@Test", "void logsIn() {"]).as_deref(),
+            Some("logsIn")
+        );
+        assert_eq!(
+            name(&["// @spec A-1", "fun logsIn() {"]).as_deref(),
+            Some("logsIn")
+        );
+        assert_eq!(name(&["// @spec A-1", "const x = 1;"]), None);
+        assert_eq!(
+            name(&["fn logs_in() {} // @spec A-1"]).as_deref(),
+            Some("logs_in")
+        );
+        // A group names no single test, though a child below it does.
+        assert_eq!(
+            name(&[
+                "// @spec A-1",
+                "describe(\"auth\", () => {",
+                "  it(\"logs in\", () => {});"
+            ]),
+            None
+        );
+        assert_eq!(
+            name(&[
+                "// @spec A-1",
+                "#[cfg(test)]",
+                "mod tests {",
+                "    #[test]",
+                "    fn a() {}"
+            ]),
+            None
+        );
+        assert_eq!(
+            name(&["# @spec A-1", "class TestAuth:", "    def test_a(self):"]),
+            None
+        );
+        assert_eq!(
+            name(&["// @spec A-1", "const helper = 1;", "it(\"x\", () => {});"]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_case_names_a_test_by_suffix_or_with_parameters() {
+        let case = |name: &str| TestCase {
+            name: name.into(),
+            classname: None,
+            file: None,
+            outcome: Outcome::Passed,
+        };
+        let names = |all: &[&str], test: &str| -> Vec<String> {
+            let cases: Vec<TestCase> = all.iter().map(|n| case(n)).collect();
+            let refs: Vec<&TestCase> = cases.iter().collect();
+            cases_naming(&refs, test)
+                .into_iter()
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        for name in [
+            "logs_in",
+            "auth::tests::logs_in",
+            "AuthTest.logs_in",
+            "describe logs_in",
+            "logs_in[2-a]",
+            "logs_in()",
+            "logs_in/subcase",
+        ] {
+            assert_eq!(names(&[name], "logs_in"), [name], "{name}");
+        }
+        for name in ["logs_in_twice", "not_logs_in", "xlogs_in", "logs"] {
+            assert!(names(&[name], "logs_in").is_empty(), "{name}");
+        }
+        // A sibling whose title ends with this one's is not this test.
+        assert_eq!(
+            names(&["auth user logs in", "auth logs in"], "logs in"),
+            ["auth logs in"]
+        );
+        assert_eq!(
+            names(&["t[1]", "t[2]", "suite t"], "t"),
+            ["t[1]", "t[2]"],
+            "parameterised runs all count"
+        );
+        // A title with brackets of its own matches the whole case name.
+        assert_eq!(
+            names(&["returns [] when empty"], "returns [] when empty").len(),
+            1
+        );
+    }
+
     fn one(cases: &[TestCase]) -> Vec<(Severity, String)> {
         let r = repo(
             &[("AUTH-001", Implemented)],
@@ -240,7 +471,8 @@ mod tests {
             got,
             [(
                 Severity::Error,
-                "spec `AUTH-001`: a test in tests/test_auth.py fails (t)".to_owned()
+                "spec `AUTH-001`: a test in tests/test_auth.py fails (t; matched by file)"
+                    .to_owned()
             )]
         );
     }
