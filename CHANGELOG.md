@@ -57,6 +57,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- In a `schema_version: 1` project, `lidc impact` and `lid_impact` map a design doc under `docs/llds/` or a specs file
+  without the `-specs` suffix to the segment whose arrow doc lists it under `### LLD` or `### EARS`, instead of
+  reporting it unmapped.
 - An arrow-doc reference with a note after a bare path (`docs/high-level-design.md (System Design)`) resolves to
   the path, instead of being reported as missing by `reference-coherence`.
 - A spec line whose ID is not in bold (`- [x] AUTH-001: …`) is reported by `spec-id-format`, instead of being dropped

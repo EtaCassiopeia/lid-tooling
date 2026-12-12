@@ -180,9 +180,29 @@ impl LidRepo {
         Ok((id, file))
     }
 
-    /// The registered segment a `<segment>-specs.md` or `<segment>-design.md`
-    /// file belongs to, by its file name.
+    /// The registered segment a specs file or design doc belongs to: in the
+    /// `docs/intent/` tree, by its `<segment>-specs.md` or `<segment>-design.md`
+    /// file name; in the flat layout, the segment whose arrow doc lists it
+    /// under `### EARS` or `### LLD`.
     fn segment_of_intent_file(&self, path: &Path, suffix: &str) -> Option<SegmentId> {
+        if self.layout() == crate::repo::Layout::Flat {
+            let file = self.absolute(path);
+            let arrows = self.root.join("docs").join("arrows");
+            return self.index.arrows.iter().find_map(|(id, seg)| {
+                let doc_path = arrows.join(&seg.detail);
+                let doc = self
+                    .arrow_docs
+                    .iter()
+                    .find(|d| self.absolute(&d.path) == doc_path)?;
+                doc.references
+                    .ears
+                    .iter()
+                    .chain(&doc.references.lld)
+                    .filter_map(|raw| crate::parse::markdown::arrow_ref_path(raw))
+                    .any(|rel| self.root.join(rel) == file)
+                    .then(|| id.clone())
+            });
+        }
         let stem = path.file_name()?.to_str()?.strip_suffix(suffix)?;
         self.index
             .arrows

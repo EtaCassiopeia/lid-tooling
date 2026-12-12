@@ -257,3 +257,62 @@ fn impact_of_an_undefined_citation_lists_the_spec_without_a_segment() {
     assert!(imp.segments.is_empty());
     assert_eq!(imp.unmapped, Vec::<PathBuf>::new());
 }
+
+// @spec CLI-016
+#[test]
+fn impact_in_a_schema_1_project_finds_segments_through_arrow_docs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "docs/arrows/index.yaml",
+        "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n    blocks: [billing]\n  billing:\n    status: MAPPED\n    detail: billing.md\n",
+    );
+    write(
+        root,
+        "docs/arrows/auth.md",
+        "# auth\n\n## References\n\n### LLD\n- docs/llds/auth.md (the design)\n\n### EARS\n- `docs/specs/login.md`\n",
+    );
+    write(root, "docs/arrows/billing.md", "# billing\n");
+    write(root, "docs/llds/auth.md", "# Auth design\n");
+    write(
+        root,
+        "docs/specs/login.md",
+        "# login\n\n- [x] **AUTH-001**: The system shall log in.\n",
+    );
+    write(root, "docs/specs/stray.md", "# stray\n");
+    let repo = LidRepo::discover(root).unwrap();
+    let imp = repo.impact(
+        &[
+            PathBuf::from("docs/llds/auth.md"),
+            PathBuf::from("docs/specs/login.md"),
+            PathBuf::from("docs/specs/stray.md"),
+        ],
+        false,
+    );
+    let per: Vec<(String, Vec<String>)> = imp
+        .files
+        .iter()
+        .map(|f| {
+            (
+                f.path.display().to_string(),
+                f.segments.iter().map(ToString::to_string).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        per,
+        [
+            ("docs/llds/auth.md".into(), vec!["auth".into()]),
+            ("docs/specs/login.md".into(), vec!["auth".into()]),
+        ]
+    );
+    assert_eq!(imp.unmapped, [PathBuf::from("docs/specs/stray.md")]);
+    assert_eq!(
+        imp.dependents
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["billing"]
+    );
+}
