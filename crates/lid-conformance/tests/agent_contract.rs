@@ -222,6 +222,63 @@ fn mcp_check_reports_discovered_root() {
     );
 }
 
+// @spec XS-010
+// @spec XS-011
+#[test]
+fn check_json_has_root_relative_paths_and_stable_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    with_findings(dir.path());
+    let mut m = Mcp::start();
+    let mut both = || {
+        let cli_v = cli::check_json(dir.path());
+        let mcp_v = m
+            .call("lid_check", &json!({"project_root": dir.path()}))
+            .json();
+        (cli_v["findings"].clone(), mcp_v["findings"].clone())
+    };
+    let orphan = |findings: &Value| {
+        findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["check"] == "reverse-orphan")
+            .cloned()
+            .unwrap()
+    };
+    let (cli_f, mcp_f) = both();
+    let canonical = dir.path().canonicalize().unwrap();
+    for findings in [&cli_f, &mcp_f] {
+        let text = findings.to_string();
+        for root in [dir.path(), canonical.as_path()] {
+            assert!(!text.contains(root.to_str().unwrap()), "{text}");
+        }
+        assert_eq!(orphan(findings)["location"]["path"], "tests/t.rs");
+    }
+    let id_list = |findings: &Value| {
+        let mut ids: Vec<String> = findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(id_list(&cli_f), id_list(&mcp_f));
+    let id = orphan(&cli_f)["id"].clone();
+
+    write(dir.path(), "tests/t.rs", "\n\n\n\n// @spec TASK-999\n");
+    let (cli_moved, mcp_moved) = both();
+    for moved in [orphan(&cli_moved), orphan(&mcp_moved)] {
+        assert_eq!(moved["location"]["line"], 5, "{moved}");
+        assert_eq!(moved["id"], id, "{moved}");
+    }
+
+    write(dir.path(), "tests/t.rs", "\n\n// @spec TASK-998\n");
+    let (other, _) = both();
+    assert_ne!(orphan(&other)["id"], id);
+}
+
 // ── MCP: file tools stay inside the project ───────────────────────────
 
 // @spec MCP-030

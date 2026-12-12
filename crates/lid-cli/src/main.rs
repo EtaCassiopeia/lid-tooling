@@ -474,12 +474,13 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
     let mut summary = None;
     // An explicit --baseline is read from the working directory; the
     // project's settings.baseline from the project root.
+    // `shown` is the path as given, so the report carries no root.
     let baseline_path = match (&args.baseline, args.no_baseline) {
-        (Some(path), _) => Some(path.clone()),
-        (None, false) => settings.baseline.map(|p| repo.root.join(p)),
+        (Some(path), _) => Some((path.clone(), path.clone())),
+        (None, false) => settings.baseline.map(|p| (repo.root.join(&p), p)),
         (None, true) => None,
     };
-    if let Some(path) = &baseline_path {
+    if let Some((path, shown)) = &baseline_path {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading baseline {}", path.display()))?;
         let baseline = Baseline::parse(&text)
@@ -487,15 +488,15 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
         let split = baseline.split(findings, &repo.root);
         findings = split.new;
         summary = Some(json::BaselineSummary {
-            path: path.clone(),
+            path: shown.clone(),
             baselined: split.baselined,
             resolved: split.resolved,
         });
     }
 
     if as_json {
-        let rendered =
-            json::render(&findings, summary.as_ref()).context("rendering JSON report")?;
+        let rendered = json::render(&findings, &repo.root, summary.as_ref())
+            .context("rendering JSON report")?;
         println!("{rendered}");
     } else {
         let opts = RenderOptions::from_stdout();
@@ -541,7 +542,7 @@ fn cmd_fix(root: Option<&Path>, as_json: bool, args: &FixArgs) -> Result<ExitCod
                 serde_json::json!({
                     "check": f.check.as_str(),
                     "spec": f.spec.as_str(),
-                    "path": f.path,
+                    "path": f.path.to_string_lossy().replace('\\', "/"),
                     "line": f.line,
                     "from": fix::status_word(f.from),
                     "to": fix::status_word(f.to),

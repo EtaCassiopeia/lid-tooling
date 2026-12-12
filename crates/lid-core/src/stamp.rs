@@ -394,10 +394,11 @@ pub fn hash(text: &str, blocks: &[(String, String)]) -> String {
         h.write(b"\0");
         h.write(block.as_bytes());
     }
-    format!("{:016x}", h.0)
+    h.hex()
 }
 
-struct Fnv1a(u64);
+/// 64-bit FNV-1a: stable across releases and platforms, unlike `std`'s hasher.
+pub(crate) struct Fnv1a(u64);
 
 impl Default for Fnv1a {
     fn default() -> Self {
@@ -406,11 +407,15 @@ impl Default for Fnv1a {
 }
 
 impl Fnv1a {
-    fn write(&mut self, bytes: &[u8]) {
+    pub(crate) fn write(&mut self, bytes: &[u8]) {
         for b in bytes {
             self.0 ^= u64::from(*b);
             self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
         }
+    }
+
+    pub(crate) fn hex(&self) -> String {
+        format!("{:016x}", self.0)
     }
 }
 

@@ -15,3 +15,5 @@ prefix: XS
 - [x] **XS-007**: The lidc --json refs output shall list the same citations as lid_find_spec_references for every spec ID.
 - [x] **XS-008**: When a spec ID is defined twice, lidc --json check, lid_check and lid-lsp shall each give the duplicate finding the first definition as a related location.
 - [x] **XS-009**: Where index.yaml sets settings.checks or settings.baseline, lidc check, lid_check and lid-lsp shall report the same findings: those of the listed checks that the baseline does not record.
+- [x] **XS-010**: The lidc --json check and lid_check outputs shall give every finding path relative to the project root, `/`-separated.
+- [x] **XS-011**: The lidc --json check and lid_check outputs shall give every finding the same id, one that stays the same when the finding moves to another line and differs for a finding about another spec.
