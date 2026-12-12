@@ -46,7 +46,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use lid_core::checks::Finding;
+use lid_core::checks::{CheckId, Finding};
 use lid_core::{DocStore, LidError, LidRepo};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 use tower_lsp::jsonrpc::{Error, Result};
@@ -159,7 +159,61 @@ fn load(start: &Path) -> Load {
 /// say `/var/...` where the root is `/private/var/...`).
 fn canonical_path(uri: &Url) -> Option<PathBuf> {
     let path = uri.to_file_path().ok()?;
-    Some(std::fs::canonicalize(&path).unwrap_or(path))
+    // A file not yet saved: resolve its folder, which may exist.
+    let canonical = std::fs::canonicalize(&path).ok().or_else(|| {
+        let dir = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(dir.join(path.file_name()?))
+    });
+    Some(canonical.unwrap_or(path))
+}
+
+/// Whether an edit of the file at `path` can change `staleness`: the
+/// stamps file, a spec file, or a test file.
+fn affects_staleness(repo: &LidRepo, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(&repo.root) else {
+        return false;
+    };
+    rel == Path::new(lid_core::stamp::STAMPS_PATH)
+        || repo.specs.iter().any(|f| repo.root.join(&f.path) == path)
+        || lid_core::parse::source::PathClassifier::from_arrow_docs(&repo.arrow_docs).classify(rel)
+            == lid_core::model::CitationKind::Test
+}
+
+/// The `staleness` diagnostics of `repo` with every open buffer of `store`
+/// read in place of its file, as the last load's would be: none when the
+/// project's settings leave the check out, less what the baseline records.
+fn live_staleness(repo: &LidRepo, store: &DocStore) -> WorkspaceMap {
+    if !lid_core::settings::runs_by_default(repo, CheckId::Staleness) {
+        return WorkspaceMap::new();
+    }
+    let buffers: lid_core::stamp::Buffers = store
+        .snapshot_all()
+        .iter()
+        .filter_map(|doc| {
+            let path = canonical_path(&Url::parse(&doc.uri).ok()?)?;
+            Some((path, doc.text.as_str().to_owned()))
+        })
+        .collect();
+    let mut findings = lid_core::stamp::staleness_with(repo, &buffers);
+    if let Some(path) = repo.settings().baseline
+        && let Ok(split) = lid_core::settings::split_by_baseline(repo, findings.clone(), &path)
+    {
+        findings = split.new;
+    }
+    wsd::group_findings(&repo.root, &findings)
+}
+
+/// `workspace` with its `staleness` entries replaced by `live`.
+fn with_live(
+    workspace: &[WorkspaceDiagnostic],
+    live: Option<&Vec<WorkspaceDiagnostic>>,
+) -> Vec<WorkspaceDiagnostic> {
+    workspace
+        .iter()
+        .filter(|w| w.check != Some(CheckId::Staleness))
+        .chain(live.into_iter().flatten())
+        .cloned()
+        .collect()
 }
 
 /// The per-buffer producers' diagnostics for the open buffer `text`.
@@ -230,6 +284,10 @@ pub struct State {
     last_summary: Mutex<Option<CheckSummaryParams>>,
     /// The full check suite's diagnostics from the last load, by file.
     workspace_diags: RwLock<WorkspaceMap>,
+    /// The `staleness` diagnostics computed from the open buffers, which
+    /// replace the last load's: a stamped spec or its test block edited and
+    /// not yet saved shows as stale, and undoing the edit clears it.
+    live_staleness: RwLock<WorkspaceMap>,
     /// Bumped by every reload request; a reload only applies its result
     /// while it is still the latest.
     reload_gen: AtomicU64,
@@ -283,6 +341,7 @@ impl State {
             code_lens_refresh: AtomicBool::new(false),
             check_summary: AtomicBool::new(false),
             last_summary: Mutex::new(None),
+            live_staleness: RwLock::new(WorkspaceMap::new()),
             workspace_diags: RwLock::new(WorkspaceMap::new()),
             reload_gen: AtomicU64::new(0),
             publish_lock: Mutex::new(()),
@@ -554,14 +613,99 @@ impl State {
             return;
         };
         let _publishing = self.publish_lock.lock().await;
+        // A reload may have landed while this waited for the lock.
+        let repo = self.repo.read().await.clone().unwrap_or(repo);
         let Some(doc) = self.store.get(uri.as_str()) else {
             return;
         };
         let buffer = buffer_diagnostics(&repo, &uri, &doc.text);
-        let workspace = self.workspace_entries(&uri).await;
+        let path = canonical_path(&uri);
+        let live = if path.as_deref().is_some_and(|p| affects_staleness(&repo, p)) {
+            self.refresh_live(&repo, path.as_deref()).await
+        } else {
+            self.live_staleness.read().await.clone()
+        };
+        let workspace = with_live(
+            &self.workspace_entries(&uri).await,
+            path.as_ref().and_then(|p| live.get(p)),
+        );
         self.client
             .publish_diagnostics(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
             .await;
+    }
+
+    /// Recompute the live staleness from the open buffers and republish
+    /// every file but `skip` whose live staleness changed: an edit in one
+    /// file can make a stamped spec in another stale, or fresh again. The
+    /// caller holds `publish_lock`.
+    async fn refresh_live(&self, repo: &LidRepo, skip: Option<&Path>) -> WorkspaceMap {
+        let live = self.current_live(repo).await;
+        let old = std::mem::replace(&mut *self.live_staleness.write().await, live.clone());
+        let changed: BTreeSet<&PathBuf> = old
+            .keys()
+            .chain(live.keys())
+            .filter(|p| old.get(*p) != live.get(*p) && Some(p.as_path()) != skip)
+            .collect();
+        for p in changed {
+            self.publish_path(repo, p, live.get(p)).await;
+        }
+        live
+    }
+
+    /// The live staleness of `repo` and the open buffers; none while the
+    /// project fails to load, whose one `load` error replaces every finding.
+    async fn current_live(&self, repo: &LidRepo) -> WorkspaceMap {
+        if self.last_load_error.lock().await.is_some() {
+            return WorkspaceMap::new();
+        }
+        live_staleness(repo, &self.store)
+    }
+
+    /// Publish the file at `path` with its stored workspace diagnostics, its
+    /// `live` staleness and, when it is open, its buffer diagnostics.
+    async fn publish_path(
+        &self,
+        repo: &LidRepo,
+        path: &Path,
+        live: Option<&Vec<WorkspaceDiagnostic>>,
+    ) {
+        let Some(uri) = self.client_uri(path) else {
+            return;
+        };
+        let stored = self
+            .workspace_diags
+            .read()
+            .await
+            .get(path)
+            .cloned()
+            .unwrap_or_default();
+        let workspace = with_live(&stored, live);
+        let open = self.store.snapshot_all().into_iter().find(|d| {
+            Url::parse(&d.uri)
+                .ok()
+                .as_ref()
+                .and_then(canonical_path)
+                .as_deref()
+                == Some(path)
+        });
+        match open {
+            Some(doc) => {
+                let uri = Url::parse(&doc.uri).unwrap_or(uri);
+                let buffer = buffer_diagnostics(repo, &uri, &doc.text);
+                self.client
+                    .publish_diagnostics(
+                        uri,
+                        wsd::merge(&workspace, Some(buffer)),
+                        Some(doc.version),
+                    )
+                    .await;
+            }
+            None => {
+                self.client
+                    .publish_diagnostics(uri, wsd::merge(&workspace, None), None)
+                    .await;
+            }
+        }
     }
 
     /// Store `map` as the workspace diagnostics and publish every file
@@ -589,34 +733,46 @@ impl State {
             std::mem::replace(&mut *stored, map.clone())
         };
         let repo = self.repo.read().await.clone();
+        let live = match repo.as_deref() {
+            Some(r) => self.current_live(r).await,
+            None => WorkspaceMap::new(),
+        };
+        let old_live = std::mem::replace(&mut *self.live_staleness.write().await, live.clone());
         let mut published = BTreeSet::new();
         for doc in self.store.snapshot_all() {
             let Ok(uri) = Url::parse(&doc.uri) else {
                 continue;
             };
             let path = canonical_path(&uri);
-            let workspace = path
-                .as_ref()
-                .and_then(|p| map.get(p))
-                .map_or(&[][..], Vec::as_slice);
+            let workspace = with_live(
+                path.as_ref()
+                    .and_then(|p| map.get(p))
+                    .map_or(&[][..], Vec::as_slice),
+                path.as_ref().and_then(|p| live.get(p)),
+            );
             let buffer = repo
                 .as_deref()
                 .map(|r| buffer_diagnostics(r, &uri, &doc.text));
             self.client
-                .publish_diagnostics(uri, wsd::merge(workspace, buffer), Some(doc.version))
+                .publish_diagnostics(uri, wsd::merge(&workspace, buffer), Some(doc.version))
                 .await;
             published.extend(path);
         }
-        for path in old.keys().chain(map.keys()) {
+        for path in old
+            .keys()
+            .chain(map.keys())
+            .chain(old_live.keys())
+            .chain(live.keys())
+        {
             if !published.insert(path.clone()) {
                 continue;
             }
             let Some(uri) = self.client_uri(path) else {
                 continue;
             };
-            let workspace = map.get(path).map_or(&[][..], Vec::as_slice);
+            let workspace = with_live(map.get(path).map_or(&[][..], Vec::as_slice), live.get(path));
             self.client
-                .publish_diagnostics(uri, wsd::merge(workspace, None), None)
+                .publish_diagnostics(uri, wsd::merge(&workspace, None), None)
                 .await;
         }
         self.send_summary(summary).await;
@@ -864,7 +1020,16 @@ impl LanguageServer for LidServer {
         // Back to the saved file's workspace findings, the buffer-owned
         // checks included.
         let _publishing = self.publish_lock.lock().await;
-        let workspace = self.workspace_entries(&uri).await;
+        let path = canonical_path(&uri);
+        let repo = self.repo.read().await.clone();
+        let live = match &repo {
+            Some(r) => self.refresh_live(r, path.as_deref()).await,
+            None => WorkspaceMap::new(),
+        };
+        let workspace = with_live(
+            &self.workspace_entries(&uri).await,
+            path.as_ref().and_then(|p| live.get(p)),
+        );
         self.client
             .publish_diagnostics(uri, wsd::merge(&workspace, None), None)
             .await;
