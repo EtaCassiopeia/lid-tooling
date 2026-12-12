@@ -402,7 +402,7 @@ Exit 2 covers:
 - no `docs/arrows/index.yaml` at or above `--root`;
 - a `schema_version` other than `1` or `2`;
 - a file that cannot be read, or invalid YAML;
-- an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line;
+- an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line and, for the common shapes (`arrows` as a list, no `schema_version`, an invalid segment ID, a segment without `detail`), says what LID expects ([Load errors](project-layout.md#load-errors-and-repairs));
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
 - a `--baseline` file that cannot be read or is not a version 1 baseline;
 - a `--base` revision that does not name a commit or has no LID project at the same path, a project outside a git repository, or `git` not on PATH;

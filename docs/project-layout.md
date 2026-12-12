@@ -114,7 +114,9 @@ A segment ID is lowercase kebab-case: it starts with a letter, contains only `a-
 The tools refuse the whole index, with an error that names the line, when it is not valid YAML or does not have the
 shape on this page: a field of the wrong type, an invalid segment ID (as a key under `arrows` or in `parent`,
 `children`, `blocks`, `blockedBy` or `merged_into`), a segment without `detail`, a date that is not `YYYY-MM-DD`, a
-malformed `audited_sha`, or no `schema_version`.
+malformed `audited_sha`, or no `schema_version`. For the shapes other tools write, the error also says what LID
+expects: `arrows` as a list of `- id:` entries instead of a map keyed by segment ID, no `schema_version` (and
+`segments:` in place of `arrows:`), an upper-case or otherwise invalid segment ID, or a segment without `detail`.
 
 Some entries are repaired instead, so the rest of the project still loads, and each repair is a `schema` error:
 

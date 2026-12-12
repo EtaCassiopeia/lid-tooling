@@ -36,17 +36,84 @@ pub fn load_from_str(content: &str, source_path: &Path) -> Result<ArrowIndex> {
     let located = |source| LidError::Yaml {
         path: source_path.to_path_buf(),
         source: Box::new(source),
+        hint: None,
     };
     let mut value: Value = serde_yaml_ng::from_str(content).map_err(located)?;
     let problems = repair(&mut value);
     // The data comes from the text: a parsed `Value` would turn an unquoted
     // `audited_sha: 8527123` into a number, and lose the error's line.
-    let mut index: ArrowIndex = serde_yaml_ng::from_str(content).map_err(located)?;
+    let mut index: ArrowIndex =
+        serde_yaml_ng::from_str(content).map_err(|source| LidError::Yaml {
+            path: source_path.to_path_buf(),
+            hint: shape_hint(&value),
+            source: Box::new(source),
+        })?;
     index.problems = problems;
     index
         .problems
         .extend(crate::settings::resolve(&index.settings).1);
     Ok(index)
+}
+
+/// What LID expects, for a file that is YAML but not in LID's index format;
+/// every hint that applies, so one round of fixes is enough.
+fn shape_hint(value: &Value) -> Option<String> {
+    let root = value.as_mapping();
+    let get = |key: &str| root.and_then(|m| m.get(key));
+    let mut hints = Vec::new();
+    if get("schema_version").is_none() {
+        hints.push(
+            "LID's index.yaml starts with `schema_version: 2` (or 1 for the flat docs/specs/ and \
+             docs/llds/ layout)"
+                .to_owned(),
+        );
+        if get("segments").is_some() && get("arrows").is_none() {
+            hints.push("LID lists segments under `arrows:`, not `segments:`".to_owned());
+        }
+    }
+    let arrows = get("arrows").or_else(|| get("segments"));
+    if arrows.is_some_and(Value::is_sequence) {
+        hints.push(
+            "`arrows` must be a map keyed by segment ID (`arrows:`, then `  auth:` with its \
+             `status:` and `detail:`), not a list of `- id:` entries"
+                .to_owned(),
+        );
+    }
+    let segments = arrows.and_then(Value::as_mapping);
+    if let Some(id) = segments.and_then(|m| m.iter().find_map(|(k, v)| invalid_segment_id(k, v))) {
+        hints.push(format!(
+            "segment IDs are lower-case kebab-case (a letter, then letters, digits and `-`), \
+             as `arrows` keys and in `parent`, `children`, `blocks`, `blockedBy` and \
+             `merged_into`; `{id}` is not one"
+        ));
+    }
+    if segments.is_some_and(|m| {
+        m.values()
+            .any(|v| v.is_mapping() && v.get("detail").is_none())
+    }) {
+        hints.push(
+            "every segment needs `detail:`, the path of its arrow doc relative to docs/arrows/"
+                .to_owned(),
+        );
+    }
+    (!hints.is_empty()).then(|| hints.join("; "))
+}
+
+/// The first string that is not a valid segment ID among a segment's key and
+/// the IDs it names.
+fn invalid_segment_id(key: &Value, segment: &Value) -> Option<String> {
+    let named = ["parent", "children", "blocks", "blockedBy", "merged_into"]
+        .into_iter()
+        .filter_map(|field| segment.get(field))
+        .flat_map(|v| match v {
+            Value::Sequence(items) => items.iter().collect(),
+            other => vec![other],
+        });
+    std::iter::once(key)
+        .chain(named)
+        .filter_map(Value::as_str)
+        .find(|id| SegmentId::parse(id).is_err())
+        .map(str::to_owned)
 }
 
 const STATUSES: [&str; 9] = [
@@ -335,6 +402,89 @@ arrows: {}
 ";
         let err = parse(bad).unwrap_err();
         assert!(matches!(err, LidError::Yaml { .. }), "got {err:?}");
+    }
+
+    fn shape_error(content: &str) -> String {
+        let err = parse(content).unwrap_err();
+        assert!(matches!(err, LidError::Yaml { .. }), "got {err:?}");
+        err.to_string()
+    }
+
+    #[test]
+    fn arrows_written_as_a_list_says_lid_expects_a_map() {
+        let msg = shape_error("schema_version: 2\narrows:\n  - id: auth\n    detail: auth.md\n");
+        assert!(msg.contains("must be a map keyed by segment ID"), "{msg}");
+        assert!(msg.contains("not a list of `- id:` entries"), "{msg}");
+        assert!(msg.contains("line 3"), "{msg}");
+    }
+
+    #[test]
+    fn a_missing_schema_version_says_how_lid_indexes_start() {
+        let msg = shape_error("arrows: {}\n");
+        assert!(msg.contains("starts with `schema_version: 2`"), "{msg}");
+        assert!(!msg.contains("segments:"), "{msg}");
+        // A file listing `segments:` instead of `arrows:` is told so too.
+        let msg = shape_error("segments:\n  - id: auth\n");
+        assert!(msg.contains("starts with `schema_version: 2`"), "{msg}");
+        assert!(
+            msg.contains("LID lists segments under `arrows:`, not `segments:`"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn every_hint_that_applies_is_given_at_once() {
+        let msg = shape_error("segments:\n  - id: auth\n");
+        assert!(msg.contains("`schema_version: 2`"), "{msg}");
+        assert!(msg.contains("under `arrows:`, not `segments:`"), "{msg}");
+        assert!(msg.contains("not a list of `- id:` entries"), "{msg}");
+        let msg = shape_error("schema_version: 2\narrows:\n  PAID:\n    status: OK\n");
+        assert!(msg.contains("`PAID` is not one"), "{msg}");
+        assert!(msg.contains("every segment needs `detail:`"), "{msg}");
+        assert!(msg.contains("line 3"), "{msg}");
+    }
+
+    #[test]
+    fn an_invalid_segment_id_names_the_rule_and_the_id() {
+        let msg = shape_error(
+            "schema_version: 2\narrows:\n  auth:\n    status: OK\n    detail: auth.md\n    parent: PAID\n",
+        );
+        assert!(msg.contains("lower-case kebab-case"), "{msg}");
+        assert!(msg.contains("`PAID`"), "{msg}");
+        // serde places it at the segment it belongs to.
+        assert!(msg.contains("line 4"), "{msg}");
+    }
+
+    #[test]
+    fn a_segment_without_detail_says_what_detail_is() {
+        let msg = shape_error("schema_version: 2\narrows:\n  auth:\n    status: OK\n");
+        assert!(msg.contains("every segment needs `detail:`"), "{msg}");
+        assert!(msg.contains("line 4"), "{msg}");
+    }
+
+    #[test]
+    fn other_shape_errors_get_no_hint() {
+        let msg = shape_error(
+            "schema_version: 2\narrows:\n  auth:\n    status: OK\n    detail: auth.md\n    audited: yesterday\n",
+        );
+        assert!(msg.contains("line 6"), "{msg}");
+        assert!(
+            msg.starts_with("YAML parse error in <inline>: arrows.auth.audited:"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn a_yaml_syntax_error_gets_no_shape_hint() {
+        let msg = shape_error("schema_version: 2\narrows: [unclosed\n");
+        for hint in [
+            "must be a map",
+            "starts with",
+            "kebab-case",
+            "needs `detail:`",
+        ] {
+            assert!(!msg.contains(hint), "{msg}");
+        }
     }
 
     #[test]
