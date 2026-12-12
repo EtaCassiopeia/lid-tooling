@@ -37,6 +37,13 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   fix them over time. A finding that moves to another line, or whose message is reworded, stays baselined. `lid_check` takes the same file as
   `baseline`.
 
+### Changed
+
+- An `index.yaml` that is YAML but not in LID's format still fails to load (exit 2, with the line), and the error now
+  says what LID expects: `arrows` as a map keyed by segment ID rather than a list of `- id:` entries, a
+  `schema_version` (and `arrows:` rather than `segments:`), lower-case kebab-case segment IDs, and `detail:` on every
+  segment.
+
 ### Fixed
 
 - An arrow-doc reference with a note after a bare path (`docs/high-level-design.md (System Design)`) resolves to

@@ -1252,3 +1252,43 @@ fn results_matching_nothing_or_not_junit_exit_2() {
     let message = v["error"]["message"].as_str().unwrap();
     assert!(message.contains("not a JUnit XML report"), "{v}");
 }
+
+#[test]
+fn a_non_lid_index_is_explained_once_in_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs/arrows")).unwrap();
+    fs::write(
+        dir.path().join("docs/arrows/index.yaml"),
+        "schema_version: 2\narrows:\n  - id: auth\n",
+    )
+    .unwrap();
+
+    let out = Command::cargo_bin("lidc")
+        .unwrap()
+        .arg("--root")
+        .arg(dir.path())
+        .args(["--json", "check"])
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(2));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("must be a map keyed by segment ID"), "{msg}");
+    assert_eq!(msg.matches("expected a map").count(), 1, "{msg}");
+
+    let out = Command::cargo_bin("lidc")
+        .unwrap()
+        .arg("--root")
+        .arg(dir.path())
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("must be a map keyed by segment ID"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("expected a map").count(), 1, "{stderr}");
+}

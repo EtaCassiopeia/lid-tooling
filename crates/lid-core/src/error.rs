@@ -24,12 +24,15 @@ pub enum LidError {
         source: io::Error,
     },
 
-    /// YAML deserialization error.
-    #[error("YAML parse error in {path}: {source}")]
+    /// YAML deserialization error. `hint` says what LID expects when the
+    /// file parses as YAML but is not in LID's index format; it comes first,
+    /// so the message still ends with its source.
+    #[error("YAML parse error in {path}: {}{source}", hint_prefix(hint.as_deref()))]
     Yaml {
         path: PathBuf,
         #[source]
         source: Box<serde_yaml_ng::Error>,
+        hint: Option<String>,
     },
 
     /// Markdown parse error with file + line context.
@@ -81,6 +84,11 @@ pub enum LidError {
 /// Convenience alias for results carrying a [`LidError`].
 pub type Result<T, E = LidError> = core::result::Result<T, E>;
 
+fn hint_prefix(hint: Option<&str>) -> String {
+    hint.map(|h| format!("{h}. The parser said: "))
+        .unwrap_or_default()
+}
+
 impl LidError {
     /// The file (and 1-based line, when known) this error points at, so an
     /// editor can show it there. `None` when the error names no file;
@@ -93,7 +101,7 @@ impl LidError {
                 path: path.clone(),
                 line: None,
             }),
-            Self::Yaml { path, source } => Some(Location {
+            Self::Yaml { path, source, .. } => Some(Location {
                 path: path.clone(),
                 line: source.location().map(|l| l.line()),
             }),
@@ -120,6 +128,7 @@ mod tests {
         let err = LidError::Yaml {
             path: PathBuf::from("docs/arrows/index.yaml"),
             source: Box::new(source),
+            hint: None,
         };
         let loc = err.location().unwrap();
         assert_eq!(loc.path, PathBuf::from("docs/arrows/index.yaml"));
