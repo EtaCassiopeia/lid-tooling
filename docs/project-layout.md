@@ -254,6 +254,24 @@ Password login and session management.
 - Paths are relative to the project root.
 - `path.md §Section` points at a section of a document. Only the path is checked to exist.
 - Bullets under `### Tests` and `### Code` also decide [which files count as tests and code](#which-files-count-as-tests-and-code).
+- The references may instead, or as well, be a table under `## References` whose first column names the artifact and
+  whose second holds the paths in code spans:
+
+  ```markdown
+  | Artifact | Location |
+  |---|---|
+  | HLD sections | `docs/high-level-design.md` |
+  | LLD | `docs/llds/http-server.md` |
+  | EARS specs | (none yet — pending `docs/specs/http-server.md`) |
+  | Source | `src/server.rs` |
+  ```
+
+  A row, the header row included, counts for the section a word of its first column names, ignoring case: `HLD`,
+  `high-level` or `high level`; `LLD` or `design`; `EARS` or `spec…`; `test…` or `eval…`; `code`, `source` or `src`.
+  A label naming two sections (`Design spec`), or none, adds nothing, and so does a row with no path (`(none yet)`).
+  Every code-span path in the other columns is a reference, except one right after the word "pending", which names a
+  file not written yet. A path both listed and tabled is one reference. A table under an unrecognised `###` heading is
+  not read, as its bullets are not.
 
 ## Spec files
 
