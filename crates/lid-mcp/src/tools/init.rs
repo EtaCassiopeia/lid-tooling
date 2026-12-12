@@ -78,8 +78,11 @@ fn init_blocking(path: &str, segment: &str, spec_prefix: &str) -> Result<InitOut
         )));
     }
 
-    std::fs::create_dir_all(root.join("docs").join("arrows").join(segment))
-        .map_err(McpToolError::Io)?;
+    let segment_dir = root.join("docs").join("arrows").join(segment);
+    for target in [&index_path, &segment_dir] {
+        lid_core::edit::ensure_within(&root, target).map_err(McpToolError::Io)?;
+    }
+    std::fs::create_dir_all(&segment_dir).map_err(McpToolError::Io)?;
 
     let detail = format!("{segment}/overview.md");
     let arrow_path = root.join("docs").join("arrows").join(&detail);

@@ -429,13 +429,24 @@ fn temp_path(path: &Path) -> PathBuf {
 pub fn ensure_within(root: &Path, target: &Path) -> Result<(), std::io::Error> {
     let root = root.canonicalize()?;
     let mut existing = target;
-    while !existing.exists() {
+    // `symlink_metadata`, not `exists`: a dangling symlink is an entry, and
+    // writing to it would create its target wherever it points.
+    while std::fs::symlink_metadata(existing).is_err() {
         match existing.parent() {
             Some(p) => existing = p,
             None => break,
         }
     }
-    let resolved = existing.canonicalize()?;
+    let resolved = match existing.canonicalize() {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && existing.is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is a symlink to a missing path", existing.display()),
+            ));
+        }
+        Err(e) => return Err(e),
+    };
     if resolved.starts_with(&root) {
         Ok(())
     } else {
@@ -1177,6 +1188,18 @@ mod tests {
 
     fn reload(repo: &LidRepo) -> LidRepo {
         LidRepo::discover(&repo.root).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_within_refuses_a_dangling_symlink_leaf() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = root.path().join("overview.md");
+        std::os::unix::fs::symlink(outside.path().join("planted.md"), &link).unwrap();
+        let err = ensure_within(root.path(), &link).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(ensure_within(root.path(), &root.path().join("new/file.md")).is_ok());
     }
 
     fn update(id: &str) -> UpdateSegment {

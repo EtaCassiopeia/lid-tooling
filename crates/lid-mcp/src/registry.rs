@@ -51,8 +51,15 @@ impl RepoRegistry {
         let root = self.load(project_root).await?.root;
         let root = std::fs::canonicalize(&root)?;
         let file = std::fs::canonicalize(root.join(rel))?;
-        if !file.starts_with(&root) {
+        // Check the resolved path too: an in-project symlink can lead to a
+        // hidden file (`notes.md -> ../.env`) that `check_relative` never saw.
+        let Ok(inside) = file.strip_prefix(&root) else {
             return Err(McpToolError::PathOutsideProject(path.to_owned()));
+        };
+        if inside.components().any(|c| is_hidden(&c)) {
+            return Err(McpToolError::PathOutsideProject(format!(
+                "'{path}' resolves to a hidden file or a path under a hidden directory"
+            )));
         }
         Ok(file)
     }

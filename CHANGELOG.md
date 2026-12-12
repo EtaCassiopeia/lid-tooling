@@ -6,6 +6,16 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ## [Unreleased]
 
+### Security
+
+- lid-mcp's file confinement could be bypassed through symlinks planted in the project (0.5.0). A visible symlink to a
+  hidden file or directory (`docs/notes.md -> ../.env`, `docs/gitdir -> ../.git`) made `lid_read_file` and
+  `lid_get_decision` return the hidden file; the hidden-component check now runs on the resolved path. A dangling
+  symlink let `lid_add_segment` and `lid_init` create files outside the project, and `lid_init` wrote `AGENTS.md`
+  and `index.yaml` with no check at all; every scaffold write is now checked and a dangling symlink is refused.
+  If you ran 0.5.0 against an untrusted checkout, look for unexpected `AGENTS.md`, `index.yaml` or `overview.md`
+  files outside your projects, and rotate secrets kept in in-project hidden files such as `.env`.
+
 ### Added
 
 - Arrow-doc references written as a table under `## References` (`| LLD | `docs/llds/x.md` |`) are read like the
