@@ -589,6 +589,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_hash_is_64_bit_fnv_1a() {
+        // FNV-1a("a"), a published test vector.
+        assert_eq!(hash("a", &[]), "af63dc4c8601ec8c");
+    }
+
+    #[test]
+    fn a_stamp_without_a_verdict_reads_as_ok() {
+        let s = Stamps::parse("version: 1\nstamps:\n  AUTH-001:\n    hash: abc\n").unwrap();
+        assert_eq!(s.stamps.values().next().unwrap().verdict, DEFAULT_VERDICT);
+        assert_eq!(DEFAULT_VERDICT, "ok");
+    }
+
+    #[test]
+    fn a_stamps_file_that_cannot_be_read_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(STAMPS_PATH)).unwrap();
+        assert!(
+            read(dir.path()).is_err(),
+            "a directory is not a missing file"
+        );
+        assert!(read(&dir.path().join("elsewhere")).unwrap().is_none());
+    }
+
+    #[test]
+    fn block_edges_follow_indentation_tabs_and_closers() {
+        // A dedent to a line that is no closer ends the block before it.
+        let text = "fn a() {\n    // @spec A-1\n    check();\nlet x = 1;\n";
+        assert_eq!(test_block(text, 2), ["    // @spec A-1", "    check();"]);
+        // A tab counts as four columns, so it is level with four spaces.
+        let text = "// @spec A-1\n    #[test]\n\tfn a() {\n        x();\n    }\n";
+        assert_eq!(
+            test_block(text, 1),
+            [
+                "// @spec A-1",
+                "    #[test]",
+                "\tfn a() {",
+                "        x();",
+                "    }"
+            ]
+        );
+        // `end_of_x` is a word, not Ruby's `end`.
+        let text = "# @spec A-1\nit 'works' do\n  check\nend_of_suite\n";
+        assert_eq!(
+            test_block(text, 1),
+            ["# @spec A-1", "it 'works' do", "  check"]
+        );
+    }
+
+    #[test]
     fn a_rust_block_runs_to_its_closing_brace() {
         let text = "use x;\n\n// @spec A-1\n#[test]\n#[ignore]\nfn a() {\n    let v = 1;\n\n    assert!(v == 1);\n}\n\nfn b() {}\n";
         assert_eq!(
@@ -732,6 +781,15 @@ mod tests {
         let on_disk = fs::read_to_string(&test).unwrap();
         assert_eq!(stale(&Buffers::new()).len(), 0);
 
+        // The finding is on the spec line, in the spec file.
+        let edited_once = on_disk.replacen("assert!(true)", "assert!(false)", 1);
+        let got = staleness_with(&repo, &Buffers::from([(test.clone(), edited_once)]));
+        assert_eq!(
+            got[0].location.as_ref().unwrap().path,
+            repo.specs[0].path,
+            "{got:?}"
+        );
+
         // Editing AUTH-002's test block, unsaved.
         let edited = on_disk.replacen(
             "fn b() {\n    assert!(true);",
@@ -754,6 +812,33 @@ mod tests {
         buffers.insert(specs, spec_text);
         assert_eq!(stale(&buffers), ["AUTH-001"]);
         assert!(stale(&Buffers::new()).is_empty(), "disk is unchanged");
+    }
+
+    #[test]
+    fn a_stale_spec_is_reported_in_its_own_spec_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        let billing = dir.path().join("docs/intent/billing/billing-specs.md");
+        fs::create_dir_all(billing.parent().unwrap()).unwrap();
+        fs::write(&billing, "# billing\n\n- [x] **BILL-001**: e.\n").unwrap();
+        fs::write(
+            dir.path().join("tests/b.rs"),
+            "// @spec BILL-001\n#[test]\nfn bill() {}\n",
+        )
+        .unwrap();
+        let repo = LidRepo::discover(&repo.root).unwrap();
+        stamp(&repo, None, "ok").unwrap();
+        let billing = repo.root.join("docs/intent/billing/billing-specs.md");
+        let edited = Buffers::from([(
+            billing.clone(),
+            "# billing\n\n- [x] **BILL-001**: e, changed.\n".into(),
+        )]);
+        let got = staleness_with(&repo, &edited);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            repo.root.join(&got[0].location.as_ref().unwrap().path),
+            billing
+        );
     }
 
     #[test]

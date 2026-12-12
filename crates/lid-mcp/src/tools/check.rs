@@ -280,3 +280,26 @@ fn summarize(id: String, f: lid_core::Finding, root: &std::path::Path) -> Findin
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("outer: {0}")]
+    struct Embeds(#[source] Inner);
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("outer")]
+    struct Wraps(#[source] Inner);
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("inner")]
+    struct Inner;
+
+    #[test]
+    fn a_source_is_added_unless_the_message_already_ends_with_it() {
+        assert_eq!(error_chain(&Wraps(Inner)), "outer: inner");
+        assert_eq!(error_chain(&Embeds(Inner)), "outer: inner");
+    }
+}

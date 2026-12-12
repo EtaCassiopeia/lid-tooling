@@ -2228,6 +2228,74 @@ mod code_span_tests {
     }
 
     #[test]
+    fn a_code_span_is_found_where_an_indented_comment_starts() {
+        assert_eq!(
+            cited("a.rs", "    /// write `@spec A-9` here; @spec A-1\n"),
+            ["A-1"]
+        );
+        let deep = format!("{}/// write `@spec A-9` here; @spec A-1\n", " ".repeat(24));
+        assert_eq!(cited("a.rs", &deep), ["A-1"]);
+    }
+
+    #[test]
+    fn a_javascript_regex_literal_ends_where_its_rules_say() {
+        let one = |line: &str| assert_eq!(cited("a.js", line), ["A-1"], "{line}");
+        // An escaped `/`, a `/` in a class, a `]` closing it, flags after it.
+        one("const r = /\\/\"/; // @spec A-1\n");
+        one("const r = /[/\"]/; // @spec A-1\n");
+        one("const r = /[a]\"/; // @spec A-1\n");
+        one("const r = /'/; // @spec A-1\n");
+        one("const r = /'/gi; // @spec A-1\n");
+        // A division is no regex, even with a `/` later on the line.
+        one("x = a / b + \"/\"; // @spec A-1\n");
+        one("x = foo$return / 2 + \"/\"; // @spec A-1\n");
+        // A regex may start after `return`.
+        one("  return /\"/.test(s); // @spec A-1\n");
+        // The comment right after the closing `/`, and a body that would
+        // start another regex if the closing `/` were read again.
+        one("const r = /a/// @spec A-1\n");
+        one("const r = /=/; // @spec A-1\n");
+        // One that does not close on the line is no panic.
+        let _ = cited("a.js", "const r = /abc\n");
+    }
+
+    #[test]
+    fn a_template_interpolation_follows_braces_and_strings() {
+        let one = |line: &str| assert_eq!(cited("a.js", line), ["A-1"], "{line}");
+        one("const s = `${ {a: 1}[\"`\"] }`; // @spec A-1\n");
+        one("const s = `${ \"`\" }`; // @spec A-1\n");
+        // An escaped backtick, and a `$` that starts no interpolation.
+        one("const s = `a\\`b`; // @spec A-1\n");
+        one("const s = `$x`; // @spec A-1\n");
+        let _ = cited("a.js", "const s = `${ a\n");
+    }
+
+    #[test]
+    fn the_state_after_a_closed_comment_or_string_carries_on() {
+        // A template opened after a block comment closed on the same line.
+        let text = "a = 1; /*n*/ const s = `\n// @spec A-1\n`;\n";
+        assert!(cited("a.js", text).is_empty(), "inside the template");
+        let text = "/* start\ncomment text */ const s = `\n// @spec A-1\n`;\n";
+        assert!(cited("a.js", text).is_empty(), "inside the template");
+        let text = "/* start\nend */ `\n// @spec A-1\n`;\n";
+        assert!(cited("a.js", text).is_empty(), "inside the template");
+        let text = "/*nn*/`\n// @spec A-1\n`;\n";
+        assert!(cited("a.js", text).is_empty(), "inside the template");
+        // A raw string's backslash escapes nothing; a char literal's does.
+        assert_eq!(cited("a.rs", "let s = r\"\\\"; // @spec A-1\n"), ["A-1"]);
+        assert_eq!(cited("a.rs", "let s = br\"\\\"; // @spec A-1\n"), ["A-1"]);
+        assert_eq!(cited("a.rs", "let q = '\\\"'; // @spec A-1\n"), ["A-1"]);
+        // An inline triple-quoted string, then a comment.
+        assert_eq!(cited("a.py", "x = \"\"\"ab\"\"\" # @spec A-1\n"), ["A-1"]);
+        // A JavaScript template carried to the next line reads `${…}`; a Go
+        // raw string does not.
+        let js = "const s = `a\n${ '`' } still template` // @spec A-1\n";
+        assert_eq!(cited("a.js", js), ["A-1"]);
+        let go = "s := `line\n${ ` // @spec A-1\n";
+        assert_eq!(cited("a.go", go), ["A-1"]);
+    }
+
+    #[test]
     fn at_spec_inside_a_code_span_in_a_comment_is_prose() {
         assert_eq!(
             cited("a.rs", "/// the author writes `@spec A-001, A-002`."),
