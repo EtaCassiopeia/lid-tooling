@@ -39,6 +39,12 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- **Breaking for JSON consumers:** `lidc check --json` and `lid_check` report finding paths (`location.path`,
+  `related[].path`, and paths in `message`) relative to the project root instead of absolute, so
+  reports no longer carry machine paths and diff across machines. `lid_check` still returns the absolute `root`.
+  Each finding also has an `id`, a stable hash of what a baseline matches it on, which survives the finding moving
+  to another line and is the same from `lidc` and `lid_check`; copies of a finding get `-2`, `-3`, … so IDs are
+  unique. A `settings.baseline` is reported as the setting gives it, not joined to the root.
 - An `index.yaml` that is YAML but not in LID's format still fails to load (exit 2, with the line), and the error now
   says what LID expects: `arrows` as a map keyed by segment ID rather than a list of `- id:` entries, a
   `schema_version` (and `arrows:` rather than `segments:`), lower-case kebab-case segment IDs, and `detail:` on every

@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-use crate::norm::{Bag, bag, rel};
+use crate::norm::{Bag, bag};
 
 pub fn run(args: &[&str]) -> Output {
     Command::new(super::bin("lidc"))
@@ -31,7 +31,7 @@ pub fn findings(root: &Path) -> Bag {
         (
             f["check"].as_str().unwrap().to_owned(),
             f["severity"].as_str().unwrap().to_owned(),
-            f["location"]["path"].as_str().map(|p| rel(root, p)),
+            f["location"]["path"].as_str().map(str::to_owned),
             f["location"]["line"]
                 .as_u64()
                 .map(|l| usize::try_from(l).unwrap()),

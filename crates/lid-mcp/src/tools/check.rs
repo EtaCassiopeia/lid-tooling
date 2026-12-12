@@ -44,6 +44,8 @@ pub struct CheckInput {
 
 #[derive(Debug, Serialize)]
 struct FindingSummary {
+    /// [`lid_core::baseline::finding_ids`]: stable across runs and line moves.
+    id: String,
     check: String,
     severity: String,
     category: String,
@@ -169,7 +171,11 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         .count();
     let total = findings.len();
 
-    let summaries = findings.into_iter().map(summarize).collect();
+    let summaries = lid_core::baseline::finding_ids(&findings, &root_path)
+        .into_iter()
+        .zip(findings)
+        .map(|(id, f)| summarize(id, f, &root_path))
+        .collect();
 
     let out = CheckOutput {
         root,
@@ -223,8 +229,11 @@ fn error_chain(e: &dyn std::error::Error) -> String {
     out
 }
 
-fn summarize(f: lid_core::Finding) -> FindingSummary {
+/// `f` with root-relative, `/`-separated paths.
+fn summarize(id: String, f: lid_core::Finding, root: &std::path::Path) -> FindingSummary {
+    let f = f.relative_to(root);
     FindingSummary {
+        id,
         check: f.check.to_string(),
         severity: f.severity.to_string(),
         category: f.category.to_string(),

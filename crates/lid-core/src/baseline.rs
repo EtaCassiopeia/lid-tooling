@@ -66,13 +66,23 @@ static LINE_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(lines?) \d+(?:[-–]\d+)?").expect("valid regex")
 });
 
+/// `path` relative to `root` and `/`-separated; a path outside `root` as it is.
+pub(crate) fn root_relative(path: &Path, root: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    rel.to_string_lossy().replace('\\', "/")
+}
+
+/// `message` without the `root/` (or `root\`) prefix of the paths it names.
+pub(crate) fn strip_root(message: &str, root: &Path) -> String {
+    let root = root.to_string_lossy();
+    message
+        .replace(&format!("{root}/"), "")
+        .replace(&format!("{root}\\"), "")
+}
+
 fn key(f: &Finding, root: &Path) -> Key {
-    let root_text = root.to_string_lossy();
-    let path = f.location.as_ref().map(|l| {
-        let rel = l.path.strip_prefix(root).unwrap_or(&l.path);
-        rel.to_string_lossy().replace('\\', "/")
-    });
-    let message = f.message.replace(&format!("{root_text}/"), "");
+    let path = f.location.as_ref().map(|l| root_relative(&l.path, root));
+    let message = strip_root(&f.message, root);
     let message = LINE_NUMBER.replace_all(&message, "$1 N").into_owned();
     (
         f.check.as_str().to_owned(),
@@ -91,6 +101,50 @@ fn match_key((check, path, spec, message): Key) -> Key {
         message
     };
     (check, path, spec, message)
+}
+
+/// A stable ID for `f`: a hash of what a baseline matches it on, so it stays
+/// the same when the finding moves to another line or `root` moves. Findings
+/// a baseline would count as copies of one another share an ID.
+#[must_use]
+pub fn finding_id(f: &Finding, root: &Path) -> String {
+    let (check, path, spec, message) = match_key(key(f, root));
+    let mut h = crate::stamp::Fnv1a::default();
+    for part in [Some(check), path, spec, Some(message)] {
+        match part {
+            Some(text) => {
+                h.write(b"\x01");
+                h.write(text.as_bytes());
+            }
+            None => h.write(b"\x00"),
+        }
+    }
+    h.hex()
+}
+
+/// [`finding_id`] for each of `findings`, in order, made unique: the second
+/// and later copies of a finding, in line order, get `-2`, `-3`, ….
+#[must_use]
+pub fn finding_ids(findings: &[Finding], root: &Path) -> Vec<String> {
+    let base: Vec<String> = findings.iter().map(|f| finding_id(f, root)).collect();
+    let mut order: Vec<usize> = (0..findings.len()).collect();
+    order.sort_by(|&a, &b| {
+        let line = |i: usize| findings[i].location.as_ref().and_then(|l| l.line);
+        (&base[a], line(a), &findings[a].message).cmp(&(&base[b], line(b), &findings[b].message))
+    });
+    let mut out = base.clone();
+    let mut copy = 1;
+    for (k, &i) in order.iter().enumerate() {
+        copy = if k > 0 && base[order[k - 1]] == base[i] {
+            copy + 1
+        } else {
+            1
+        };
+        if copy > 1 {
+            out[i] = format!("{}-{copy}", base[i]);
+        }
+    }
+    out
 }
 
 impl Baseline {
@@ -199,6 +253,53 @@ mod tests {
 
     fn root() -> &'static Path {
         Path::new("/repo")
+    }
+
+    #[test]
+    fn a_finding_id_survives_a_move_and_tells_specs_apart() {
+        let id = |f: &Finding| finding_id(f, root());
+        let here = finding("/repo/src/a.rs", 3, "spec `AUTH-001` is not covered");
+        let mut moved = finding("/repo/src/a.rs", 9, "spec `AUTH-001` is not covered");
+        assert_eq!(id(&here), id(&moved));
+        assert_eq!(id(&here).len(), 16);
+        assert_eq!(
+            id(&here),
+            id(&here.clone().relative_to(root())),
+            "an already relative finding has the same id"
+        );
+        moved.spec = Some(SpecId::parse("AUTH-002").unwrap());
+        assert_ne!(id(&here), id(&moved));
+        let elsewhere = finding("/repo/src/b.rs", 3, "spec `AUTH-001` is not covered");
+        assert_ne!(id(&here), id(&elsewhere));
+        assert_eq!(
+            finding_id(&here, root()),
+            finding_id(
+                &finding("/other/src/a.rs", 3, "spec `AUTH-001` is not covered"),
+                Path::new("/other")
+            ),
+            "the same finding in a project at another path"
+        );
+    }
+
+    #[test]
+    fn copies_of_a_finding_get_numbered_ids_in_line_order() {
+        let later = finding("src/a.rs", 9, "x");
+        let first = finding("src/a.rs", 3, "x");
+        let other = finding("src/b.rs", 3, "x");
+        let ids = finding_ids(&[later.clone(), first.clone(), other.clone()], root());
+        let base = finding_id(&first, root());
+        assert_eq!(ids, [format!("{base}-2"), base, finding_id(&other, root())]);
+    }
+
+    #[test]
+    fn the_root_is_stripped_before_either_separator() {
+        assert_eq!(
+            strip_root(
+                r"see C:\proj\docs\a.md and C:\proj/b.md",
+                Path::new(r"C:\proj")
+            ),
+            r"see docs\a.md and b.md"
+        );
     }
 
     #[test]

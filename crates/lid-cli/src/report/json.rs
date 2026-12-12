@@ -10,13 +10,17 @@
 //! }
 //! ```
 //!
-//! Each finding follows the shape defined in `lid_core::checks` and
-//! omits `location` / `spec` / `remediation` when absent (the model
+//! Each finding is `id` (see [`lid_core::baseline::finding_ids`]) and the
+//! shape defined in `lid_core::checks`, with paths relative to the project
+//! root. It omits `location` / `spec` / `remediation` when absent (the model
 //! uses `skip_serializing_if = "Option::is_none"`), so consumers can
 //! safely `jq` for shallow keys.
 
 use std::collections::BTreeMap;
 
+use std::path::Path;
+
+use lid_core::baseline::finding_ids;
 use lid_core::{Finding, Severity};
 use serde::Serialize;
 
@@ -26,7 +30,14 @@ struct Report<'a> {
     summary: Summary,
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline: Option<&'a BaselineSummary>,
-    findings: &'a [Finding],
+    findings: Vec<Reported>,
+}
+
+#[derive(Serialize)]
+struct Reported {
+    id: String,
+    #[serde(flatten)]
+    finding: Finding,
 }
 
 /// What `--baseline` set aside: `findings` holds only the new ones.
@@ -60,6 +71,7 @@ struct Summary {
 /// owned-string / numeric so practical callers can `unwrap` safely.
 pub fn render(
     findings: &[Finding],
+    root: &Path,
     baseline: Option<&BaselineSummary>,
 ) -> Result<String, serde_json::Error> {
     let report = Report {
@@ -69,7 +81,14 @@ pub fn render(
         },
         summary: build_summary(findings),
         baseline,
-        findings,
+        findings: finding_ids(findings, root)
+            .into_iter()
+            .zip(findings)
+            .map(|(id, f)| Reported {
+                id,
+                finding: f.clone().relative_to(root),
+            })
+            .collect(),
     };
     serde_json::to_string_pretty(&report)
 }
@@ -123,7 +142,7 @@ mod tests {
     }
 
     fn json(findings: &[Finding]) -> Value {
-        serde_json::from_str(&render(findings, None).unwrap()).unwrap()
+        serde_json::from_str(&render(findings, Path::new("/repo"), None).unwrap()).unwrap()
     }
 
     #[test]
@@ -199,8 +218,31 @@ mod tests {
     }
 
     #[test]
+    fn findings_carry_an_id_and_root_relative_paths() {
+        let mut f = finding(Severity::Error, CheckId::Schema, "see /repo/docs/a.md");
+        f.related.push(Location {
+            path: PathBuf::from("/repo/docs/a.md"),
+            line: None,
+        });
+        let v = json(&[f.clone()]);
+        let got = &v["findings"][0];
+        assert_eq!(
+            got["id"],
+            lid_core::baseline::finding_id(&f, Path::new("/repo")).as_str()
+        );
+        assert_eq!(got["location"]["path"], "src/auth.rs");
+        assert_eq!(got["related"][0]["path"], "docs/a.md");
+        assert_eq!(got["message"], "see docs/a.md");
+    }
+
+    #[test]
     fn output_is_pretty_printed_with_newlines() {
-        let s = render(&[finding(Severity::Error, CheckId::Schema, "x")], None).unwrap();
+        let s = render(
+            &[finding(Severity::Error, CheckId::Schema, "x")],
+            Path::new("/repo"),
+            None,
+        )
+        .unwrap();
         assert!(s.contains('\n'), "expected pretty-printed JSON");
     }
 }

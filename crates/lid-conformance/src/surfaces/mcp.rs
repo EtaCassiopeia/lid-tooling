@@ -7,7 +7,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::norm::{Bag, bag, rel};
+use crate::norm::{Bag, bag};
 
 pub struct Mcp {
     child: Child,
@@ -120,28 +120,19 @@ impl Mcp {
             .clone()
     }
 
-    /// Findings from `lid_check`. MCP gives the location as a bare path
-    /// string, so the line is whatever the payload carries (today: none).
+    /// Findings from `lid_check`, with its root-relative paths as they are.
     pub fn findings(&mut self, root: &Path) -> Bag {
         let r = self.call("lid_check", &json!({"project_root": root}));
         assert!(!r.failed(), "lid_check failed: {}", r.text);
         let v = r.json();
         bag(v["findings"].as_array().unwrap().iter().map(|f| {
-            let (path, line) = match &f["location"] {
-                Value::String(p) => (Some(rel(root, p)), None),
-                Value::Object(o) => (
-                    o.get("path").and_then(Value::as_str).map(|p| rel(root, p)),
-                    o.get("line")
-                        .and_then(Value::as_u64)
-                        .map(|l| usize::try_from(l).unwrap()),
-                ),
-                _ => (None, None),
-            };
             (
                 f["check"].as_str().unwrap().to_owned(),
                 f["severity"].as_str().unwrap().to_owned(),
-                path,
-                line,
+                f["location"]["path"].as_str().map(str::to_owned),
+                f["location"]["line"]
+                    .as_u64()
+                    .map(|l| usize::try_from(l).unwrap()),
             )
         }))
     }

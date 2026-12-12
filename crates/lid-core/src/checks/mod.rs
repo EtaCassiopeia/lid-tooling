@@ -93,7 +93,7 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
     ]
 }
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -313,6 +313,23 @@ pub struct Finding {
     /// duplicated spec ID.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<Location>,
+}
+
+impl Finding {
+    /// This finding as the JSON outputs report it: paths relative to `root`
+    /// and `/`-separated, and `root/` left out of the message.
+    #[must_use]
+    pub fn relative_to(mut self, root: &Path) -> Self {
+        let relative = |l: &mut Location| {
+            l.path = PathBuf::from(crate::baseline::root_relative(&l.path, root));
+        };
+        if let Some(l) = &mut self.location {
+            relative(l);
+        }
+        self.related.iter_mut().for_each(relative);
+        self.message = crate::baseline::strip_root(&self.message, root);
+        self
+    }
 }
 
 /// A coherence check.

@@ -121,11 +121,12 @@ With the default `--fail-on error`, warnings and infos are reported but the exit
   },
   "findings": [
     {
+      "id": "3f6c2a91d04b7e58",
       "check": "reverse-orphan",
       "severity": "error",
       "category": "orphans",
       "message": "`AUTH-009` is cited here but is not defined in any spec file",
-      "location": { "path": "/home/me/shop/src/auth.rs", "line": 3 },
+      "location": { "path": "src/auth.rs", "line": 3 },
       "spec": "AUTH-009",
       "remediation": "either add `AUTH-009` to a spec file, delete the citation, or alias it to an existing spec"
     }
@@ -138,11 +139,12 @@ With the default `--fail-on error`, warnings and infos are reported but the exit
 | `tool` | `name` is the package name, `lid-cli`; `version` is the `lidc` version. |
 | `summary.findings` | Number of findings. |
 | `summary.by_severity`, `summary.by_check` | Counts per severity and per check ID. Keys with no findings are left out. |
+| `findings[].id` | A stable ID for the finding, 16 hex digits: a hash of what a [baseline](#baselines) matches it on (check, path, spec, and the message without line numbers when there is no spec). It stays the same when the finding moves to another line or the project to another directory, and `lid_check` gives the same finding the same ID. The second and later copies of a finding (the same spec cited twice in one file, say) get `-2`, `-3`, … in line order, so IDs are unique within a report. |
 | `findings[].check` | Check ID. |
 | `findings[].severity` | `error`, `warning` or `info`. |
 | `findings[].category` | `schema`, `references`, `coverage`, `staleness`, `dag`, `lint` or `orphans`. |
 | `findings[].message` | What is wrong. |
-| `findings[].location` | Optional. `path` is absolute; `line` is present when the finding has one. |
+| `findings[].location` | Optional. `path` is relative to the project root and `/`-separated on every OS (a file outside the root, such as a `--results` file, keeps its own path); `line` is present when the finding has one. `related` paths are the same; paths in `message` lose the root prefix but keep the OS separator. |
 | `findings[].spec` | Optional. The spec ID involved. |
 | `findings[].remediation` | Optional. Suggested fix. |
 | `findings[].related` | Optional. Other locations the finding involves, such as the first definition of a duplicated spec ID, each `{path, line?}`. Left out when empty. |
