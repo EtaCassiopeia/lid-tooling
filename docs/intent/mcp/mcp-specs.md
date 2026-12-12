@@ -55,3 +55,4 @@ prefix: MCP
 - [x] **MCP-068**: When lid_check is given results, paths or globs of JUnit XML files inside the project, it shall add the proven-coverage findings for the test cases they record, and shall return an error result for a pattern that matches no file or leads outside the project.
 - [x] **MCP-069**: The lid_stamp tool shall stamp the given spec IDs, or every implemented spec a test cites, with the given verdict or ok, and return the stamps file path and the stamped IDs, hashes and verdicts, or an error result for an ID that is not defined or not implemented.
 - [x] **MCP-070**: If a write tool would scaffold the docs/intent/ tree in a schema_version 1 project, then it shall fail and leave the project unchanged.
+- [x] **MCP-071**: When lid_check is called without results or base, it shall use the project's settings.results and settings.base, unless checks leaves out proven-coverage or lost-links; results [] or base "" shall use none.

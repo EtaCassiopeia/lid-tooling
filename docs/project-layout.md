@@ -132,6 +132,8 @@ settings:
   enable: [ears-lint]                                 # added to those (or to the default set)
   fail_on: warning                                    # lidc check's --fail-on when it is not given
   baseline: lid-baseline.json                         # findings it records are set aside
+  results: [target/test-results/**/*.xml]             # JUnit results, for proven-coverage
+  base: main                                          # git revision, for lost-links
   ears_lint:
     imprecise_terms: [fast, user-friendly]            # terms the opt-in ears-lint check reports
 ```
@@ -144,11 +146,13 @@ Every front end reads the same block, so the editor's diagnostics and status cou
 | `enable` | the same | `--only`, the `checks` parameter |
 | `fail_on` | `lidc check` | `--fail-on` |
 | `baseline` | `lidc check`, `lid_check`, `lid-lsp` | `--baseline FILE` or `--no-baseline`; `lid_check`'s `baseline` (`""` for none) |
+| `results` | `lidc check`, `lid_check`, `lid-lsp` | `--results GLOB` or `--no-results`; `lid_check`'s `results` (`[]` for none); an `--only` or `checks` parameter without `proven-coverage` |
+| `base` | `lidc check`, `lid_check`, `lid-lsp` | `--base REV` or `--no-base`; `lid_check`'s `base` (`""` for none); an `--only` or `checks` parameter without `lost-links` |
 | `ears_lint.imprecise_terms` | the [`ears-lint`](checks.md#ears-lint) check | |
 
 Without `checks`, every check runs except the [opt-in checks](checks.md#opt-in-checks) `ears-lint` and `code-coverage`. `enable` adds checks to that set (or to `checks`), so `enable: [ears-lint]` turns the lint on without listing every other check. `ears_lint.imprecise_terms` lists words and phrases a spec line should not use, matched as whole words ignoring case; it is empty unless you set it.
 
-`baseline` is relative to the project root and written by `lidc check --write-baseline` (see [Baselines](cli.md#baselines)). An entry that cannot be used (an unknown check ID in `checks` or `enable`, a severity other than `error`, `warning` or `info`, or a baseline path that is absolute or contains `..`) is ignored and reported as a `schema` error, like the other [repairs](#load-errors-and-repairs). If `settings.checks` leaves `schema` out, those reports are not shown. A configured baseline that `lid-lsp` cannot read is skipped, so the editor then shows every finding; `lidc check` and `lid_check` report it as an error.
+`baseline` is relative to the project root and written by `lidc check --write-baseline` (see [Baselines](cli.md#baselines)). `results` lists JUnit XML paths or globs (`*`, `**`) relative to the project root, read as [`lidc check --results`](cli.md#proving-coverage-with-test-results) reads them, and adds [`proven-coverage`](checks.md#proven-coverage) findings. `base` is a git revision such as `main`, compared with as [`lidc check --base`](cli.md#guarding-against-lost-links) does, and adds [`lost-links`](checks.md#lost-links) warnings. With them the editor shows a failing test or a lost link too. Setting either is what turns its check on, whatever `checks` lists; `--only` or the `checks` parameter that leaves the check out turns it off for that run. The editor reads the results and the revision when it reloads the project, after a spec, source or `index.yaml` file changes, not when the tests are re-run or the branch moves. An entry that cannot be used (an unknown check ID in `checks` or `enable`, a severity other than `error`, `warning` or `info`, a baseline path or a `results` entry that is absolute or contains `..`, or a `base` that is empty or starts with `-`) is ignored and reported as a `schema` error, like the other [repairs](#load-errors-and-repairs). If `settings.checks` leaves `schema` out, those reports are not shown. A configured baseline that `lid-lsp` cannot read is skipped, so the editor then shows every finding; likewise a `results` pattern that matches no file, a file that is not JUnit XML, or a `base` that git cannot read adds nothing there. `lidc check` and `lid_check` report each of these as an error.
 
 ### Segment statuses
 

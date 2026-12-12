@@ -609,6 +609,47 @@ async fn check_with_a_base_reports_lost_links() {
     assert!(text.text.contains("unknown revision"), "{}", text.text);
 }
 
+// @spec MCP-071
+#[tokio::test]
+async fn check_uses_settings_base_unless_the_call_turns_it_off() {
+    let dir = tempfile::tempdir().unwrap();
+    if !git(dir.path(), &["--version"]) {
+        eprintln!("git is not on PATH; skipping");
+        return;
+    }
+    fixture(dir.path());
+    assert!(git(dir.path(), &["init", "-q"]));
+    assert!(git(dir.path(), &["add", "-A"]));
+    assert!(git(dir.path(), &["commit", "-q", "-m", "base"]));
+    fs::remove_file(dir.path().join("tests/login.rs")).unwrap();
+    write(
+        dir.path(),
+        "docs/intent/auth/auth-specs.md",
+        "---\nprefix: AUTH\n---\n\n# auth\n\n- [ ] **AUTH-001**: The system shall log users in.\n- [ ] **AUTH-002**: The system shall expire sessions.\n- [D] **AUTH-003**: The system shall support passkeys.\n",
+    );
+    let index = dir.path().join("docs/arrows/index.yaml");
+    let text = fs::read_to_string(&index).unwrap() + "settings:\n  base: HEAD\n";
+    fs::write(&index, text).unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["lost-links"]}),
+    )
+    .await;
+    assert_eq!(v["warnings"], 1, "{v}");
+    assert_eq!(v["findings"][0]["spec"], "AUTH-001", "{v}");
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["lost-links"], "base": ""}),
+    )
+    .await;
+    assert_eq!(v["total"], 0, "{v}");
+}
+
 // @spec MCP-068
 #[tokio::test]
 async fn check_with_results_reports_proven_coverage() {

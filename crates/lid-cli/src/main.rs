@@ -157,16 +157,25 @@ struct CheckArgs {
     /// `lost-links` warnings, specs that were implemented and cited there
     /// but have lost their `[x]` marker, or were deleted, along with their
     /// last citation. The revision is read with `git archive`; the
-    /// repository is not changed.
+    /// repository is not changed. Defaults to the project's `settings.base`.
     #[arg(long, value_name = "REV")]
     base: Option<String>,
+
+    /// Ignore the project's `settings.base`.
+    #[arg(long, conflicts_with = "base")]
+    no_base: bool,
 
     /// Read these JUnit XML test results (a path or a glob with `*` and
     /// `**`, relative to the working directory; repeatable) and report, as
     /// `proven-coverage` findings, implemented specs whose citing tests
-    /// fail (error) or have no passing result (warning).
+    /// fail (error) or have no passing result (warning). Defaults to the
+    /// project's `settings.results`, relative to the project root.
     #[arg(long, value_name = "GLOB")]
     results: Vec<String>,
+
+    /// Ignore the project's `settings.results`.
+    #[arg(long, conflicts_with = "results")]
+    no_results: bool,
 }
 
 #[derive(Args)]
@@ -434,21 +443,25 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
     };
 
     let mut findings = lid_core::settings::run_checks(&repo, only.as_ref());
+    // settings.base and settings.results apply unless --only leaves their check out.
+    let wants = |id: CheckId| only.as_ref().is_none_or(|o| o.contains(&id));
     if let Some(rev) = &args.base {
         let lost = lid_core::lost_links::lost_links_since(&repo, rev)
             .with_context(|| format!("comparing with --base {rev}"))?;
         findings.extend(lost);
+    } else if !args.no_base && wants(CheckId::LostLinks) {
+        findings.extend(lid_core::settings::base_findings(&repo)?);
     }
-    if !args.results.is_empty() {
-        let cwd = std::env::current_dir().context("reading the working directory")?;
-        let mut files = Vec::new();
-        for pattern in &args.results {
-            files.extend(lid_core::junit::expand(&cwd, pattern).context("reading --results")?);
+    if args.results.is_empty() {
+        if !args.no_results && wants(CheckId::ProvenCoverage) {
+            findings.extend(lid_core::settings::results_findings(&repo)?);
         }
-        files.sort();
-        files.dedup();
-        let cases = lid_core::junit::read_results(&files).context("reading --results")?;
-        findings.extend(lid_core::proven::proven_coverage(&repo, &cases));
+    } else {
+        let cwd = std::env::current_dir().context("reading the working directory")?;
+        findings.extend(
+            lid_core::settings::results_from(&repo, &cwd, &args.results)
+                .context("reading --results")?,
+        );
     }
 
     if let Some(path) = &args.write_baseline {

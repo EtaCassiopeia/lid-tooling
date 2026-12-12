@@ -272,6 +272,13 @@ pub struct Settings {
     /// front end sets aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<String>,
+    /// JUnit XML results (paths or globs relative to the project root) whose
+    /// test cases every front end joins to spec citations, for `proven-coverage`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<String>,
+    /// A git revision every front end compares the project with, for `lost-links`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// Options of the opt-in `ears-lint` check.
     #[serde(default, skip_serializing_if = "EarsLintSettings::is_empty")]
     pub ears_lint: EarsLintSettings,
@@ -281,8 +288,11 @@ impl Settings {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.checks.is_empty()
+            && self.enable.is_empty()
             && self.fail_on.is_none()
             && self.baseline.is_none()
+            && self.results.is_empty()
+            && self.base.is_none()
             && self.ears_lint.is_empty()
     }
 }

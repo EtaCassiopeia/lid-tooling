@@ -8,6 +8,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- `settings.results` (JUnit XML paths or globs, relative to the project root) and `settings.base` (a git revision) in
+  `index.yaml`, read by `lidc check`, `lid_check` and `lid-lsp`, so the editor shows failing tests (`proven-coverage`)
+  and lost links (`lost-links`) too. Explicit `--results`/`--base` (or `results`/`base` on `lid_check`) win;
+  `--no-results` and `--no-base` turn the settings off, as does an `--only` or `checks` that leaves out their check.
+  `lid-lsp` logs and skips results or a revision it cannot read; `lidc` and `lid_check` report them as errors.
 - `schema_version: 1` projects (LID 1.0 and 1.1's flat `docs/specs/` and `docs/llds/` layout) load and are checked
   like version 2 ones, instead of being refused. Adding a segment or creating a design doc still needs version 2.
 - `lidc stamp [ID…] [--verdict TEXT]` (and the `lid_stamp` MCP tool) records, in `docs/arrows/stamps.yaml`, a hash

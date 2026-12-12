@@ -188,8 +188,8 @@ shows that a spec works, not where it is implemented. Together with `coverage`, 
             Self::LostLinks => (
                 "warning",
                 "No implemented, cited spec lost its marker or its last citation since a base revision",
-                "Runs only with `lidc check --base REV` or the `base` parameter of `lid_check`, which compare the project with \
-the same project at a git revision. A spec that was marked `[x]` and cited by a test or code at the base is reported \
+                "Runs only with `lidc check --base REV`, the `base` parameter of `lid_check` or \
+`settings.base`, which compare the project with the same project at a git revision. A spec that was marked `[x]` and cited by a test or code at the base is reported \
 when nothing cites it now and either it is now `[ ]` or `[D]`, or no spec file defines it any more. Every other check \
 accepts both changes, so without this one a lost link goes unnoticed. LID allows removing specs that are no longer \
 wanted, so these are warnings.\n\n\
@@ -199,8 +199,8 @@ removal, or record the warning in a baseline.",
             Self::ProvenCoverage => (
                 "error, warning",
                 "Every implemented, test-cited spec has a passing test in the test run's JUnit results",
-                "Runs only with `lidc check --results GLOB` or the `results` parameter of `lid_check`, which read the JUnit \
-XML reports a test run wrote. `coverage` accepts a spec once a test file cites it, though that test may be skipped, \
+                "Runs only with `lidc check --results GLOB`, the `results` parameter of `lid_check` or \
+`settings.results`, which read the JUnit XML reports a test run wrote. `coverage` accepts a spec once a test file cites it, though that test may be skipped, \
 never run, or failing. This check joins each `[x]` spec's test citations to the test cases reported for those files: \
 a case whose `file` attribute is the cited file's path, or a `/`-bounded suffix of it, or, without a `file`, whose \
 `classname` with `.` and `::` read as `/` ends the path without its extension. A failing case is an error. No matching \

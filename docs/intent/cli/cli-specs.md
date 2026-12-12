@@ -26,3 +26,6 @@ prefix: CLI
 - [x] **CLI-025**: If a --results pattern matches no file, or names a file that is not JUnit XML, then lidc check shall exit 2 with an error naming it.
 - [x] **CLI-026**: When lidc stamp is run, it shall stamp the given spec IDs, or without IDs every implemented spec a test cites, with the --verdict text or ok, and print each stamped spec, or with --json the stamps file path and the stamped IDs, hashes and verdicts.
 - [x] **CLI-027**: If lidc stamp is given an ID that is not defined or not implemented, then it shall exit 2 without changing any file.
+- [x] **CLI-028**: Where index.yaml sets settings.results, when lidc check is run with neither --results nor --no-results, and with no --only that leaves out proven-coverage, it shall add the proven-coverage findings for the JUnit files the patterns match from the project root, and exit 2 when a pattern matches no file.
+- [x] **CLI-029**: Where index.yaml sets settings.base, when lidc check is run with neither --base nor --no-base, and with no --only that leaves out lost-links, it shall add the lost-links findings against that revision, and exit 2 when it names no commit.
+- [x] **CLI-030**: When lidc check is given --results or --base, it shall use them instead of settings.results or settings.base.

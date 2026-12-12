@@ -47,8 +47,9 @@ unusable [`settings`](project-layout.md#settings) entry. See
 Run a subset with `lidc check --only coverage,reverse-orphan`, or pass `checks` to the `lid_check` MCP tool.
 
 `ears-lint` and `code-coverage` are opt-in: they run only when named in `--only`, the `checks` parameter or
-[`settings.checks`](project-layout.md#settings). `lost-links` runs only with `lidc check --base REV` or the `base`
-parameter of `lid_check`, and `proven-coverage` only with `lidc check --results GLOB` or the `results` parameter.
+[`settings.checks`](project-layout.md#settings). `lost-links` runs only with `lidc check --base REV`, the `base`
+parameter of `lid_check` or `settings.base`, and `proven-coverage` only with `lidc check --results GLOB`, the `results`
+parameter or `settings.results`.
 
 ## What each check guards
 
@@ -281,8 +282,8 @@ line. See [Guarding against lost links](cli.md#guarding-against-lost-links).
 
 ### `lost-links`
 
-Runs only with `lidc check --base REV` or the `base` parameter of `lid_check`, which compare the project with
-the same project at a git revision. A spec that was marked `[x]` and cited by a test or code at the base is reported
+Runs only with `lidc check --base REV`, the `base` parameter of `lid_check` or
+`settings.base`, which compare the project with the same project at a git revision. A spec that was marked `[x]` and cited by a test or code at the base is reported
 when nothing cites it now and either it is now `[ ]` or `[D]`, or no spec file defines it any more. Every other check
 accepts both changes, so without this one a lost link goes unnoticed. LID allows removing specs that are no longer
 wanted, so these are warnings.
@@ -296,8 +297,8 @@ A failing or unproven spec is reported at its spec line. See [Proving coverage w
 
 ### `proven-coverage`
 
-Runs only with `lidc check --results GLOB` or the `results` parameter of `lid_check`, which read the JUnit
-XML reports a test run wrote. `coverage` accepts a spec once a test file cites it, though that test may be skipped,
+Runs only with `lidc check --results GLOB`, the `results` parameter of `lid_check` or
+`settings.results`, which read the JUnit XML reports a test run wrote. `coverage` accepts a spec once a test file cites it, though that test may be skipped,
 never run, or failing. This check joins each `[x]` spec's test citations to the test cases reported for those files:
 a case whose `file` attribute is the cited file's path, or a `/`-bounded suffix of it, or, without a `file`, whose
 `classname` with `.` and `::` read as `/` ends the path without its extension. A failing case is an error. No matching

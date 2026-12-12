@@ -67,7 +67,7 @@ The file formats are described in [Project layout](project-layout.md).
 Runs the coherence checks and reports what it finds.
 
 ```sh
-lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --no-baseline | --write-baseline FILE] [--base REV] [--results GLOB]...
+lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | --no-baseline | --write-baseline FILE] [--base REV | --no-base] [--results GLOB... | --no-results]
 ```
 
 | Flag | Default | Meaning |
@@ -77,14 +77,16 @@ lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | 
 | `--baseline FILE` | `settings.baseline` | Report, and fail on, only findings the baseline file does not record. See [Baselines](#baselines). `FILE` is relative to the working directory; `settings.baseline` to the project root. |
 | `--no-baseline` | | Ignore `settings.baseline` and report every finding. |
 | `--write-baseline FILE` | none | Record the current findings (after `--only`) in `FILE`, replacing it, and exit 0. |
-| `--base REV` | none | Also compare with the project at git revision `REV` and report [lost links](#guarding-against-lost-links) as `lost-links` warnings. |
-| `--results GLOB` | none | Read JUnit XML test results (a path, or a glob with `*` and `**`, relative to the working directory; repeatable) and report [unproven coverage](#proving-coverage-with-test-results) as `proven-coverage` findings. |
+| `--base REV` | `settings.base` | Also compare with the project at git revision `REV` and report [lost links](#guarding-against-lost-links) as `lost-links` warnings. |
+| `--no-base` | | Ignore `settings.base`. |
+| `--results GLOB` | `settings.results` | Read JUnit XML test results (a path, or a glob with `*` and `**`, relative to the working directory; repeatable) and report [unproven coverage](#proving-coverage-with-test-results) as `proven-coverage` findings. `settings.results` patterns are relative to the project root. |
+| `--no-results` | | Ignore `settings.results`. |
 
 15 of the 19 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
 
 `schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`, `lost-links`, `proven-coverage`, `staleness`
 
-`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`. [`lost-links`](checks.md#lost-links) reports only with `--base`, and [`proven-coverage`](checks.md#proven-coverage) only with `--results`. [`staleness`](checks.md#staleness) runs by default but reports nothing until [`lidc stamp`](#lidc-stamp) has written a stamps file.
+`ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only` or `settings.checks`. [`lost-links`](checks.md#lost-links) reports only with `--base` or [`settings.base`](project-layout.md#settings), and [`proven-coverage`](checks.md#proven-coverage) only with `--results` or `settings.results`; an `--only` that leaves either check out also turns its setting off. [`staleness`](checks.md#staleness) runs by default but reports nothing until [`lidc stamp`](#lidc-stamp) has written a stamps file.
 
 Text output groups findings by severity, errors first. Each finding shows the location, the check ID, the message and, after `→`, a suggested fix:
 
@@ -407,8 +409,8 @@ Exit 2 covers:
 - an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line and, for the common shapes (`arrows` as a list, no `schema_version`, an invalid segment ID, a segment without `detail`), says what LID expects ([Load errors](project-layout.md#load-errors-and-repairs));
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
 - a `--baseline` file that cannot be read or is not a version 1 baseline;
-- a `--base` revision that does not name a commit or has no LID project at the same path, a project outside a git repository, or `git` not on PATH;
-- a `--results` pattern that matches no file, or a results file that cannot be read or holds no JUnit test case;
+- a `--base` revision (or `settings.base`) that does not name a commit or has no LID project at the same path, a project outside a git repository, or `git` not on PATH;
+- a `--results` pattern (or `settings.results` entry) that matches no file, or a results file that cannot be read or holds no JUnit test case;
 - for the query commands, an unknown segment, check or status, an invalid spec ID, or an undefined ID given to `specs`;
 - for `stamp`, an invalid spec ID, an ID that is not defined or not implemented, or a `docs/arrows/stamps.yaml` that cannot be parsed or has another `version`;
 - `init` in a directory that already has a LID project, or with an invalid `--segment` or `--spec-prefix`.

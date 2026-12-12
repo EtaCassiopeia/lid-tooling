@@ -32,7 +32,7 @@ The server handles every file extension `lidc check` treats as code (Java, Kotli
 
 ## Status bar
 
-The **LID Check Summary** widget on the right of the status bar shows the result of the server's last full check, the same findings `lidc check` reports, following the project's [settings](project-layout.md#settings) (`checks` and `baseline`).
+The **LID Check Summary** widget on the right of the status bar shows the result of the server's last full check, the same findings `lidc check` reports, following the project's [settings](project-layout.md#settings) (`checks`, `baseline`, and `results` and `base`, which add failing tests and lost links).
 
 | Widget | Meaning |
 |--------|---------|

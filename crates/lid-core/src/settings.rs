@@ -6,6 +6,8 @@
 //!   checks: [reverse-orphan, coverage]   # run when none are asked for
 //!   fail_on: warning                     # lidc check's default --fail-on
 //!   baseline: lid-baseline.json          # findings it records are set aside
+//!   results: [target/test-results/**/*.xml]  # JUnit results, for proven-coverage
+//!   base: main                           # git revision, for lost-links
 //! ```
 //!
 //! An entry that cannot be used is ignored and reported as a `schema`
@@ -31,6 +33,19 @@ pub struct ProjectSettings {
     pub fail_on: Option<Severity>,
     /// The baseline file, relative to the project root.
     pub baseline: Option<PathBuf>,
+    /// JUnit XML paths or globs, relative to the project root.
+    pub results: Vec<String>,
+    /// The git revision to compare with.
+    pub base: Option<String>,
+}
+
+/// Whether `v` is a non-empty path inside the root: not absolute, no `..`.
+fn inside_root(v: &str) -> bool {
+    !v.is_empty()
+        && !v.starts_with(['/', '\\'])
+        && Path::new(v)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
 /// Validate `raw`: the usable settings, and a problem for each entry left out.
@@ -72,12 +87,8 @@ pub fn resolve(raw: &Settings) -> (ProjectSettings, Vec<IndexProblem>) {
             .ok()
     });
     let baseline = raw.baseline.as_deref().and_then(|v| {
-        let p = Path::new(v);
-        let inside = !v.is_empty()
-            && p.components()
-                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        if inside {
-            Some(p.to_path_buf())
+        if inside_root(v) {
+            Some(PathBuf::from(v))
         } else {
             problems.push(IndexProblem {
                 key: "settings.baseline".into(),
@@ -88,11 +99,39 @@ pub fn resolve(raw: &Settings) -> (ProjectSettings, Vec<IndexProblem>) {
             None
         }
     });
+    let mut results = Vec::new();
+    for v in &raw.results {
+        if inside_root(v) {
+            results.push(v.clone());
+        } else {
+            problems.push(IndexProblem {
+                key: "settings.results".into(),
+                message: format!(
+                    "settings.results `{v}` must be a path or glob relative to the project root, without `..`; it was ignored"
+                ),
+            });
+        }
+    }
+    let base = raw.base.as_deref().and_then(|v| {
+        if v.trim().is_empty() || v.starts_with('-') {
+            problems.push(IndexProblem {
+                key: "settings.base".into(),
+                message: format!(
+                    "settings.base `{v}` must be a git revision such as `main`, not empty or starting with `-`; it was ignored"
+                ),
+            });
+            None
+        } else {
+            Some(v.to_owned())
+        }
+    });
     let settings = ProjectSettings {
         checks: (!raw.checks.is_empty() && !checks.is_empty()).then_some(checks),
         enable,
         fail_on,
         baseline,
+        results,
+        base,
     };
     (settings, problems)
 }
@@ -125,6 +164,86 @@ pub fn run_checks(repo: &LidRepo, requested: Option<&BTreeSet<CheckId>>) -> Vec<
         .filter(|c| runs(c.id()))
         .flat_map(|c| c.run(repo))
         .collect()
+}
+
+/// Why `settings.results` or `settings.base` could not be applied.
+#[derive(Debug, thiserror::Error)]
+pub enum EvidenceError {
+    #[error("settings.base {rev}: {source}")]
+    Base {
+        rev: String,
+        source: crate::lost_links::LostLinksError,
+    },
+    #[error("settings.results: {0}")]
+    Results(#[from] crate::junit::JunitError),
+    #[error("settings.results: {} leads outside the project", path.display())]
+    Outside { path: PathBuf },
+}
+
+/// The `lost-links` findings against `settings.base`, when it is set.
+///
+/// # Errors
+/// When the revision cannot be compared with.
+pub fn base_findings(repo: &LidRepo) -> Result<Vec<Finding>, EvidenceError> {
+    match repo.settings().base {
+        Some(rev) => crate::lost_links::lost_links_since(repo, &rev)
+            .map_err(|source| EvidenceError::Base { rev, source }),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The `proven-coverage` findings from the JUnit files `settings.results`
+/// matches, read from the project root; none when it is not set. The
+/// project names these files, so like `lid_check` it reads none outside it.
+///
+/// # Errors
+/// When a pattern matches no file, a file holds no JUnit test case, or a
+/// match leads outside the project through a symlink.
+pub fn results_findings(repo: &LidRepo) -> Result<Vec<Finding>, EvidenceError> {
+    let patterns = repo.settings().results;
+    if patterns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    for pattern in &patterns {
+        files.extend(crate::junit::expand(&repo.root, pattern)?);
+    }
+    for file in &files {
+        let inside = std::fs::canonicalize(file).is_ok_and(|real| real.starts_with(&repo.root));
+        if !inside {
+            return Err(EvidenceError::Outside {
+                path: crate::baseline::root_relative(file, &repo.root).into(),
+            });
+        }
+    }
+    Ok(proven_from(repo, files)?)
+}
+
+/// The `proven-coverage` findings from the JUnit files `patterns` match,
+/// relative to `dir`.
+///
+/// # Errors
+/// When a pattern matches no file or a file holds no JUnit test case.
+pub fn results_from(
+    repo: &LidRepo,
+    dir: &Path,
+    patterns: &[String],
+) -> Result<Vec<Finding>, crate::junit::JunitError> {
+    let mut files = Vec::new();
+    for pattern in patterns {
+        files.extend(crate::junit::expand(dir, pattern)?);
+    }
+    proven_from(repo, files)
+}
+
+fn proven_from(
+    repo: &LidRepo,
+    mut files: Vec<PathBuf>,
+) -> Result<Vec<Finding>, crate::junit::JunitError> {
+    files.sort();
+    files.dedup();
+    let cases = crate::junit::read_results(&files)?;
+    Ok(crate::proven::proven_coverage(repo, &cases))
 }
 
 /// Why a baseline could not be applied.
@@ -208,6 +327,37 @@ mod tests {
         );
         assert_eq!(s.checks.unwrap().len(), 1);
         assert_eq!((s.fail_on, s.baseline), (None, None));
+    }
+
+    #[test]
+    fn results_and_base_outside_the_rules_are_ignored_and_reported() {
+        let raw = |results: &[&str], base: Option<&str>| Settings {
+            results: results.iter().map(|s| (*s).to_owned()).collect(),
+            base: base.map(str::to_owned),
+            ..Settings::default()
+        };
+        let (s, problems) = resolve(&raw(&["reports/**/*.xml", "./r.xml"], Some("main")));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(s.results, ["reports/**/*.xml", "./r.xml"]);
+        assert_eq!(s.base.as_deref(), Some("main"));
+        // A block that sets only `base` still counts as settings.
+        let base_only_is_empty = raw(&[], Some("main")).is_empty();
+        assert!(!base_only_is_empty);
+
+        for (results, base) in [
+            (&["/abs/*.xml"][..], Some("-x")),
+            (&["../up.xml"][..], Some("")),
+            (&["\\\\host\\r.xml"][..], Some("--output=x")),
+        ] {
+            let (s, problems) = resolve(&raw(results, base));
+            let keys: Vec<&str> = problems.iter().map(|p| p.key.as_str()).collect();
+            assert_eq!(
+                keys,
+                ["settings.results", "settings.base"],
+                "{results:?} {base:?}"
+            );
+            assert!(s.results.is_empty() && s.base.is_none());
+        }
     }
 
     #[test]
