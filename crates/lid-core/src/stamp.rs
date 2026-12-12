@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 use crate::LidRepo;
 use crate::checks::{Category, CheckId, Finding, Location, Severity};
 use crate::edit;
-use crate::model::{CitationKind, SpecId, SpecLine, SpecStatus};
+use crate::model::{CitationKind, SpecCitation, SpecFile, SpecId, SpecLine, SpecStatus};
 
 /// The stamps file, relative to the project root.
 pub const STAMPS_PATH: &str = "docs/arrows/stamps.yaml";
@@ -183,7 +183,9 @@ pub fn write(root: &Path, stamps: &Stamps) -> Result<(), StampError> {
 /// that cannot be stamped, before anything is written; otherwise an error
 /// reading or writing the stamps file.
 pub fn stamp(repo: &LidRepo, ids: Option<&[SpecId]>, verdict: &str) -> Result<Stamped, StampError> {
-    let defined = definitions(repo);
+    let on_disk = Buffers::new();
+    let view = View::new(repo, &on_disk);
+    let defined = view.definitions();
     let targets: Vec<&SpecLine> = if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
@@ -214,10 +216,13 @@ pub fn stamp(repo: &LidRepo, ids: Option<&[SpecId]>, verdict: &str) -> Result<St
     };
 
     let mut stamps = read(&repo.root)?.unwrap_or_default();
-    let mut files = FileCache::default();
+    let mut files = FileCache {
+        texts: HashMap::new(),
+        buffers: &on_disk,
+    };
     let mut stamped = Vec::new();
     for line in targets {
-        let hash = spec_hash(repo, line, &mut files);
+        let hash = spec_hash(&repo.root, &view.citations, line, &mut files);
         stamps.stamps.insert(
             line.id.clone(),
             Stamp {
@@ -244,8 +249,25 @@ pub fn stamp(repo: &LidRepo, ids: Option<&[SpecId]>, verdict: &str) -> Result<St
 /// stamp whose spec is gone or no longer implemented.
 #[must_use]
 pub fn staleness(repo: &LidRepo) -> Vec<Finding> {
+    staleness_with(repo, &Buffers::new())
+}
+
+/// Texts that stand in for files on disk, by absolute path: an editor's
+/// unsaved buffers.
+pub type Buffers = BTreeMap<PathBuf, String>;
+
+/// [`staleness`] with the files in `buffers` read from there instead of
+/// from disk: the stamps file, a spec file (its spec lines are read from the
+/// buffer) and a test file (its citations are too).
+#[must_use]
+pub fn staleness_with(repo: &LidRepo, buffers: &Buffers) -> Vec<Finding> {
+    let view = View::new(repo, buffers);
     let path = repo.root.join(STAMPS_PATH);
-    let stamps = match read(&repo.root) {
+    let stamps = match buffers.get(&path) {
+        Some(text) => Stamps::parse(text).map(Some),
+        None => read(&repo.root),
+    };
+    let stamps = match stamps {
         Ok(None) => return Vec::new(),
         Ok(Some(s)) => s,
         Err(e) => {
@@ -263,9 +285,15 @@ pub fn staleness(repo: &LidRepo) -> Vec<Finding> {
             }];
         }
     };
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let defined = definitions(repo);
-    let mut files = FileCache::default();
+    let text = buffers
+        .get(&path)
+        .cloned()
+        .unwrap_or_else(|| std::fs::read_to_string(&path).unwrap_or_default());
+    let defined = view.definitions();
+    let mut files = FileCache {
+        texts: HashMap::new(),
+        buffers,
+    };
     let mut out = Vec::new();
     for (id, entry) in &stamps.stamps {
         let obsolete = |why: &str| Finding {
@@ -289,7 +317,7 @@ pub fn staleness(repo: &LidRepo) -> Vec<Finding> {
             out.push(obsolete("the spec is no longer implemented ([x])"));
             continue;
         }
-        if spec_hash(repo, line, &mut files) != entry.hash {
+        if spec_hash(&repo.root, &view.citations, line, &mut files) != entry.hash {
             out.push(Finding {
                 check: CheckId::Staleness,
                 severity: Severity::Warning,
@@ -299,7 +327,7 @@ pub fn staleness(repo: &LidRepo) -> Vec<Finding> {
                     entry.verdict
                 ),
                 location: Some(Location {
-                    path: spec_path(repo, id),
+                    path: view.spec_path(id),
                     line: Some(line.line),
                 }),
                 spec: Some(id.clone()),
@@ -311,25 +339,6 @@ pub fn staleness(repo: &LidRepo) -> Vec<Finding> {
     out
 }
 
-/// The first definition of each spec ID.
-fn definitions(repo: &LidRepo) -> BTreeMap<&SpecId, &SpecLine> {
-    let mut out = BTreeMap::new();
-    for file in &repo.specs {
-        for line in &file.specs {
-            out.entry(&line.id).or_insert(line);
-        }
-    }
-    out
-}
-
-fn spec_path(repo: &LidRepo, id: &SpecId) -> PathBuf {
-    repo.specs
-        .iter()
-        .find(|f| f.specs.iter().any(|s| &s.id == id))
-        .map(|f| f.path.clone())
-        .unwrap_or_default()
-}
-
 /// The 1-based line of `id`'s entry in the stamps file text.
 fn entry_line(text: &str, id: &SpecId) -> Option<usize> {
     let key = format!("{id}:");
@@ -338,24 +347,106 @@ fn entry_line(text: &str, id: &SpecId) -> Option<usize> {
         .map(|i| i + 1)
 }
 
-/// File texts read so far, by root-relative path.
-#[derive(Default)]
-struct FileCache(HashMap<PathBuf, String>);
+/// The spec files and test citations of `repo`, with those of the files in
+/// `buffers` read from the buffer.
+struct View {
+    specs: Vec<SpecFile>,
+    citations: Vec<SpecCitation>,
+}
 
-impl FileCache {
+impl View {
+    fn new(repo: &LidRepo, buffers: &Buffers) -> Self {
+        let buffered = |p: &Path| buffers.get(&repo.root.join(p));
+        let specs = repo
+            .specs
+            .iter()
+            .map(|f| match buffered(&f.path) {
+                Some(text) => crate::parse::markdown::parse_spec_file(text, &f.path),
+                None => f.clone(),
+            })
+            .collect();
+        let classifier = crate::parse::source::PathClassifier::from_arrow_docs(&repo.arrow_docs);
+        let mut citations: Vec<SpecCitation> = repo
+            .citations
+            .iter()
+            .filter(|c| c.kind == CitationKind::Test && buffered(&c.file).is_none())
+            .cloned()
+            .collect();
+        for (abs, text) in buffers {
+            let Ok(rel) = abs.strip_prefix(&repo.root) else {
+                continue;
+            };
+            // Only a file the load scanned, or a new one: a saved file it
+            // left out (ignored, or in a nested project) cites nothing.
+            let scanned = repo
+                .citations
+                .iter()
+                .any(|c| repo.root.join(&c.file) == *abs);
+            if classifier.classify(rel) != CitationKind::Test || (!scanned && abs.exists()) {
+                continue;
+            }
+            citations.extend(
+                crate::parse::source::find_citations_in_text(rel, text)
+                    .into_iter()
+                    .map(|c| SpecCitation {
+                        id: c.id,
+                        file: rel.to_path_buf(),
+                        line: c.line + 1,
+                        kind: CitationKind::Test,
+                    }),
+            );
+        }
+        Self { specs, citations }
+    }
+
+    /// The first definition of each spec ID.
+    fn definitions(&self) -> BTreeMap<&SpecId, &SpecLine> {
+        let mut out = BTreeMap::new();
+        for file in &self.specs {
+            for line in &file.specs {
+                out.entry(&line.id).or_insert(line);
+            }
+        }
+        out
+    }
+
+    fn spec_path(&self, id: &SpecId) -> PathBuf {
+        self.specs
+            .iter()
+            .find(|f| f.specs.iter().any(|s| &s.id == id))
+            .map(|f| f.path.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// File texts read so far, by root-relative path, preferring `buffers`.
+struct FileCache<'a> {
+    texts: HashMap<PathBuf, String>,
+    buffers: &'a Buffers,
+}
+
+impl FileCache<'_> {
     fn get(&mut self, root: &Path, file: &Path) -> &str {
-        self.0.entry(file.to_path_buf()).or_insert_with(|| {
+        let buffers = self.buffers;
+        self.texts.entry(file.to_path_buf()).or_insert_with(|| {
             // A cited file that cannot be read hashes as empty, which
             // changes the hash: staleness then asks for a review.
-            std::fs::read_to_string(root.join(file)).unwrap_or_default()
+            buffers
+                .get(&root.join(file))
+                .cloned()
+                .unwrap_or_else(|| std::fs::read_to_string(root.join(file)).unwrap_or_default())
         })
     }
 }
 
 /// The current hash of `spec` and the blocks of the tests citing it.
-fn spec_hash(repo: &LidRepo, spec: &SpecLine, files: &mut FileCache) -> String {
-    let mut sites: Vec<(&Path, usize)> = repo
-        .citations
+fn spec_hash(
+    root: &Path,
+    citations: &[SpecCitation],
+    spec: &SpecLine,
+    files: &mut FileCache,
+) -> String {
+    let mut sites: Vec<(&Path, usize)> = citations
         .iter()
         .filter(|c| c.kind == CitationKind::Test && c.id == spec.id)
         .map(|c| (c.file.as_path(), c.line))
@@ -365,8 +456,8 @@ fn spec_hash(repo: &LidRepo, spec: &SpecLine, files: &mut FileCache) -> String {
     let mut blocks: Vec<(String, String)> = sites
         .into_iter()
         .map(|(file, line)| {
-            let rel = file.strip_prefix(&repo.root).unwrap_or(file);
-            let text = files.get(&repo.root, rel);
+            let rel = file.strip_prefix(root).unwrap_or(file);
+            let text = files.get(root, rel);
             (
                 rel.to_string_lossy().replace('\\', "/"),
                 normalize_block(&test_block(text, line)),
@@ -623,6 +714,105 @@ mod tests {
 
     fn ids(stamped: &Stamped) -> Vec<&str> {
         stamped.stamped.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn unsaved_buffers_stand_in_for_the_files_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        stamp(&repo, None, "ok").unwrap();
+        let stale = |buffers: &Buffers| -> Vec<String> {
+            staleness_with(&repo, buffers)
+                .iter()
+                .map(|f| f.spec.as_ref().unwrap().to_string())
+                .collect()
+        };
+        let test = repo.root.join("tests/a.rs");
+        let specs = repo.root.join("docs/intent/auth/auth-specs.md");
+        let on_disk = fs::read_to_string(&test).unwrap();
+        assert_eq!(stale(&Buffers::new()).len(), 0);
+
+        // Editing AUTH-002's test block, unsaved.
+        let edited = on_disk.replacen(
+            "fn b() {\n    assert!(true);",
+            "fn b() {\n    assert!(false);",
+            1,
+        );
+        let mut buffers = Buffers::from([(test.clone(), edited)]);
+        assert_eq!(stale(&buffers), ["AUTH-002"]);
+        // Moving the tests down: the citations are read from the buffer too.
+        buffers.insert(test.clone(), format!("use x;\n\n{on_disk}"));
+        assert_eq!(stale(&buffers).len(), 0);
+        // Undoing the edit clears it, as does the text on disk.
+        buffers.insert(test.clone(), on_disk);
+        assert_eq!(stale(&buffers).len(), 0);
+
+        // Editing AUTH-001's text in the unsaved spec file.
+        let spec_text = fs::read_to_string(&specs)
+            .unwrap()
+            .replace("**AUTH-001**: a.", "**AUTH-001**: a, changed.");
+        buffers.insert(specs, spec_text);
+        assert_eq!(stale(&buffers), ["AUTH-001"]);
+        assert!(stale(&Buffers::new()).is_empty(), "disk is unchanged");
+    }
+
+    #[test]
+    fn a_buffered_stamps_file_or_test_file_is_read_from_the_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = project(dir.path());
+        stamp(&repo, None, "ok").unwrap();
+        let stamps = repo.root.join(STAMPS_PATH);
+        let on_disk = fs::read_to_string(&stamps).unwrap();
+
+        // An entry edited in the buffered stamps file.
+        let rehashed = on_disk.replacen("hash: ", "hash: 0", 1);
+        let got = staleness_with(&repo, &Buffers::from([(stamps.clone(), rehashed)]));
+        assert_eq!(got.len(), 1, "{got:?}");
+        // A buffered stamps file that does not parse is the error, at the file.
+        let got = staleness_with(
+            &repo,
+            &Buffers::from([(stamps.clone(), "version: [".into())]),
+        );
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].severity, Severity::Error);
+        assert_eq!(got[0].location.as_ref().unwrap().path, stamps);
+
+        // A new test file that exists only in a buffer cites AUTH-001 too,
+        // which changes AUTH-001's hash.
+        let new_test = repo.root.join("tests/b.rs");
+        let got = staleness_with(
+            &repo,
+            &Buffers::from([(new_test, "// @spec AUTH-001\n#[test]\nfn c() {}\n".into())]),
+        );
+        let ids: Vec<String> = got
+            .iter()
+            .map(|f| f.spec.as_ref().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, ["AUTH-001"]);
+        // A buffer that is not a test file, outside the project, or a saved
+        // file the load left out (here: one in a nested project) adds nothing.
+        let nested = repo.root.join("tests/fixture");
+        fs::create_dir_all(nested.join("docs/arrows")).unwrap();
+        fs::write(
+            nested.join("docs/arrows/index.yaml"),
+            "schema_version: 2\narrows: {}\n",
+        )
+        .unwrap();
+        let fixture = nested.join("tests/x.rs");
+        fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+        fs::write(&fixture, "// @spec AUTH-001\n").unwrap();
+        let elsewhere = Buffers::from([
+            (fixture, "// @spec AUTH-001\n".into()),
+            (
+                repo.root.join("src/lib.rs"),
+                "// @spec AUTH-001\nfn d() {}\n".into(),
+            ),
+            (
+                PathBuf::from("/elsewhere/tests/x.rs"),
+                "// @spec AUTH-001\n".into(),
+            ),
+        ]);
+        assert_eq!(staleness_with(&repo, &elsewhere).len(), 0);
     }
 
     #[test]

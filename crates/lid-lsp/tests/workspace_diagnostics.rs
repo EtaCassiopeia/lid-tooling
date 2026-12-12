@@ -655,3 +655,104 @@ fn completion_never_offers_an_id_below_the_recorded_high_water_mark() {
     assert!(labels.contains(&"AUTH-009"), "{labels:?}");
     assert!(!labels.contains(&"AUTH-002"), "{labels:?}");
 }
+
+/// A project with one stamped spec, AUTH-001, cited above `fn a` in
+/// `tests/a.rs`.
+fn stamped_project() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let w = |rel: &str, text: &str| {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    w(
+        "docs/arrows/index.yaml",
+        "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+    );
+    w(
+        "docs/arrows/auth.md",
+        "# auth\n\n## References\n\n### EARS\n- docs/intent/auth/auth-specs.md\n",
+    );
+    w(
+        "docs/intent/auth/auth-specs.md",
+        "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n",
+    );
+    w(
+        "tests/a.rs",
+        "// @spec AUTH-001\n#[test]\nfn a() {\n    assert!(true);\n}\n",
+    );
+    let repo = lid_core::LidRepo::discover(&root).unwrap();
+    lid_core::stamp::stamp(&repo, None, "ok").unwrap();
+    (dir, root)
+}
+
+// @spec XS-013
+#[test]
+fn staleness_follows_unsaved_buffers() {
+    let (_dir, root) = stamped_project();
+    let specs = root.join("docs/intent/auth/auth-specs.md");
+    let test = root.join("tests/a.rs");
+    let saved = fs::read_to_string(&test).unwrap();
+    let mut s = Session::start(&root);
+    s.drain(Duration::from_millis(500));
+
+    // The cited block edited, not saved: the spec shows as stale.
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {"uri": uri(&test), "languageId": "rust", "version": 1, "text": saved}}),
+    );
+    s.notify(
+        "textDocument/didChange",
+        &json!({"textDocument": {"uri": uri(&test), "version": 2}, "contentChanges": [{"text": saved.replace("assert!(true)", "assert!(false)")}]}),
+    );
+    s.wait_publish(
+        &specs,
+        "a staleness warning from the edited buffer",
+        has("staleness"),
+    );
+
+    // Undone: it clears, still unsaved.
+    s.notify(
+        "textDocument/didChange",
+        &json!({"textDocument": {"uri": uri(&test), "version": 3}, "contentChanges": [{"text": saved.clone()}]}),
+    );
+    s.wait_publish(&specs, "the warning cleared", |d| !has("staleness")(d));
+
+    // Edited again, then closed without saving: back to the file on disk.
+    s.notify(
+        "textDocument/didChange",
+        &json!({"textDocument": {"uri": uri(&test), "version": 4}, "contentChanges": [{"text": saved.replace("assert!(true)", "assert!(false)")}]}),
+    );
+    s.wait_publish(&specs, "stale again", has("staleness"));
+    s.notify(
+        "textDocument/didClose",
+        &json!({"textDocument": {"uri": uri(&test)}}),
+    );
+    s.wait_publish(&specs, "fresh once the test buffer closed", |d| {
+        !has("staleness")(d)
+    });
+
+    // The spec's own text edited in its open buffer.
+    let spec_text = fs::read_to_string(&specs).unwrap();
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {"uri": uri(&specs), "languageId": "markdown", "version": 1, "text": spec_text}}),
+    );
+    s.notify(
+        "textDocument/didChange",
+        &json!({"textDocument": {"uri": uri(&specs), "version": 2}, "contentChanges": [{"text": spec_text.replace("log in", "log in quickly")}]}),
+    );
+    s.wait_publish(
+        &specs,
+        "a staleness warning on the edited spec",
+        has("staleness"),
+    );
+
+    // Closed without saving: back to the files on disk, which are fresh.
+    s.notify(
+        "textDocument/didClose",
+        &json!({"textDocument": {"uri": uri(&specs)}}),
+    );
+    s.wait_publish(&specs, "fresh again once closed", |d| !has("staleness")(d));
+}

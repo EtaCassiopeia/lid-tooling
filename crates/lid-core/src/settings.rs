@@ -144,20 +144,26 @@ impl LidRepo {
     }
 }
 
+/// Whether `id` runs when no checks are asked for: it is in
+/// `settings.enable` or `settings.checks`, or, without `settings.checks`,
+/// it is not [opt-in](CheckId::is_opt_in).
+#[must_use]
+pub fn runs_by_default(repo: &LidRepo, id: CheckId) -> bool {
+    let settings = repo.settings();
+    settings.enable.contains(&id)
+        || settings
+            .checks
+            .as_ref()
+            .map_or(!id.is_opt_in(), |c| c.contains(&id))
+}
+
 /// Run `requested` checks, or the project's `settings.checks` when it is
 /// `None`, or else every check that is not [opt-in](CheckId::is_opt_in).
 #[must_use]
 pub fn run_checks(repo: &LidRepo, requested: Option<&BTreeSet<CheckId>>) -> Vec<Finding> {
-    let settings = repo.settings();
     let runs = |id: CheckId| match requested {
         Some(r) => r.contains(&id),
-        None => {
-            settings.enable.contains(&id)
-                || settings
-                    .checks
-                    .as_ref()
-                    .map_or(!id.is_opt_in(), |c| c.contains(&id))
-        }
+        None => runs_by_default(repo, id),
     };
     all_checks()
         .iter()

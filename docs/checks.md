@@ -218,7 +218,9 @@ Runs when `docs/arrows/stamps.yaml` exists, and reports nothing otherwise. An `[
 nothing about whether either changed since someone judged that the test checks the spec. `lidc stamp` records, for
 each spec, a hash of its text and of the block of every test that cites it, with a verdict. This check hashes them
 again: a stamped `[x]` spec whose hash differs is a warning, as is a stamp whose spec is no longer defined or no longer
-`[x]`. Moving or re-indenting a test block keeps its hash. A stamps file that cannot be read is an error.
+`[x]`. Moving or re-indenting a test block keeps its hash. A stamps file that cannot be read is an error. In the
+editor, the open files are read as they are, unsaved edits included, so editing a stamped spec or a test block citing
+it shows the warning at once and undoing the edit clears it.
 
 **Fix:** review the spec and its tests, then run `lidc stamp ID` to record the new hash; remove an obsolete stamp from
 the file.

@@ -44,6 +44,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- In the editor, `staleness` follows unsaved buffers: editing a stamped spec, or a test block citing it, shows the
+  warning before saving, and undoing the edit or closing the buffer unsaved clears it. `lidc` and `lid_check` read the
+  files on disk as before.
 - `proven-coverage` joins each test citation to its own test: the test the citation sits above (`fn`, `def`,
   `it("…")`, …) and the JUnit cases naming it (`tests::NAME`, `NAME[param]`, …), so a failing test no longer fails
   every spec cited in the same file. A citation above a group (`describe`, `mod`, `class`), or a test no case names,

@@ -95,7 +95,7 @@ advertises `capabilities.experimental.lidNavigator.version = 1`.
 | `lid/graph` | request, client → server | Returns the graph: nodes with status, spec counts and files; `blocks` and `child` edges; clusters |
 | `workspace/executeCommand` | request, client → server | One of `lid.navigator.addSegment`, `updateSegment`, `removeConnection`, `addSpec`, `setSpecStatus`, each taking one object argument and returning `{ message }` |
 | `lid/graphChanged` | notification, server → client | Sent after every reload; the client asks for the graph again |
-| `lid/checkSummary` | notification, server → client | The counts of errors, warnings and infos, per file and in total, for a status bar. Sent only when the client passes `initializationOptions.checkSummary: true`, and only when the counts change |
+| `lid/checkSummary` | notification, server → client | The counts of errors, warnings and infos, per file and in total, for a status bar. Sent only when the client passes `initializationOptions.checkSummary: true`, and only when the counts change. The counts are those of the last load, so `staleness` warnings from unsaved edits show in the diagnostics before they do here |
 
 The page itself, `extensions/navigator-ui`, is built once and hosted by every editor. The host only relays messages
 between the page and `lid-lsp`, and only lets `lid/graph` and `workspace/executeCommand` through. Any editor that can
