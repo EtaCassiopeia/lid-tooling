@@ -680,7 +680,7 @@ async fn check_with_results_reports_proven_coverage() {
     assert_eq!(f["spec"], "AUTH-001", "{v}");
     assert_eq!(
         f["message"],
-        "spec `AUTH-001`: a test in tests/login.rs fails (login)"
+        "spec `AUTH-001`: a test in tests/login.rs fails (login; matched by file)"
     );
     assert_eq!(f["location"]["line"], 7, "{v}");
 

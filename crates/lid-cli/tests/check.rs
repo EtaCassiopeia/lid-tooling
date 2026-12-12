@@ -1218,7 +1218,7 @@ fn results_prove_pass_and_report_failing_and_unrun_tests() {
             (
                 "AUTH-002",
                 "error",
-                "spec `AUTH-002`: a test in tests/session.test.ts fails (keeps \"session\")",
+                "spec `AUTH-002`: a test in tests/session.test.ts fails (keeps \"session\"; matched by file)",
                 4
             ),
             (
@@ -1464,4 +1464,162 @@ fn settings_results_are_not_read_through_a_symlink_out_of_the_project() {
     assert_eq!(code, Some(2), "{v}");
     let message = v["error"]["message"].as_str().unwrap();
     assert!(message.contains("leads outside the project"), "{v}");
+}
+
+// @spec CORE-034
+#[test]
+fn results_are_joined_to_the_test_under_each_citation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    make_minimal_repo(root, "");
+    fs::write(
+        root.join("docs/intent/auth/auth-specs.md"),
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [x] **AUTH-002**: ok.\n- [x] **AUTH-003**: ok.\n- [x] **AUTH-004**: ok.\n- [x] **AUTH-005**: ok.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/auth.test.ts"),
+        "// @spec AUTH-001\nit(\"logs in\", () => {\n  expect(1).toBe(1);\n});\n\n// @spec AUTH-002\nit(\"logs out\", () => {\n  expect(1).toBe(2);\n});\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/test_counts.py"),
+        "# @spec AUTH-003\n@pytest.mark.parametrize(\"n\", [1, 2])\ndef test_counts(n):\n    assert n < 2\n\n# @spec AUTH-004\ndef test_other():\n    assert True\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/misc.test.ts"),
+        "// @spec AUTH-005\nit(\"is named here\", () => {});\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("junit.xml"),
+        r#"<testsuites>
+  <testsuite name="ts">
+    <testcase name="auth logs in" file="tests/auth.test.ts"/>
+    <testcase name="auth logs out" file="tests/auth.test.ts"><failure/></testcase>
+    <testcase name="renamed since" file="tests/misc.test.ts"><failure/></testcase>
+  </testsuite>
+  <testsuite name="py">
+    <testcase name="test_counts[1]" classname="tests.test_counts"/>
+    <testcase name="test_counts[2]" classname="tests.test_counts"><failure/></testcase>
+    <testcase name="test_other" classname="tests.test_counts"/>
+  </testsuite>
+</testsuites>
+"#,
+    )
+    .unwrap();
+    let results = root.join("junit.xml");
+    let (code, v) = check_with(
+        root,
+        &["--only", "coverage", "--results", results.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(1), "{v}");
+    let got: Vec<(&str, &str, &str)> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["spec"].as_str().unwrap(),
+                f["severity"].as_str().unwrap(),
+                f["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "AUTH-002",
+                "error",
+                "spec `AUTH-002`: a test in tests/auth.test.ts fails (auth logs out)"
+            ),
+            (
+                "AUTH-003",
+                "error",
+                "spec `AUTH-003`: a test in tests/test_counts.py fails (test_counts[2])"
+            ),
+            (
+                "AUTH-005",
+                "error",
+                "spec `AUTH-005`: a test in tests/misc.test.ts fails (renamed since; matched by file)"
+            ),
+        ],
+        "{v}"
+    );
+}
+
+// @spec CORE-034
+#[test]
+fn results_join_groups_stacked_citations_and_sibling_titles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    make_minimal_repo(root, "");
+    fs::write(
+        root.join("docs/intent/auth/auth-specs.md"),
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [x] **AUTH-002**: ok.\n- [x] **AUTH-003**: ok.\n- [x] **AUTH-004**: ok.\n- [x] **AUTH-005**: ok.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/auth.test.ts"),
+        "// @spec AUTH-001\ndescribe(\"auth\", () => {\n  it(\"a\", () => {});\n  it(\"b\", () => {});\n});\n\n// @spec AUTH-002\n// @spec AUTH-003\nit(\"logs in\", () => {});\n\nit(\"user logs in\", () => {});\n\n// @spec AUTH-004\nit(\"later\", () => {});\n",
+    )
+    .unwrap();
+    // AUTH-005's own file passes.
+    fs::write(
+        root.join("tests/other.test.ts"),
+        "// @spec AUTH-005\nit(\"x\", () => {});\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("junit.xml"),
+        r#"<testsuite name="ts">
+  <testcase name="auth a" file="tests/auth.test.ts"/>
+  <testcase name="auth b" file="tests/auth.test.ts"><failure/></testcase>
+  <testcase name="logs in" file="tests/auth.test.ts"/>
+  <testcase name="user logs in" file="tests/auth.test.ts"><failure/></testcase>
+  <testcase name="later" file="tests/auth.test.ts"><skipped/></testcase>
+  <testcase name="x" file="tests/other.test.ts"/>
+</testsuite>
+"#,
+    )
+    .unwrap();
+    let results = root.join("junit.xml");
+    let (code, v) = check_with(
+        root,
+        &["--only", "coverage", "--results", results.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(1), "{v}");
+    let got: Vec<(&str, &str, &str)> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["spec"].as_str().unwrap(),
+                f["severity"].as_str().unwrap(),
+                f["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            // A group's citation counts every case of the file.
+            (
+                "AUTH-001",
+                "error",
+                "spec `AUTH-001`: a test in tests/auth.test.ts fails (auth b; matched by file)"
+            ),
+            // AUTH-002 and AUTH-003 share `logs in`, which passes; the failing
+            // `user logs in` is another test. `later` was skipped.
+            (
+                "AUTH-004",
+                "warning",
+                "spec `AUTH-004`: no test result covers its test citations in tests/auth.test.ts (every matching test was skipped)"
+            ),
+        ],
+        "{v}"
+    );
 }
