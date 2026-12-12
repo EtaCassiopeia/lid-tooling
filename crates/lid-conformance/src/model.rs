@@ -8,7 +8,9 @@
 //! `lld-decisions`, `spec-id-format`, `coverage`, `reverse-orphan`,
 //! `spec-status-counts`, `dag` and `path-coherent-prefix`. Arrow-doc `### Tests` / `### Code`
 //! declarations and `.ignore` files are outside it; the generator writes
-//! neither.
+//! neither. Both layouts are modelled (project-layout.md §Schema versions):
+//! version 2's `docs/intent/` tree and version 1's flat `docs/specs/` and
+//! `docs/llds/`, plus the files arrow docs list under `### EARS` / `### LLD`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -29,16 +31,19 @@ pub const MODEL_CHECKS: [&str; 7] = [
     "path-coherent-prefix",
 ];
 
-// project-layout.md §Spec lines
-static SPEC_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^- \[([ xD])\] \*\*([^*]+)\*\*: (.+)$").unwrap());
+// project-layout.md §Spec lines: the marker bare or in backticks.
+static SPEC_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^- (?:\[([ xD])\]|`\[([ xD])\]`) \*\*([^*]+)\*\*: (.+)$").unwrap()
+});
 // project-layout.md §Spec IDs
 static SPEC_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$").unwrap());
-/// A line "clearly meant as a spec": any bullet, any one-character marker,
-/// then a bold run, with the colon inside or outside the bold.
-static NEAR_MISS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*[-*+]\s*\[.\]\s*\*\*[^*]+\*\*").unwrap());
+/// A line "clearly meant as a spec" (project-layout.md §Spec lines): any
+/// bullet, any one-character marker, then a bold run (the colon inside or
+/// outside it; group 1) or an ID without the bold.
+static NEAR_MISS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*[-*+]\s*\[.\]\s*(?:\*\*([^*]+)\*\*|[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+:)").unwrap()
+});
 
 pub fn is_spec_id(s: &str) -> bool {
     SPEC_ID.is_match(s) && s.chars().any(|c| c.is_ascii_digit())
@@ -89,7 +94,8 @@ pub struct Model {
     pub citations: Vec<Citation>,
     pub blocks: Vec<(String, String)>,
     pub segments: BTreeSet<String>,
-    /// Root-relative paths of every `*-design.md` under `docs/intent/`.
+    /// Root-relative paths of every design doc: `*-design.md` under
+    /// `docs/intent/`, or for schema 1 the flat layout's.
     pub design_docs: Vec<String>,
     /// Segment → its arrow doc, root-relative (`docs/arrows/<detail>`).
     pub details: BTreeMap<String, String>,
@@ -102,6 +108,91 @@ pub struct Model {
     pub decision_files: Vec<String>,
     /// Folder (root-relative) → `prefix:` declared in a design doc there.
     pub design_prefixes: BTreeMap<String, Vec<String>>,
+    /// `schema_version`: 1 is the flat layout, 2 the `docs/intent/` tree.
+    pub schema: u64,
+    /// Segment → the spec and design files its arrow doc lists, which in
+    /// schema 1 are how a file finds its segment.
+    pub listed: BTreeMap<String, Vec<String>>,
+}
+
+/// The paths an arrow doc lists under `### EARS` and `### LLD` in its
+/// `## References` (project-layout.md §Arrow docs), root-relative.
+fn arrow_refs(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut ears, mut lld) = (Vec::new(), Vec::new());
+    let mut in_refs = false;
+    let mut section: Option<&str> = None;
+    for line in text.lines() {
+        if let Some(h) = line.strip_prefix("## ") {
+            in_refs = h.trim() == "References";
+            section = None;
+            continue;
+        }
+        if let Some(h) = line.strip_prefix("### ") {
+            let words: Vec<&str> = h.split_whitespace().collect();
+            let named = |w: &&&str| ["HLD", "LLD", "EARS", "Tests", "Code"].contains(*w);
+            section = match words.first() {
+                Some(&first) if in_refs && words.iter().filter(named).count() == 1 => {
+                    Some(first).filter(|f| *f == "EARS" || *f == "LLD")
+                }
+                _ => None,
+            };
+            continue;
+        }
+        if line.starts_with('#') {
+            section = None;
+            continue;
+        }
+        let (Some(sec), Some(bullet)) = (
+            section,
+            line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")),
+        ) else {
+            continue;
+        };
+        // The first code span, else the text before `§`, `—` or `;`, less a
+        // note after the path (`docs/x.md (the design)`).
+        let path = match bullet.split('`').nth(1) {
+            Some(span) if bullet.contains('`') => span.trim(),
+            _ => bullet
+                .split(['§', '—', ';'])
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .next()
+                .unwrap_or_default(),
+        };
+        if path.contains('/') || Path::new(path).extension().is_some_and(|e| e == "md") {
+            let list = if sec == "EARS" { &mut ears } else { &mut lld };
+            list.push(path.to_owned());
+        }
+    }
+    (ears, lld)
+}
+
+type Listed = BTreeMap<String, Vec<String>>;
+
+/// Per segment, the files its arrow doc (its `detail:`) lists under EARS
+/// and under LLD.
+fn listed_by_segment(root: &Path, index: &serde_yaml_ng::Value) -> (Listed, Listed) {
+    let mut seg_ears = Listed::new();
+    let mut seg_lld = Listed::new();
+    if let Some(arrows) = index.get("arrows").and_then(|a| a.as_mapping()) {
+        for (k, v) in arrows {
+            let (Some(id), Some(detail)) = (k.as_str(), v.get("detail").and_then(|d| d.as_str()))
+            else {
+                continue;
+            };
+            let text =
+                fs::read_to_string(root.join("docs/arrows").join(detail)).unwrap_or_default();
+            let (e, l) = arrow_refs(&text);
+            seg_ears.insert(id.to_owned(), e);
+            seg_lld.insert(id.to_owned(), l);
+        }
+    }
+    (seg_ears, seg_lld)
+}
+
+fn is_readme(name: &str) -> bool {
+    name.eq_ignore_ascii_case("README.md")
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -176,12 +267,11 @@ fn parse_spec_file(root: &Path, path: &Path) -> SpecFile {
     }
     let rel = rel_of(root, path);
     let dir = Path::new(&rel).parent().unwrap();
+    // §Prefix: the folder names under `docs/intent/`; none elsewhere.
     let derived = dir
         .strip_prefix("docs/intent")
-        .unwrap_or(dir)
-        .to_string_lossy()
-        .to_uppercase()
-        .replace('/', "-");
+        .map(|d| d.to_string_lossy().to_uppercase().replace('/', "-"))
+        .unwrap_or_default();
     let hidden = hidden_lines(&lines);
     let mut specs = Vec::new();
     let mut malformed = Vec::new();
@@ -191,9 +281,10 @@ fn parse_spec_file(root: &Path, path: &Path) -> SpecFile {
         }
         let line = raw.trim_end_matches('\r');
         if let Some(c) = SPEC_LINE.captures(line) {
-            let id = &c[2];
+            let id = &c[3];
             if is_spec_id(id) {
-                let status = match &c[1] {
+                let marker = c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str());
+                let status = match marker {
                     "x" => Status::Implemented,
                     "D" => Status::Deferred,
                     _ => Status::Open,
@@ -207,7 +298,16 @@ fn parse_spec_file(root: &Path, path: &Path) -> SpecFile {
                 continue;
             }
         }
-        if NEAR_MISS.is_match(line) {
+        // §Spec lines: a bold label is a meant spec only when it has a digit
+        // and is all upper or all lower case.
+        let meant = NEAR_MISS.captures(line).is_some_and(|c| {
+            c.get(1).is_none_or(|bold| {
+                let label = bold.as_str();
+                label.chars().any(|ch| ch.is_ascii_digit())
+                    && (label == label.to_uppercase() || label == label.to_lowercase())
+            })
+        });
+        if meant {
             malformed.push(i + 1);
         }
     }
@@ -416,12 +516,45 @@ impl Model {
     pub fn load(root: &Path) -> Self {
         let mut files = Vec::new();
         walk(root, &mut files);
-        let mut m = Model::default();
+        let index: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            &fs::read_to_string(root.join("docs/arrows/index.yaml")).unwrap(),
+        )
+        .unwrap();
+        let mut m = Model {
+            schema: index
+                .get("schema_version")
+                .and_then(serde_yaml_ng::Value::as_u64)
+                .unwrap_or(2),
+            ..Model::default()
+        };
+        let (seg_ears, seg_lld) = listed_by_segment(root, &index);
+        for (seg, files) in seg_ears.iter().chain(&seg_lld) {
+            m.listed
+                .entry(seg.clone())
+                .or_default()
+                .extend(files.iter().cloned());
+        }
+        let ears: BTreeSet<&String> = seg_ears.values().flatten().collect();
+        let lld: BTreeSet<&String> = seg_lld.values().flatten().collect();
         for p in &files {
             let rel = rel_of(root, p);
             let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            let lid_artifact_ok = name != "README.md" && !name.starts_with('_');
-            if rel.starts_with("docs/intent/") && name.ends_with("-specs.md") && lid_artifact_ok {
+            let lid_artifact_ok = !is_readme(&name) && !name.starts_with('_');
+            let md = Path::new(&name).extension().is_some_and(|e| e == "md");
+            // §Schema 1 projects: every Markdown file under docs/specs/ and
+            // docs/llds/, plus what arrow docs list under EARS / LLD.
+            let (is_specs, is_design) = if m.schema == 1 {
+                (
+                    md && (rel.starts_with("docs/specs/") || ears.contains(&rel)),
+                    md && (rel.starts_with("docs/llds/") || lld.contains(&rel)),
+                )
+            } else {
+                (
+                    rel.starts_with("docs/intent/") && name.ends_with("-specs.md"),
+                    rel.starts_with("docs/intent/") && name.ends_with("-design.md"),
+                )
+            };
+            if is_specs && lid_artifact_ok {
                 m.spec_files.push(parse_spec_file(root, p));
             }
             if rel.starts_with("docs/intent/")
@@ -433,7 +566,7 @@ impl Model {
             {
                 m.decision_files.push(rel.clone());
             }
-            if rel.starts_with("docs/intent/") && name.ends_with("-design.md") && lid_artifact_ok {
+            if is_design && lid_artifact_ok {
                 m.design_docs.push(rel.clone());
                 let (table, rows, inferred) =
                     decisions_section(&fs::read_to_string(p).unwrap_or_default());
@@ -455,10 +588,6 @@ impl Model {
                 m.citations.extend(citations_in(&rel, &text));
             }
         }
-        let index: serde_yaml_ng::Value = serde_yaml_ng::from_str(
-            &fs::read_to_string(root.join("docs/arrows/index.yaml")).unwrap(),
-        )
-        .unwrap();
         if let Some(arrows) = index.get("arrows").and_then(|a| a.as_mapping()) {
             for (k, v) in arrows {
                 let id = k.as_str().unwrap().to_owned();
@@ -526,8 +655,9 @@ impl Model {
                         f("spec-id-format", "warning", &sf.rel, Some(s.line));
                     }
                 }
-                // path-coherent-prefix
-                if *d != sf.derived {
+                // path-coherent-prefix.
+                // §Schema 1 projects: checks of the docs/intent/ tree find nothing.
+                if self.schema != 1 && *d != sf.derived {
                     f("path-coherent-prefix", "warning", &sf.rel, None);
                 }
             }
@@ -620,6 +750,15 @@ impl Model {
     /// The segment a `<seg>-specs.md` / `<seg>-design.md` file belongs to,
     /// by file name, when that segment is registered.
     fn segment_of(&self, rel: &str, suffix: &str) -> Option<String> {
+        if self.schema == 1 {
+            // cli.md §lidc impact: a specs or design doc touches its segment,
+            // which in the flat layout is the one whose arrow doc lists it.
+            return self
+                .listed
+                .iter()
+                .find(|(_, files)| files.iter().any(|f| f == rel))
+                .map(|(seg, _)| seg.clone());
+        }
         let name = Path::new(rel).file_name()?.to_str()?;
         let seg = name.strip_suffix(suffix)?;
         self.segments.contains(seg).then(|| seg.to_owned())

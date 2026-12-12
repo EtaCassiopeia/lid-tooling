@@ -21,6 +21,20 @@ pub struct SegDef {
     pub parent: Option<usize>,
 }
 
+/// Where a generated project keeps its intent documents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// `schema_version: 2`, the `docs/intent/` tree.
+    Tree,
+    /// `schema_version: 1`: `docs/specs/` and `docs/llds/`, with one segment's
+    /// files elsewhere, found only through its arrow doc.
+    Flat,
+}
+
+pub fn arb_layout() -> impl Strategy<Value = Layout> {
+    prop_oneof![Just(Layout::Tree), Just(Layout::Flat)]
+}
+
 impl SegDef {
     /// The prefix the folder path implies: `payment/gateway` → `PAYMENT-GATEWAY`.
     pub fn derived_prefix(&self) -> String {
@@ -37,6 +51,26 @@ impl SegDef {
 
     pub fn design_rel(&self) -> String {
         format!("docs/intent/{}/{}-design.md", self.folder, self.leaf())
+    }
+
+    /// The specs file's path in `layout`. In the flat layout the nested
+    /// segment's files sit outside `docs/specs/` and `docs/llds/`, and
+    /// `payment`'s specs file has no `-specs` suffix.
+    pub fn specs_rel_in(&self, layout: Layout) -> String {
+        match (layout, self.parent) {
+            (Layout::Tree, _) => self.specs_rel(),
+            (Layout::Flat, Some(_)) => format!("docs/{}/{}-specs.md", self.folder, self.leaf()),
+            (Layout::Flat, None) if self.id == "payment" => "docs/specs/payment.md".to_owned(),
+            (Layout::Flat, None) => format!("docs/specs/{}-specs.md", self.id),
+        }
+    }
+
+    pub fn design_rel_in(&self, layout: Layout) -> String {
+        match (layout, self.parent) {
+            (Layout::Tree, _) => self.design_rel(),
+            (Layout::Flat, Some(_)) => format!("docs/{}/{}-design.md", self.folder, self.leaf()),
+            (Layout::Flat, None) => format!("docs/llds/{}.md", self.id),
+        }
     }
 }
 
@@ -109,6 +143,12 @@ pub enum Form {
     UpperX,
     ColonInBold,
     LowercaseId,
+    /// The ID without the bold: `- [x] AUTH-001: …`.
+    Unbolded,
+    /// A proper spec with the marker in backticks: ``- `[x]` **AUTH-001**: …``.
+    Backticked,
+    /// A mixed-case bold label (`**AUTH-001a**`): ordinary text, not a spec.
+    MixedCaseLabel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +269,9 @@ fn arb_form() -> impl Strategy<Value = Form> {
         1 => Just(Form::UpperX),
         1 => Just(Form::ColonInBold),
         1 => Just(Form::LowercaseId),
+        1 => Just(Form::Unbolded),
+        1 => Just(Form::Backticked),
+        1 => Just(Form::MixedCaseLabel),
     ]
 }
 
@@ -353,11 +396,19 @@ fn spec_body(s: &GenSpec) -> String {
         Form::UpperX => format!("- [X] **{id}**: {text}\n"),
         Form::ColonInBold => format!("- [{m}] **{id}:** {text}\n"),
         Form::LowercaseId => format!("- [{m}] **{}**: {text}\n", id.to_lowercase()),
+        Form::Unbolded => format!("- [{m}] {id}: {text}\n"),
+        Form::Backticked => format!("- `[{m}]` **{id}**: {text}\n"),
+        Form::MixedCaseLabel => format!("- [{m}] **{id}a** — {text}\n"),
     }
 }
 
 pub fn write_project(root: &Path, p: &GenProject) {
-    let mut index = String::from("schema_version: 2\narrows:\n");
+    write_project_in(root, p, Layout::Tree);
+}
+
+pub fn write_project_in(root: &Path, p: &GenProject, layout: Layout) {
+    let flat = layout == Layout::Flat;
+    let mut index = format!("schema_version: {}\narrows:\n", if flat { 1 } else { 2 });
     for (i, seg) in p.segs.iter().enumerate() {
         let def = POOL[seg.pool];
         let blocks: Vec<&str> = p
@@ -381,21 +432,33 @@ pub fn write_project(root: &Path, p: &GenProject) {
         if !blocks.is_empty() {
             writeln!(index, "    blocks: [{}]", blocks.join(", ")).unwrap();
         }
-        if !children.is_empty() {
+        // Schema 1 has no `parent` / `children`.
+        if !children.is_empty() && !flat {
             writeln!(index, "    children: [{}]", children.join(", ")).unwrap();
         }
-        if let Some(parent) = def.parent {
+        if let Some(parent) = def.parent.filter(|_| !flat) {
             writeln!(index, "    parent: {}", POOL[parent].id).unwrap();
         }
         write(
             root,
             &format!("docs/arrows/{}/overview.md", def.id),
-            &format!(
-                "# {}\n\n## Overview\n\n## References\n\n### LLD\n- `{}`\n\n### EARS\n- `{}`\n",
-                def.id,
-                def.design_rel(),
-                def.specs_rel()
-            ),
+            // The flat layout writes bare bullets with a note or a section
+            // after the path, which must not become part of it.
+            &if flat {
+                format!(
+                    "# {}\n\n## Overview\n\n## References\n\n### LLD\n- {} (the design)\n\n### EARS\n- {} §Specs\n",
+                    def.id,
+                    def.design_rel_in(layout),
+                    def.specs_rel_in(layout)
+                )
+            } else {
+                format!(
+                    "# {}\n\n## Overview\n\n## References\n\n### LLD\n- `{}`\n\n### EARS\n- `{}`\n",
+                    def.id,
+                    def.design_rel_in(layout),
+                    def.specs_rel_in(layout)
+                )
+            },
         );
         let section = match seg.decisions {
             Decisions::Missing => "",
@@ -409,7 +472,7 @@ pub fn write_project(root: &Path, p: &GenProject) {
         };
         write(
             root,
-            &def.design_rel(),
+            &def.design_rel_in(layout),
             &format!("# {} design\n\n## Overview\n\n{section}", def.id),
         );
 
@@ -431,7 +494,7 @@ pub fn write_project(root: &Path, p: &GenProject) {
             }
             specs.push('\n');
         }
-        write(root, &def.specs_rel(), &specs);
+        write(root, &def.specs_rel_in(layout), &specs);
     }
     write(root, "docs/arrows/index.yaml", &index);
 

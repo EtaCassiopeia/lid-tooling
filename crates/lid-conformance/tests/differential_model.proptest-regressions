@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 9fbdd3381fdbb7a4c82ded6cf602d136bd269550f391fd454395ebc2f48d6c50 # shrinks to project = GenProject { segs: [GenSeg { pool: 1, declared: Derived, decisions_table: false, specs: [GenSpec { prefix_of: 1, number: 3, status: Implemented, section: 0, form: Proper }] }, GenSeg { pool: 2, declared: Derived, decisions_table: false, specs: [GenSpec { prefix_of: 1, number: 3, status: Implemented, section: 0, form: Proper }] }, GenSeg { pool: 3, declared: Derived, decisions_table: false, specs: [] }], blocks: [], citations: [] }
+cc 0233e26e33cacb777184d71fad5282e30b8312344ef73be7b2104527602b1808 # shrinks to project = GenProject { segs: [GenSeg { pool: 0, declared: Derived, decisions: Missing, specs: [] }], blocks: [], citations: [] }, layout = Flat, transitive = false, pick = Index(0)

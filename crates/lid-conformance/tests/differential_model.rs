@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use lid_conformance::generate::{arb_project, write_project};
+use lid_conformance::generate::{Layout, arb_layout, arb_project, write_project_in};
 use lid_conformance::model::{MODEL_CHECKS, Model};
 use lid_conformance::norm::{bag, diff, only};
 use lid_conformance::surfaces;
@@ -18,9 +18,9 @@ proptest! {
 
     // @spec CORE-001, CORE-002, CORE-003, CORE-004, CORE-005, CORE-006, CORE-014, CORE-015, CORE-017
     #[test]
-    fn model_and_core_agree(project in arb_project()) {
+    fn model_and_core_agree(project in arb_project(), layout in arb_layout()) {
         let dir = tempfile::tempdir().unwrap();
-        write_project(dir.path(), &project);
+        write_project_in(dir.path(), &project, layout);
         let expected = bag(Model::load(dir.path()).findings());
         let actual = only(&surfaces::core::findings(dir.path()), &MODEL_CHECKS);
         prop_assert!(
@@ -31,6 +31,83 @@ proptest! {
     }
 }
 
+// @spec CORE-032
+#[test]
+fn model_and_core_agree_on_a_schema_1_project() {
+    use lid_conformance::generate::write;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "docs/arrows/index.yaml",
+        "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n    blocks: [billing]\n  billing:\n    status: MAPPED\n    detail: billing.md\n    blocks: [auth]\n",
+    );
+    write(
+        root,
+        "docs/arrows/auth.md",
+        "# auth\n\n## References\n\n### LLD\n- docs/llds/auth.md (the design)\n\n### EARS\n- docs/specs/auth.md\n- `docs/extra/extra-specs.md` — listed only here\n",
+    );
+    write(
+        root,
+        "docs/arrows/billing.md",
+        "# billing\n\n## References\n\n### LLD\n- docs/design/billing.md §Overview\n",
+    );
+    write(root, "docs/llds/auth.md", "# Auth design\n");
+    write(
+        root,
+        "docs/design/billing.md",
+        "# Billing design\n\n## Decisions & Alternatives\n\n| Decision | Chosen | Alternatives | Rationale |\n| --- | --- | --- | --- |\n",
+    );
+    write(
+        root,
+        "docs/specs/auth.md",
+        "---\nprefix: AUTH\n---\n\n# auth\n\n- [x] **AUTH-001**: The system shall log in.\n- [ ] **AUTH-002**: The system shall log out.\n- [x] **BILL-001**: The system shall bill.\n- [x] AUTH-003: not bold\n",
+    );
+    write(
+        root,
+        "docs/extra/extra-specs.md",
+        "# extra\n\n- [x] **AUTH-001**: Again.\n",
+    );
+    write(
+        root,
+        "docs/specs/README.md",
+        "- [x] **AUTH-009**: not a spec file\n",
+    );
+    write(
+        root,
+        "tests/auth.rs",
+        "// @spec AUTH-001, AUTH-002, AUTH-404\n",
+    );
+
+    let model = Model::load(root);
+    let mut files: Vec<&str> = model.spec_files.iter().map(|f| f.rel.as_str()).collect();
+    files.sort_unstable();
+    assert_eq!(files, ["docs/extra/extra-specs.md", "docs/specs/auth.md"]);
+    assert_eq!(model.design_docs.len(), 2, "{:?}", model.design_docs);
+    let expected = bag(model.findings());
+    let actual = only(&surfaces::core::findings(root), &MODEL_CHECKS);
+    let checks: std::collections::BTreeSet<&str> =
+        expected.keys().map(|(c, ..)| c.as_str()).collect();
+    assert_eq!(
+        checks,
+        [
+            "coverage",
+            "dag",
+            "lld-decisions",
+            "reverse-orphan",
+            "spec-id-format",
+            "spec-status-counts"
+        ]
+        .into(),
+        "the fixture should trip every check but path-coherent-prefix"
+    );
+    assert!(
+        expected == actual,
+        "model and lid-core disagree:\n{}",
+        diff("model", &expected, "lid-core", &actual)
+    );
+}
+
 /// Guards against a vacuous oracle: over many generated projects, every
 /// check the model covers must fire at least once.
 #[test]
@@ -39,16 +116,47 @@ fn generator_exercises_every_modelled_check() {
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
     let mut seen = std::collections::BTreeMap::<String, usize>::new();
-    for _ in 0..200 {
+    for i in 0..400 {
         let project = arb_project().new_tree(&mut runner).unwrap().current();
         let dir = tempfile::tempdir().unwrap();
-        write_project(dir.path(), &project);
-        for ((check, sev, ..), n) in bag(Model::load(dir.path()).findings()) {
-            *seen.entry(format!("{check}/{sev}")).or_default() += n;
+        let layout = if i % 2 == 0 {
+            Layout::Tree
+        } else {
+            Layout::Flat
+        };
+        write_project_in(dir.path(), &project, layout);
+        let model = Model::load(dir.path());
+        assert_eq!(model.schema, if layout == Layout::Flat { 1 } else { 2 });
+        let n_specs = project.segs.len();
+        assert_eq!(
+            model.spec_files.len(),
+            n_specs,
+            "{layout:?}: a specs file per segment"
+        );
+        assert_eq!(
+            model.design_docs.len(),
+            n_specs,
+            "{layout:?}: a design doc per segment"
+        );
+        for ((check, sev, ..), n) in bag(model.findings()) {
+            *seen.entry(format!("{layout:?} {check}/{sev}")).or_default() += n;
+        }
+        if project.seg_by_pool(6).is_some() {
+            // `gateway`: in the flat layout, found only through its arrow doc.
+            *seen
+                .entry(format!("{layout:?} nested segment"))
+                .or_default() += 1;
         }
     }
-    eprintln!("finding mix over 200 projects: {seen:#?}");
+    eprintln!("finding mix over 400 projects: {seen:#?}");
+    assert!(
+        !seen
+            .keys()
+            .any(|k| k.starts_with("Flat path-coherent-prefix")),
+        "schema 1 has no path-derived prefix"
+    );
     for want in [
+        "nested segment",
         "spec-id-format/error",
         "spec-id-format/warning",
         "coverage/warning",
@@ -59,7 +167,13 @@ fn generator_exercises_every_modelled_check() {
         "lld-decisions/warning",
         "lld-decisions/info",
     ] {
-        assert!(seen.contains_key(want), "generator never produced {want}");
+        for layout in ["Tree", "Flat"] {
+            if layout == "Flat" && want.starts_with("path-coherent-prefix") {
+                continue;
+            }
+            let key = format!("{layout} {want}");
+            assert!(seen.contains_key(&key), "generator never produced {key}");
+        }
     }
 }
 
@@ -70,9 +184,9 @@ proptest! {
 
     // @spec CLI-016
     #[test]
-    fn model_and_core_agree_on_impact(project in arb_project(), transitive in any::<bool>(), pick in any::<prop::sample::Index>()) {
+    fn model_and_core_agree_on_impact(project in arb_project(), layout in arb_layout(), transitive in any::<bool>(), pick in any::<prop::sample::Index>()) {
         let dir = tempfile::tempdir().unwrap();
-        write_project(dir.path(), &project);
+        write_project_in(dir.path(), &project, layout);
         let model = Model::load(dir.path());
         let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
         let all = Model::all_files(dir.path());
@@ -100,10 +214,15 @@ fn generator_exercises_every_impact_case() {
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
     let mut seen = std::collections::BTreeMap::<&str, usize>::new();
-    for _ in 0..200 {
+    for i in 0..400 {
         let project = arb_project().new_tree(&mut runner).unwrap().current();
         let dir = tempfile::tempdir().unwrap();
-        write_project(dir.path(), &project);
+        let layout = if i % 2 == 0 {
+            Layout::Tree
+        } else {
+            Layout::Flat
+        };
+        write_project_in(dir.path(), &project, layout);
         let model = Model::load(dir.path());
         for f in Model::all_files(dir.path()) {
             let one = model.impact(std::slice::from_ref(&f), false);
@@ -116,8 +235,12 @@ fn generator_exercises_every_impact_case() {
             if n(&one, "specs") > 0 && !f.starts_with("docs/") {
                 hit("cited specs");
             }
-            if n(&one, "specs") > 0 && f.ends_with("-specs.md") {
-                hit("defined specs");
+            if n(&one, "specs") > 0 && f.starts_with("docs/") && n(&one, "segments") > 0 {
+                hit(if layout == Layout::Flat {
+                    "defined specs (flat)"
+                } else {
+                    "defined specs"
+                });
             }
             if n(&one, "specs") == 0 && n(&one, "segments") > 0 {
                 hit("segment only (design/arrow doc)");
@@ -138,6 +261,7 @@ fn generator_exercises_every_impact_case() {
         "unmapped",
         "cited specs",
         "defined specs",
+        "defined specs (flat)",
         "segment only (design/arrow doc)",
         "one-hop dependents",
         "transitive adds dependents",
