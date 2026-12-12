@@ -215,6 +215,7 @@ pub fn scaffold_instruction_files(root: &Path) -> Result<Vec<PathBuf>, std::io::
     let mut created = Vec::new();
 
     if !agents_path.exists() {
+        crate::edit::ensure_within(root, &agents_path)?;
         std::fs::write(&agents_path, render_agents_md(root))?;
         created.push(agents_path.clone());
     }

@@ -1266,3 +1266,36 @@ async fn next_spec_id_respects_and_bumps_the_recorded_high_water_mark() {
     );
     assert_eq!(next_auth_id(&registry, &root).await, "AUTH-041");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_tools_refuse_an_in_project_symlink_to_a_hidden_file() {
+    let dir = tempfile::tempdir().unwrap();
+    make_repo(dir.path());
+    std::fs::write(dir.path().join(".env"), "API_KEY=TOP-SECRET").unwrap();
+    std::fs::create_dir_all(dir.path().join("docs/decisions")).unwrap();
+    std::os::unix::fs::symlink("../../.env", dir.path().join("docs/decisions/notes.md")).unwrap();
+    for r in read_with_both_tools(&dir.path().to_string_lossy(), "docs/decisions/notes.md").await {
+        assert!(r.is_err(), "read .env through an in-project symlink: {r:?}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_tools_refuse_a_directory_symlink_into_dot_git() {
+    let dir = tempfile::tempdir().unwrap();
+    make_repo(dir.path());
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    std::fs::write(
+        dir.path().join(".git/config"),
+        "[remote]\n token = TOP-SECRET\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("../.git", dir.path().join("docs/gitdir")).unwrap();
+    for r in read_with_both_tools(&dir.path().to_string_lossy(), "docs/gitdir/config").await {
+        assert!(
+            r.is_err(),
+            "read .git/config through a directory symlink: {r:?}"
+        );
+    }
+}

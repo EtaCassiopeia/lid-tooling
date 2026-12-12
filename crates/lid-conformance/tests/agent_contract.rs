@@ -1077,6 +1077,75 @@ fn mcp_writes_refuse_symlinks_out_of_the_project() {
     );
 }
 
+// @spec MCP-034
+#[cfg(unix)]
+#[test]
+fn mcp_file_tools_refuse_hidden_files_reached_through_a_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    write(dir.path(), ".env", "TOKEN=TOP-SECRET\n");
+    write(dir.path(), ".git/config", "[remote]\n token = TOP-SECRET\n");
+    std::os::unix::fs::symlink("../.env", dir.path().join("docs/notes.md")).unwrap();
+    std::os::unix::fs::symlink("../.git", dir.path().join("docs/gitdir")).unwrap();
+    let mut m = Mcp::start();
+    for tool in ["lid_read_file", "lid_get_decision"] {
+        for path in ["docs/notes.md", "docs/gitdir/config"] {
+            let r = m.call(tool, &json!({"project_root": dir.path(), "path": path}));
+            assert!(
+                r.failed() && !r.text.contains("TOP-SECRET"),
+                "{tool} {path}: {}",
+                r.text
+            );
+        }
+    }
+}
+
+// @spec MCP-035
+#[cfg(unix)]
+#[test]
+fn mcp_writes_refuse_dangling_symlinks_out_of_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    adversarial(dir.path());
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("docs/arrows/newseg")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("overview.md"),
+        dir.path().join("docs/arrows/newseg/overview.md"),
+    )
+    .unwrap();
+    let mut m = Mcp::start();
+    m.call(
+        "lid_add_segment",
+        &json!({"project_root": dir.path(), "segment_id": "newseg", "status": "UNMAPPED", "detail": "newseg/overview.md"}),
+    );
+
+    let fresh = tempfile::tempdir().unwrap();
+    fs::create_dir_all(fresh.path().join("docs/arrows")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("index.yaml"),
+        fresh.path().join("docs/arrows/index.yaml"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("AGENTS.md"),
+        fresh.path().join("AGENTS.md"),
+    )
+    .unwrap();
+    m.call("lid_init", &json!({"path": fresh.path()}));
+
+    let linked_docs = tempfile::tempdir().unwrap();
+    let docs_target = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(docs_target.path(), linked_docs.path().join("docs")).unwrap();
+    m.call("lid_init", &json!({"path": linked_docs.path()}));
+
+    let leaked: Vec<_> = fs::read_dir(outside.path())
+        .unwrap()
+        .chain(fs::read_dir(docs_target.path()).unwrap())
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(leaked.is_empty(), "written outside the project: {leaked:?}");
+}
+
 // @spec XS-008
 #[test]
 fn duplicate_findings_point_at_the_first_definition_on_every_surface() {
