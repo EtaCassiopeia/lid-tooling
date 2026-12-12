@@ -254,6 +254,40 @@ mod tests {
     }
 
     #[test]
+    fn a_references_table_links_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = |rel: &str, text: &str| {
+            let p = dir.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        w(
+            "docs/arrows/index.yaml",
+            "schema_version: 1\narrows:\n  http:\n    status: MAPPED\n    detail: http.md\n",
+        );
+        w(
+            "docs/arrows/http.md",
+            "# Arrow: http\n\n## References\n\n| Artifact | Location |\n|---|---|\n| LLD | `docs/llds/http-server.md` |\n| EARS specs | `docs/specs/http.md`; pending `docs/specs/http-v2.md` |\n",
+        );
+        w(
+            "docs/llds/http-server.md",
+            "# http design\n\n## Decisions & Alternatives\n\n| D | C | A | R |\n|---|---|---|---|\n| a | b | c | d |\n",
+        );
+        w("docs/specs/http.md", "# http\n");
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        assert!(
+            OrphanCheck.run(&repo).is_empty(),
+            "{:?}",
+            OrphanCheck.run(&repo)
+        );
+        let missing = crate::checks::references::ReferenceCoherenceCheck.run(&repo);
+        assert!(
+            missing.is_empty(),
+            "a pending file is not reported missing: {missing:?}"
+        );
+    }
+
+    #[test]
     fn lld_not_referenced_is_orphaned() {
         let repo = make_repo(
             &["lonely.md"],

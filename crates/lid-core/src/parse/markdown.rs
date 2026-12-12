@@ -606,7 +606,8 @@ pub fn load_arrow_doc(path: &Path) -> Result<ArrowDoc> {
 /// Parse an arrow detail doc from an in-memory string.
 ///
 /// Captures bullets under `## References` grouped by `### {Kind}`
-/// subheading (`HLD`, `LLD`, `EARS`, `Tests`, `Code`). A heading that starts
+/// subheading (`HLD`, `LLD`, `EARS`, `Tests`, `Code`), and the rows of a
+/// references table (`| LLD | `docs/llds/x.md` |`), recorded as a code span. A heading that starts
 /// with one of these and goes on with a description, such as
 /// `### Tests / Evals`, counts as that section (see [`reference_section`]).
 /// Bullets under any other heading are dropped and the heading is recorded
@@ -683,11 +684,155 @@ pub fn parse_arrow_doc(content: &str, source_path: &Path) -> ArrowDoc {
         }
     }
 
+    for r in table_references(content) {
+        let list = match r.section.as_str() {
+            "HLD" => &mut refs.hld,
+            "LLD" => &mut refs.lld,
+            "EARS" => &mut refs.ears,
+            "Tests" => &mut refs.tests,
+            _ => &mut refs.code,
+        };
+        // A path both listed and tabled is one reference.
+        if !list
+            .iter()
+            .any(|b| arrow_ref_path(b) == Some(r.path.as_str()))
+        {
+            list.push(r.raw);
+        }
+    }
+
     ArrowDoc {
         path: source_path.to_path_buf(),
         references: refs,
         unrecognized_reference_sections: unrecognized,
     }
+}
+
+/// The section a references table row is about, from the words of its
+/// first column: `HLD sections`, `High-level design`, `LLD`, `EARS specs`,
+/// `Tests`, `Source`. A label naming two (`Design spec`) names none.
+fn table_row_section(label: &str) -> Option<&'static str> {
+    let label = label
+        .to_ascii_lowercase()
+        .replace("high-level design", "hld")
+        .replace("high level design", "hld")
+        .replace("high-level", "hld")
+        .replace("high level", "hld");
+    let words: Vec<&str> = label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |keys: &[&str]| words.iter().any(|w| keys.iter().any(|k| w.starts_with(k)));
+    let named: Vec<&'static str> = [
+        ("HLD", &["hld"][..]),
+        ("LLD", &["lld", "design"]),
+        ("EARS", &["ears", "spec"]),
+        ("Tests", &["test", "eval"]),
+        ("Code", &["code", "source", "src"]),
+    ]
+    .into_iter()
+    .filter(|(_, keys)| has(keys))
+    .map(|(section, _)| section)
+    .collect();
+    match named.as_slice() {
+        [one] => Some(one),
+        _ => None,
+    }
+}
+
+/// The paths in tables under `## References`, outside an unrecognised `###`
+/// subsection: a row (the header row too) whose first column names a
+/// section gives every code-span path in its other columns, except one
+/// right after the word "pending", which names a file not yet written.
+fn table_references(content: &str) -> Vec<ArrowRefSpan> {
+    #[derive(Default)]
+    struct Cell {
+        /// The text since the last code span.
+        text: String,
+        /// Code spans: their text, the cell text just before them, and their
+        /// byte range in `content` (backticks included).
+        spans: Vec<(String, String, std::ops::Range<usize>)>,
+        /// All the cell's text, code spans included.
+        label: String,
+    }
+    let mut out = Vec::new();
+    let mut in_references = false;
+    let mut in_unknown = false;
+    let mut heading: Option<String> = None;
+    let mut row: Option<Vec<Cell>> = None;
+    for (event, range) in Parser::new_ext(content, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+            Event::End(TagEnd::Heading(level)) => {
+                let text = heading.take().unwrap_or_default();
+                match level {
+                    HeadingLevel::H2 => {
+                        in_references = text.trim() == "References";
+                        in_unknown = false;
+                    }
+                    HeadingLevel::H3 => in_unknown = reference_section(text.trim()).is_none(),
+                    _ => {}
+                }
+            }
+            Event::Text(t) | Event::Code(t) if heading.is_some() => {
+                if let Some(h) = heading.as_mut() {
+                    h.push_str(&t);
+                }
+            }
+            Event::Start(Tag::TableRow | Tag::TableHead) if in_references && !in_unknown => {
+                row = Some(Vec::new());
+            }
+            Event::Start(Tag::TableCell) => {
+                if let Some(r) = row.as_mut() {
+                    r.push(Cell::default());
+                }
+            }
+            Event::Text(t) => {
+                if let Some(cell) = row.as_mut().and_then(|r| r.last_mut()) {
+                    cell.text.push_str(&t);
+                    cell.label.push_str(&t);
+                }
+            }
+            Event::Code(t) => {
+                if let Some(cell) = row.as_mut().and_then(|r| r.last_mut()) {
+                    cell.spans
+                        .push((t.to_string(), std::mem::take(&mut cell.text), range));
+                    cell.label.push_str(&t);
+                }
+            }
+            Event::End(TagEnd::TableRow | TagEnd::TableHead) => {
+                let Some(cells) = row.take() else { continue };
+                let Some((label, rest)) = cells.split_first() else {
+                    continue;
+                };
+                let Some(section) = table_row_section(&label.label) else {
+                    continue;
+                };
+                for (path, before, span) in rest.iter().flat_map(|c| &c.spans) {
+                    let path = path.trim();
+                    let pending = before
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .rfind(|w| !w.is_empty())
+                        .is_some_and(|w| w.eq_ignore_ascii_case("pending"));
+                    if !looks_like_path(path) || pending {
+                        continue;
+                    }
+                    let Some(at) = content[span.clone()].find(path) else {
+                        continue;
+                    };
+                    let start = span.start + at;
+                    out.push(ArrowRefSpan {
+                        section: section.to_owned(),
+                        raw: format!("`{path}`"),
+                        path: path.to_owned(),
+                        byte_range: start..start + path.len(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The path in an arrow-doc reference bullet, or `None` for a prose bullet.
@@ -751,10 +896,10 @@ pub struct ArrowRefSpan {
     pub byte_range: std::ops::Range<usize>,
 }
 
-/// The path of every reference bullet under `## References` in an arrow
-/// doc, with its byte range in `content`: the same bullets
-/// [`parse_arrow_doc`] records, in the `###` subsections that name a
-/// section only.
+/// The path of every reference under `## References` in an arrow doc, with
+/// its byte range in `content`: the same bullets [`parse_arrow_doc`]
+/// records, in the `###` subsections that name a section only, then the
+/// paths of a references table.
 #[must_use]
 pub fn arrow_reference_spans(content: &str) -> Vec<ArrowRefSpan> {
     let mut out = Vec::new();
@@ -840,6 +985,7 @@ pub fn arrow_reference_spans(content: &str) -> Vec<ArrowRefSpan> {
             _ => {}
         }
     }
+    out.extend(table_references(content));
     out
 }
 
@@ -1760,6 +1906,86 @@ prefix: CORE
                 "tests".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn a_references_table_maps_rows_to_sections() {
+        let content = "# Arrow: http\n\n## References\n\n| Artifact | Location |\n|---|---|\n| HLD sections | `docs/high-level-design.md` |\n| LLD | `docs/llds/http-server.md` |\n| EARS specs | (none yet — pending `docs/specs/http-server.md`) |\n| Source | `src/server.rs`, `src/routes.rs` |\n| Tests | (none yet) |\n| Notes | `docs/notes.md` |\n";
+        let d = parse_arrow_doc(content, Path::new("docs/arrows/http.md"));
+        assert_eq!(d.references.hld, ["`docs/high-level-design.md`"]);
+        assert_eq!(d.references.lld, ["`docs/llds/http-server.md`"]);
+        assert!(d.references.ears.is_empty(), "pending is not yet a file");
+        assert_eq!(d.references.code, ["`src/server.rs`", "`src/routes.rs`"]);
+        assert_eq!(d.references.tests.len(), 0);
+        assert_eq!(d.unrecognized_reference_sections.len(), 0);
+        let spans = arrow_reference_spans(content);
+        let got: Vec<(&str, &str)> = spans
+            .iter()
+            .map(|s| (s.section.as_str(), &content[s.byte_range.clone()]))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("HLD", "docs/high-level-design.md"),
+                ("LLD", "docs/llds/http-server.md"),
+                ("Code", "src/server.rs"),
+                ("Code", "src/routes.rs"),
+            ]
+        );
+    }
+
+    #[test]
+    fn bullets_and_a_table_can_both_list_references() {
+        let content = "## References\n\n### EARS\n- docs/specs/a.md\n\n| LLD | `docs/llds/a.md` |\n|---|---|\n| Evals | `evals/a.json` |\n| EARS | `docs/specs/a.md` |\n\n### Other\n\n| Code | `src/other.rs` |\n|---|---|\n\n## Notes\n\n| What | Where |\n|---|---|\n| LLD | `docs/llds/ignored.md` |\n";
+        let d = parse_arrow_doc(content, Path::new("docs/arrows/a.md"));
+        assert_eq!(
+            d.references.ears,
+            ["docs/specs/a.md"],
+            "listed and tabled is one reference"
+        );
+        assert_eq!(
+            d.references.lld,
+            ["`docs/llds/a.md`"],
+            "the header row counts; Notes does not"
+        );
+        assert_eq!(d.references.tests, ["`evals/a.json`"]);
+        assert!(
+            d.references.code.is_empty(),
+            "a table under an unrecognised ### is not read"
+        );
+
+        // Several paths in a cell, a path in a third column, and "pending"
+        // only for the path right after it.
+        let content = "## References\n\n| Artifact | Where | Also |\n|---|---|---|\n| Specs | `docs/specs/a.md` (pending `docs/specs/b.md`), `docs/specs/c.md` | `docs/specs/d.md` |\n| Code depending on | `src/pending/x.rs` |\n";
+        let d = parse_arrow_doc(content, Path::new("docs/arrows/a.md"));
+        assert_eq!(
+            d.references.ears,
+            [
+                "`docs/specs/a.md`",
+                "`docs/specs/c.md`",
+                "`docs/specs/d.md`"
+            ]
+        );
+        assert_eq!(d.references.code, ["`src/pending/x.rs`"]);
+    }
+
+    #[test]
+    fn a_table_row_label_names_one_section() {
+        for (label, want) in [
+            ("HLD sections", Some("HLD")),
+            ("High-level design", Some("HLD")),
+            ("High level design", Some("HLD")),
+            ("LLD", Some("LLD")),
+            ("Design doc", Some("LLD")),
+            ("EARS specs", Some("EARS")),
+            ("Tests / Evals", Some("Tests")),
+            ("Source", Some("Code")),
+            ("Design spec", None),
+            ("Decision docs", None),
+            ("Artifact", None),
+        ] {
+            assert_eq!(table_row_section(label), want, "{label}");
+        }
     }
 
     #[test]

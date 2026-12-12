@@ -94,7 +94,7 @@ fn check_category(
                 }),
                 spec: None,
                 remediation: Some(format!(
-                    "ensure `{}` exists or update the bullet in `## References / ### {category}`",
+                    "ensure `{}` exists or update its {category} entry under `## References`",
                     display_relative(repo, &resolved),
                 )),
             });

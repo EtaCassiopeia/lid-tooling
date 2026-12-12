@@ -8,6 +8,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- Arrow-doc references written as a table under `## References` (`| LLD | `docs/llds/x.md` |`) are read like the
+  bullet lists, by the row's first column (`HLD`, `LLD`/`design`, `EARS`/`spec`, `Tests`/`Eval`, `Code`/`Source`), so
+  `orphan` and `reference-coherence` see them and the editor links them. A path after "pending" is not a reference yet.
 - `settings.results` (JUnit XML paths or globs, relative to the project root) and `settings.base` (a git revision) in
   `index.yaml`, read by `lidc check`, `lid_check` and `lid-lsp`, so the editor shows failing tests (`proven-coverage`)
   and lost links (`lost-links`) too. Explicit `--results`/`--base` (or `results`/`base` on `lid_check`) win;
