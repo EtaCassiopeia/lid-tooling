@@ -783,6 +783,47 @@ arrows:
     }
 
     #[test]
+    fn a_schema_1_arrow_doc_adds_only_existing_markdown_artifacts_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let w = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let elsewhere = outside.path().join("far.md");
+        fs::write(&elsewhere, "- [ ] **FAR-001**: x.\n").unwrap();
+        w(
+            "docs/arrows/index.yaml",
+            "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+        );
+        w(
+            "docs/arrows/auth.md",
+            &format!(
+                "# auth\n\n## References\n\n### EARS\n- docs/other/ok.md\n- docs/other/notes.txt\n- docs/other/README.md\n- docs/other/missing.md\n- {}\n",
+                elsewhere.display()
+            ),
+        );
+        w("docs/other/ok.md", "- [ ] **AUTH-001**: x.\n");
+        w("docs/other/notes.txt", "- [ ] **AUTH-002**: x.\n");
+        w("docs/other/README.md", "- [ ] **AUTH-003**: x.\n");
+        let repo = LidRepo::discover(root).unwrap();
+        let files: Vec<String> = repo
+            .specs
+            .iter()
+            .map(|f| {
+                f.path
+                    .strip_prefix(&repo.root)
+                    .unwrap_or(&f.path)
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(files, ["docs/other/ok.md"]);
+    }
+
+    #[test]
     fn discover_rejects_unsupported_schema_version() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -835,6 +876,8 @@ arrows:
         let repo = LidRepo::discover(root).unwrap();
 
         assert_eq!(repo.layout(), Layout::Flat);
+        assert_eq!(Layout::for_schema(2), Some(Layout::Tree));
+        assert_eq!(Layout::for_schema(3), None);
         let ids: Vec<String> = repo
             .specs
             .iter()

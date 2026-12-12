@@ -319,6 +319,10 @@ mod tests {
             strip_trailing_markers("The a shall b (in ms)"),
             "The a shall b (in ms)"
         );
+        assert_eq!(
+            strip_trailing_markers("The a shall b. (follow-up) (non_functional)"),
+            "The a shall b."
+        );
     }
 
     #[test]

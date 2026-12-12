@@ -449,6 +449,17 @@ async fn fix_lists_marker_changes_and_writes_them_only_when_asked() {
     let before = fs::read_to_string(&specs).unwrap();
     let c = connect().await;
 
+    // Without `checks`, every default check's fixes are listed.
+    let v = ok(&c, "lid_fix", json!({"project_root": root})).await;
+    assert!(
+        v["fixes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["title"] == "Mark AUTH-002 implemented"),
+        "{v}"
+    );
+
     let v = ok(
         &c,
         "lid_fix",
@@ -702,4 +713,54 @@ async fn check_with_results_reports_proven_coverage() {
         .await;
         assert_eq!(r.is_error, Some(true), "{bad}: {r:?}");
     }
+}
+
+// @spec MCP-071
+#[tokio::test]
+async fn check_applies_settings_results_and_baseline_unless_the_call_says_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    write(
+        dir.path(),
+        "build/junit.xml",
+        r#"<testsuite><testcase name="login" file="tests/login.rs"><failure/></testcase></testsuite>"#,
+    );
+    let index = dir.path().join("docs/arrows/index.yaml");
+    let text = fs::read_to_string(&index).unwrap()
+        + "settings:\n  results: [build/*.xml]\n  base: no-such-branch\n  baseline: missing-baseline.json\n";
+    fs::write(&index, text).unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+    let checks_of = |v: &serde_json::Value| -> Vec<String> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["check"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // The configured baseline does not exist: using it fails the call.
+    let r = raw(&c, "lid_check", json!({"project_root": root, "base": ""})).await;
+    assert_eq!(r.is_error, Some(true), "{r:?}");
+    // "" turns it off; settings.results then adds a proven-coverage error.
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "base": "", "baseline": ""}),
+    )
+    .await;
+    assert!(checks_of(&v).contains(&"proven-coverage".to_owned()), "{v}");
+    // A checks filter without proven-coverage or lost-links skips both
+    // settings, so the bad base does not fail the call either.
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "baseline": "", "checks": ["coverage"]}),
+    )
+    .await;
+    assert!(
+        !checks_of(&v).contains(&"proven-coverage".to_owned()),
+        "{v}"
+    );
 }

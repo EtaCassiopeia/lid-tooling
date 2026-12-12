@@ -128,6 +128,21 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn the_target_status_depends_on_the_citations() {
+        use SpecStatus::{Deferred, Implemented, Open};
+        let t = target_status;
+        assert_eq!(t(CheckId::SpecStatusCounts, Open, true), Some(Implemented));
+        assert_eq!(
+            t(CheckId::SpecStatusCounts, Deferred, true),
+            Some(Implemented)
+        );
+        assert_eq!(t(CheckId::SpecStatusCounts, Open, false), None);
+        assert_eq!(t(CheckId::Coverage, Implemented, false), Some(Open));
+        assert_eq!(t(CheckId::Coverage, Implemented, true), None);
+        assert_eq!(t(CheckId::Orphan, Open, true), None);
+    }
     use crate::checks::default_checks;
 
     fn repo(dir: &std::path::Path) -> LidRepo {
