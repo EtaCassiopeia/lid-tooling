@@ -1292,3 +1292,176 @@ fn a_non_lid_index_is_explained_once_in_the_error() {
     );
     assert_eq!(stderr.matches("expected a map").count(), 1, "{stderr}");
 }
+
+fn add_settings(root: &Path, yaml: &str) {
+    let index = root.join("docs/arrows/index.yaml");
+    let text = fs::read_to_string(&index).unwrap() + yaml;
+    fs::write(index, text).unwrap();
+}
+
+fn checks_and_specs(v: &serde_json::Value) -> Vec<(String, String)> {
+    v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["check"].as_str().unwrap().to_owned(),
+                f["spec"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+// @spec CLI-028, CLI-030
+#[test]
+fn settings_results_are_read_from_the_root_unless_overridden() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project_with_results(root);
+    add_settings(root, "settings:\n  results: [reports/**/*.xml]\n");
+
+    // Read from the project root, whatever the working directory.
+    let (code, v) = check_with(root, &[]);
+    assert_eq!(code, Some(1), "{v}");
+    let proven = [
+        ("proven-coverage".to_owned(), "AUTH-002".to_owned()),
+        ("proven-coverage".to_owned(), "AUTH-003".to_owned()),
+    ];
+    assert_eq!(checks_and_specs(&v), proven, "{v}");
+
+    for off in [&["--no-results"][..], &["--only", "coverage"][..]] {
+        let (code, v) = check_with(root, off);
+        assert_eq!(
+            (code, checks_and_specs(&v)),
+            (Some(0), vec![]),
+            "{off:?}: {v}"
+        );
+    }
+
+    // An explicit --results wins: here every test passes.
+    fs::write(
+        root.join("all-pass.xml"),
+        r#"<testsuite name="u">
+  <testcase name="a" file="tests/auth.test.ts"/>
+  <testcase name="b" file="tests/session.test.ts"/>
+  <testcase name="c" file="tests/expiry.test.ts"/>
+</testsuite>
+"#,
+    )
+    .unwrap();
+    let explicit = root.join("all-pass.xml");
+    let (code, v) = check_with(root, &["--results", explicit.to_str().unwrap()]);
+    assert_eq!((code, checks_and_specs(&v)), (Some(0), vec![]), "{v}");
+
+    // A settings pattern that matches nothing is an error, as a flag's is.
+    fs::write(
+        root.join("docs/arrows/index.yaml"),
+        fs::read_to_string(root.join("docs/arrows/index.yaml"))
+            .unwrap()
+            .replace("reports/**/*.xml", "missing/*.xml"),
+    )
+    .unwrap();
+    let (code, v) = check_with(root, &[]);
+    assert_eq!(code, Some(2), "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("settings.results"), "{v}");
+    assert!(message.contains("no file matches"), "{v}");
+}
+
+// @spec CLI-029, CLI-030
+#[test]
+fn settings_base_is_compared_with_unless_overridden() {
+    if !have_git() {
+        eprintln!("git is not on PATH; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = committed_project(dir.path());
+    git(dir.path(), &["tag", "before"]);
+    fs::write(
+        root.join("docs/intent/auth/auth-specs.md"),
+        "# auth\n\n- [x] **AUTH-001**: ok.\n- [ ] **AUTH-002**: ok.\n- [x] **AUTH-003**: ok.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/auth.test.ts"),
+        "// @spec AUTH-001, AUTH-003\n",
+    )
+    .unwrap();
+    add_settings(&root, "settings:\n  base: before\n");
+    git(dir.path(), &["commit", "-q", "-am", "drop AUTH-002"]);
+
+    let lost = vec![("lost-links".to_owned(), "AUTH-002".to_owned())];
+    let (code, v) = check_with(&root, &[]);
+    assert_eq!((code, checks_and_specs(&v)), (Some(0), lost), "{v}");
+    for off in [
+        &["--no-base"][..],
+        &["--only", "coverage"][..],
+        &["--base", "HEAD"][..],
+    ] {
+        let (code, v) = check_with(&root, off);
+        assert_eq!(
+            (code, checks_and_specs(&v)),
+            (Some(0), vec![]),
+            "{off:?}: {v}"
+        );
+    }
+
+    fs::write(
+        root.join("docs/arrows/index.yaml"),
+        fs::read_to_string(root.join("docs/arrows/index.yaml"))
+            .unwrap()
+            .replace("base: before", "base: no-such-branch"),
+    )
+    .unwrap();
+    let (code, v) = check_with(&root, &[]);
+    assert_eq!(code, Some(2), "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("settings.base no-such-branch"),
+        "{v}"
+    );
+}
+
+#[test]
+fn no_results_and_no_base_conflict_with_their_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    make_minimal_repo(dir.path(), "");
+    for args in [
+        &["--no-results", "--results", "r.xml"][..],
+        &["--no-base", "--base", "main"][..],
+    ] {
+        let out = Command::cargo_bin("lidc")
+            .unwrap()
+            .arg("--root")
+            .arg(dir.path())
+            .arg("check")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
+// @spec CLI-028
+#[cfg(unix)]
+#[test]
+fn settings_results_are_not_read_through_a_symlink_out_of_the_project() {
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(
+        outside.path().join("junit.xml"),
+        "<testsuite><testcase name=\"a\" file=\"tests/auth.test.ts\"/></testsuite>\n",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    make_minimal_repo(root, "settings:\n  results: [reports/*.xml]\n");
+    std::os::unix::fs::symlink(outside.path(), root.join("reports")).unwrap();
+    let (code, v) = check_with(root, &[]);
+    assert_eq!(code, Some(2), "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("leads outside the project"), "{v}");
+}

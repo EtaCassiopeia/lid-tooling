@@ -17,3 +17,4 @@ prefix: XS
 - [x] **XS-009**: Where index.yaml sets settings.checks or settings.baseline, lidc check, lid_check and lid-lsp shall report the same findings: those of the listed checks that the baseline does not record.
 - [x] **XS-010**: The lidc --json check and lid_check outputs shall give every finding path relative to the project root, `/`-separated.
 - [x] **XS-011**: The lidc --json check and lid_check outputs shall give every finding the same id, one that stays the same when the finding moves to another line and differs for a finding about another spec.
+- [x] **XS-012**: Where index.yaml sets settings.results, lidc check, lid_check and lid-lsp shall report the same proven-coverage findings.

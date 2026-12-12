@@ -104,12 +104,24 @@ enum Load {
 }
 
 /// Discover the repo above `start` and run its checks: the project's
-/// `settings.checks` (or all), less what `settings.baseline` records.
+/// `settings.checks` (or all), with what `settings.base` and
+/// `settings.results` add, less what `settings.baseline` records.
 /// Blocking: call it from `spawn_blocking`.
 fn load(start: &Path) -> Load {
     match LidRepo::discover(start) {
         Ok(repo) => {
             let mut findings: Vec<Finding> = lid_core::settings::run_checks(&repo, None);
+            // Results or a revision that cannot be read add nothing; the
+            // other findings are still shown.
+            for extra in [
+                lid_core::settings::base_findings(&repo),
+                lid_core::settings::results_findings(&repo),
+            ] {
+                match extra {
+                    Ok(more) => findings.extend(more),
+                    Err(e) => tracing::warn!(error = %e, "setting not applied"),
+                }
+            }
             if let Some(path) = repo.settings().baseline {
                 // A baseline that cannot be read hides nothing: every finding
                 // is shown rather than none.

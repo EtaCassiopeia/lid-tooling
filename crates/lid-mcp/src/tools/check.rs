@@ -29,7 +29,9 @@ pub struct CheckInput {
     /// `lidc check --base` does: specs implemented and cited there that
     /// have since lost their `[x]` marker, or were deleted, along with their
     /// last citation are added as `lost-links` warnings. The repository is
-    /// not changed. An unknown revision is an error.
+    /// not changed. An unknown revision is an error. Defaults to the
+    /// project's `settings.base` (unless `checks` leaves out `lost-links`);
+    /// "" means none.
     #[serde(default)]
     pub base: Option<String>,
     /// Optional JUnit XML test results, as `lidc check --results` takes
@@ -37,9 +39,10 @@ pub struct CheckInput {
     /// inside it. Implemented specs whose citing tests fail are added as
     /// `proven-coverage` errors, and those with no passing result as
     /// warnings. A pattern matching no file, or a file that is not JUnit
-    /// XML, is an error.
+    /// XML, is an error. Defaults to the project's `settings.results`
+    /// (unless `checks` leaves out `proven-coverage`); [] means none.
     #[serde(default)]
-    pub results: Vec<String>,
+    pub results: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,10 +126,10 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         }
         _ => None,
     };
-    let result_files = result_files(registry, &input.project_root, &input.results).await?;
+    let (base, patterns) = evidence(input.base, input.results, repo.settings(), &filter);
+    let result_files = result_files(registry, &input.project_root, &patterns).await?;
     let root_path = repo.root.clone();
     let root = repo.root.to_string_lossy().into_owned();
-    let base = input.base.filter(|b| !b.is_empty());
     let mut findings = tokio::task::spawn_blocking(move || {
         let requested = (!filter.is_empty()).then_some(filter);
         let mut findings = lid_core::settings::run_checks(&repo, requested.as_ref());
@@ -187,6 +190,29 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         findings: summaries,
     };
     serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
+}
+
+/// The `base` and `results` to use: the given ones, else the project's
+/// settings unless `filter` leaves out the check they feed. "" is no base.
+fn evidence(
+    base: Option<String>,
+    results: Option<Vec<String>>,
+    settings: lid_core::settings::ProjectSettings,
+    filter: &BTreeSet<CheckId>,
+) -> (Option<String>, Vec<String>) {
+    let wants = |id: CheckId| filter.is_empty() || filter.contains(&id);
+    let patterns = match results {
+        Some(patterns) => patterns,
+        None if wants(CheckId::ProvenCoverage) => settings.results,
+        None => Vec::new(),
+    };
+    let base = match base {
+        Some(rev) => Some(rev),
+        None if wants(CheckId::LostLinks) => settings.base,
+        None => None,
+    }
+    .filter(|b| !b.is_empty());
+    (base, patterns)
 }
 
 /// The files the `results` patterns name, sorted and without duplicates.

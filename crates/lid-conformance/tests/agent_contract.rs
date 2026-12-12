@@ -1188,6 +1188,120 @@ fn every_surface_follows_the_project_settings() {
     );
 }
 
+/// Two implemented specs, each cited from its own test file, and a JUnit
+/// report in which AUTH-001's test passes and AUTH-002's fails.
+fn project_with_results(root: &Path, settings: &str) {
+    write(
+        root,
+        "docs/arrows/index.yaml",
+        &format!(
+            "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n{settings}"
+        ),
+    );
+    write(
+        root,
+        "docs/arrows/auth.md",
+        "# auth\n\n## References\n\n### EARS\n\n- docs/intent/auth/auth-specs.md\n",
+    );
+    write(
+        root,
+        "docs/intent/auth/auth-specs.md",
+        "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n- [x] **AUTH-002**: The system shall log out.\n",
+    );
+    write(root, "tests/login.rs", "// @spec AUTH-001\n");
+    write(root, "tests/logout.rs", "// @spec AUTH-002\n");
+    write(
+        root,
+        "reports/junit.xml",
+        "<testsuite name=\"u\">\n  <testcase name=\"a\" file=\"tests/login.rs\"/>\n  \
+         <testcase name=\"b\" file=\"tests/logout.rs\"><failure message=\"no\"/></testcase>\n</testsuite>\n",
+    );
+}
+
+// @spec XS-012
+#[test]
+fn every_surface_reads_test_results_from_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project_with_results(root, "settings:\n  results: [reports/*.xml]\n");
+    let expected = lid_conformance::norm::bag([(
+        "proven-coverage".to_owned(),
+        "error".to_owned(),
+        Some("docs/intent/auth/auth-specs.md".to_owned()),
+        Some(4),
+    )]);
+    assert_eq!(cli::findings(root), expected, "lidc");
+    assert_eq!(Mcp::start().findings(root), expected, "lid-mcp");
+    let lsp = lid_conformance::surfaces::lsp::findings(root).diagnostics;
+    assert_eq!(
+        lid_conformance::norm::without_lines(&lsp),
+        lid_conformance::norm::without_lines(&expected),
+        "lid-lsp"
+    );
+}
+
+#[test]
+fn lsp_skips_results_it_cannot_read_and_shows_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project_with_results(
+        root,
+        "settings:\n  results: [missing/*.xml]\n  base: no-such-branch\n",
+    );
+    write(root, "tests/orphan.rs", "// @spec AUTH-999\n");
+    let expected = lid_conformance::norm::bag([(
+        "reverse-orphan".to_owned(),
+        "error".to_owned(),
+        Some("tests/orphan.rs".to_owned()),
+        Some(1),
+    )]);
+    let lsp = lid_conformance::surfaces::lsp::findings(root).diagnostics;
+    assert_eq!(
+        lid_conformance::norm::without_lines(&lsp),
+        lid_conformance::norm::without_lines(&expected)
+    );
+}
+
+// @spec MCP-071
+#[test]
+fn mcp_check_settings_results_yield_to_the_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    project_with_results(
+        root,
+        "settings:\n  results: [reports/*.xml]\n  base: no-such-branch\n",
+    );
+    let mut m = Mcp::start();
+    let checks_of = |v: &Value| -> Vec<String> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["check"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // settings.base names no commit, so a call that uses it fails.
+    let r = m.call("lid_check", &json!({"project_root": root}));
+    assert!(r.failed(), "{}", r.text);
+    let r = m.call("lid_check", &json!({"project_root": root, "base": ""}));
+    assert_eq!(checks_of(&r.json()), ["proven-coverage"], "{}", r.text);
+    let r = m.call(
+        "lid_check",
+        &json!({"project_root": root, "base": "", "results": []}),
+    );
+    assert_eq!(checks_of(&r.json()), Vec::<String>::new(), "{}", r.text);
+    let r = m.call(
+        "lid_check",
+        &json!({"project_root": root, "checks": ["coverage"]}),
+    );
+    assert!(
+        !r.failed(),
+        "checks without lost-links skips settings.base: {}",
+        r.text
+    );
+    assert_eq!(checks_of(&r.json()), Vec::<String>::new(), "{}", r.text);
+}
+
 // @spec CORE-019
 #[test]
 fn unusable_settings_are_reported_and_ignored() {
@@ -1212,6 +1326,30 @@ fn unusable_settings_are_reported_and_ignored() {
         .map(|(_, n)| n)
         .sum();
     assert_eq!(schema, 3, "every check runs, and schema reports the three");
+}
+
+// @spec CORE-033
+#[test]
+fn unusable_results_and_base_are_reported_and_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    with_settings(
+        dir.path(),
+        "settings:\n  results: [../up/*.xml, /abs.xml]\n  base: --output=x\n",
+    );
+    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let keys: Vec<&str> = repo.index.problems.iter().map(|p| p.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["settings.results", "settings.results", "settings.base"]
+    );
+    let settings = repo.settings();
+    assert!(settings.results.is_empty() && settings.base.is_none());
+    let schema: usize = cli::findings(dir.path())
+        .iter()
+        .filter(|(k, _)| k.0 == "schema")
+        .map(|(_, n)| n)
+        .sum();
+    assert_eq!(schema, 3, "lidc runs without them and reports the three");
 }
 
 // ── Opt-in checks ─────────────────────────────────────────────────────
