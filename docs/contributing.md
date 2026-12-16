@@ -252,7 +252,7 @@ The **Check release credentials** workflow (`.github/workflows/release-credentia
 |---|---|
 | `VSCE_PAT` | `vsce verify-pat lid-tools` succeeds. |
 | `OVSX_PAT` | The token can publish as `lid-tools`. Passes with a warning when the secret is unset. |
-| `JETBRAINS_MARKETPLACE_TOKEN` | The upload endpoint accepts the token: a request without a plugin file is refused for the missing file (400, 415 or 422). A 401 or 403, any other status, or no answer fails (`scripts/check-jetbrains-token.sh`). |
+| `JETBRAINS_MARKETPLACE_TOKEN` | The upload endpoint accepts the token: a request without a plugin file is refused for the missing file. 400 is the status observed for a valid token (a bogus token or no token gets 403); 415 and 422 are also accepted. A 401 or 403, any other status, or no answer fails (`scripts/check-jetbrains-token.sh`). |
 | `CERTIFICATE_CHAIN` / `PRIVATE_KEY` / `PRIVATE_KEY_PASSWORD` | The certificate has not expired (with a warning within 30 days of expiry) and the key matches it. |
 | `HOMEBREW_TAP_DEPLOY_KEY` | The key can clone the tap and `git push --dry-run` to it. |
 
