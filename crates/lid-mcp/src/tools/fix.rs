@@ -71,14 +71,9 @@ pub async fn lid_fix(registry: &RepoRegistry, input: FixInput) -> Result<String,
         // Some fixes may be written: say which, and whether the project
         // still loads after them.
         Err(e) => {
-            let mut message = e.to_string();
-            if !e.written.is_empty()
-                && let Some(re) = registry.reload_error(Path::new(&input.project_root)).await
-            {
-                message =
-                    format!("{message}; after the written fixes the project does not load: {re}");
-            }
-            return Err(ErrorData::from(McpToolError::FixesPartlyWritten(message)));
+            return Err(partly_written(registry, Path::new(&input.project_root), &e)
+                .await
+                .into());
         }
     };
 
@@ -104,4 +99,124 @@ pub async fn lid_fix(registry: &RepoRegistry, input: FixInput) -> Result<String,
         rediscover_error,
     };
     serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
+}
+
+/// The error for an apply that failed after writing `e.written`, naming
+/// why the project at `root` no longer loads, if it doesn't.
+async fn partly_written(registry: &RepoRegistry, root: &Path, e: &fix::ApplyError) -> McpToolError {
+    let mut message = e.to_string();
+    if !e.written.is_empty()
+        && let Some(re) = registry.reload_error(root).await
+    {
+        message = format!("{message}; after the written fixes the project does not load: {re}");
+    }
+    McpToolError::FixesPartlyWritten(message)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use std::fs;
+    use std::io;
+    use std::path::PathBuf;
+
+    use lid_core::SpecId;
+    use lid_core::edit::EditError;
+    use lid_core::model::SpecStatus;
+
+    use super::*;
+
+    fn planned(spec: &str, line: usize) -> fix::Fix {
+        fix::Fix {
+            check: CheckId::SpecStatusCounts,
+            spec: SpecId::parse(spec).unwrap(),
+            path: PathBuf::from("docs/intent/auth/auth-specs.md"),
+            line,
+            from: SpecStatus::Open,
+            to: SpecStatus::Implemented,
+        }
+    }
+
+    /// A project whose `index.yaml` no longer parses.
+    fn unloadable() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("docs/arrows")).unwrap();
+        fs::write(
+            dir.path().join("docs/arrows/index.yaml"),
+            "schema_version: 2\narrows: [not, a, map\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    /// A project that loads.
+    fn loadable() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("docs/arrows")).unwrap();
+        fs::create_dir_all(dir.path().join("docs/intent/auth")).unwrap();
+        fs::write(
+            dir.path().join("docs/arrows/index.yaml"),
+            "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth/core.md\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("docs/intent/auth/auth-specs.md"),
+            "- [x] **AUTH-001**: the system shall authenticate users.\n- [ ] **AUTH-002**: sessions shall expire.\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    fn apply_error(written: Vec<fix::Fix>) -> fix::ApplyError {
+        fix::ApplyError {
+            written,
+            failed: planned("AUTH-002", 4),
+            planned: 2,
+            source: EditError::Io(io::Error::other("disk full")),
+        }
+    }
+
+    async fn error_text(dir: &tempfile::TempDir, e: &fix::ApplyError) -> String {
+        match partly_written(&RepoRegistry::new(), dir.path(), e).await {
+            McpToolError::FixesPartlyWritten(message) => message,
+            other => panic!("not FixesPartlyWritten: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn names_the_load_error_when_written_fixes_leave_the_project_unloadable() {
+        let dir = unloadable();
+        let message = error_text(&dir, &apply_error(vec![planned("AUTH-001", 3)])).await;
+        assert!(
+            message.contains("failed after 1 of 2 fixes were written (Mark AUTH-001"),
+            "{message}"
+        );
+        assert!(
+            message.contains("; after the written fixes the project does not load: "),
+            "{message}"
+        );
+        assert!(message.contains("index.yaml"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn says_nothing_of_loading_when_no_fix_was_written() {
+        let dir = unloadable();
+        let message = error_text(&dir, &apply_error(vec![])).await;
+        assert!(
+            message.contains("failed after 0 of 2 fixes were written"),
+            "{message}"
+        );
+        assert!(!message.contains("does not load"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn says_nothing_of_loading_when_the_project_still_loads() {
+        let dir = loadable();
+        let message = error_text(&dir, &apply_error(vec![planned("AUTH-001", 3)])).await;
+        assert!(
+            message.contains("failed after 1 of 2 fixes were written (Mark AUTH-001"),
+            "{message}"
+        );
+        assert!(!message.contains("does not load"), "{message}");
+    }
 }
