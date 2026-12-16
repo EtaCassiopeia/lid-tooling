@@ -82,6 +82,10 @@ struct CheckOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline: Option<BaselineOutput>,
     findings: Vec<FindingSummary>,
+    /// Checks that ran but report nothing for want of their input. Not
+    /// findings: they leave the counts as they are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,10 +110,11 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         })?;
         filter.insert(id);
     }
+    let settings = repo.settings();
     // No `baseline` given: the project's settings.baseline; "" turns it off.
-    let configured = repo
-        .settings()
+    let configured = settings
         .baseline
+        .as_ref()
         .map(|p| p.to_string_lossy().replace('\\', "/"));
     let baseline = match input.baseline.as_ref().or(configured.as_ref()) {
         Some(rel) if !rel.is_empty() => {
@@ -128,7 +133,16 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
         }
         _ => None,
     };
-    let (base, patterns) = evidence(input.base, input.results, repo.settings(), &filter);
+    let (base, patterns) = evidence(input.base, input.results, &settings, &filter);
+    let notices = lid_core::settings::missing_evidence(
+        &settings,
+        (!filter.is_empty()).then_some(&filter),
+        base.is_some(),
+        !patterns.is_empty(),
+    )
+    .into_iter()
+    .map(missing_input_notice)
+    .collect();
     let result_files = result_files(registry, &input.project_root, &patterns).await?;
     let root_path = repo.root.clone();
     let root = repo.root.to_string_lossy().into_owned();
@@ -158,17 +172,19 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
     .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
     .map_err(ErrorData::from)?;
 
-    let out = report(root, &root_path, findings, &ran, baseline);
+    let out = report(root, &root_path, findings, &ran, baseline, notices);
     serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
 }
 
-/// The `lid_check` output for `findings`, less what `baseline` records.
+/// The `lid_check` output for `findings`, less what `baseline` records,
+/// with `notices`.
 fn report(
     root: String,
     root_path: &Path,
     findings: Vec<lid_core::Finding>,
     ran: &BTreeSet<CheckId>,
     baseline: Option<(String, Baseline)>,
+    notices: Vec<String>,
 ) -> CheckOutput {
     let mut reported = lid_core::baseline::with_ids(findings, root_path);
     let baseline = baseline.map(|(path, b)| {
@@ -205,6 +221,21 @@ fn report(
         infos,
         baseline,
         findings: summaries,
+        notices,
+    }
+}
+
+/// The `notices` entry for evidence check `id` run without its input.
+fn missing_input_notice(id: CheckId) -> String {
+    match id {
+        CheckId::LostLinks => {
+            "lost-links reports nothing without the base parameter or settings.base".to_owned()
+        }
+        CheckId::ProvenCoverage => {
+            "proven-coverage reports nothing without the results parameter or settings.results"
+                .to_owned()
+        }
+        other => format!("{other} reports nothing without its input"),
     }
 }
 
@@ -213,18 +244,18 @@ fn report(
 fn evidence(
     base: Option<String>,
     results: Option<Vec<String>>,
-    settings: lid_core::settings::ProjectSettings,
+    settings: &lid_core::settings::ProjectSettings,
     filter: &BTreeSet<CheckId>,
 ) -> (Option<String>, Vec<String>) {
     let wants = |id: CheckId| filter.is_empty() || filter.contains(&id);
     let patterns = match results {
         Some(patterns) => patterns,
-        None if wants(CheckId::ProvenCoverage) => settings.results,
+        None if wants(CheckId::ProvenCoverage) => settings.results.clone(),
         None => Vec::new(),
     };
     let base = match base {
         Some(rev) => Some(rev),
-        None if wants(CheckId::LostLinks) => settings.base,
+        None if wants(CheckId::LostLinks) => settings.base.clone(),
         None => None,
     }
     .filter(|b| !b.is_empty());

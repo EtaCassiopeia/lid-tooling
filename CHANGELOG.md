@@ -135,6 +135,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - `lidc check` prints a warning on stderr when `--only`, `settings.checks` or `settings.enable` names `proven-coverage` without
   `--results` or `settings.results`, or `lost-links` without `--base` or `settings.base`, instead of reporting
   nothing as if the check had passed.
+- `lid_check` and the editor warn about it too. `lid_check` adds a `notices` list naming each such check, which leaves
+  the finding counts as they are. The editor shows a `schema` warning on the `checks:` or `enable:` line that names the check in
+  `index.yaml`'s settings, which a baseline cannot hide.
 - **Breaking for JSON consumers:** `lidc check --json` and `lid_check` report finding paths (`location.path`,
   `related[].path`, and paths in `message`) relative to the project root instead of absolute, so
   reports no longer carry machine paths and diff across machines. `lid_check` still returns the absolute `root`.

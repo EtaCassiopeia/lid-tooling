@@ -226,6 +226,28 @@ pub fn checks_that_ran(
     ran
 }
 
+/// The evidence checks [`run_checks`] runs for `requested` that have no
+/// input: lost-links without a base revision (`has_base`) and
+/// proven-coverage without test results (`has_results`), in that order.
+/// They report nothing then, which would read as a pass, so each front end
+/// warns about them in its own words.
+#[must_use]
+pub fn missing_evidence(
+    settings: &ProjectSettings,
+    requested: Option<&BTreeSet<CheckId>>,
+    has_base: bool,
+    has_results: bool,
+) -> Vec<CheckId> {
+    [
+        (CheckId::LostLinks, has_base),
+        (CheckId::ProvenCoverage, has_results),
+    ]
+    .into_iter()
+    .filter(|&(id, has_input)| !has_input && runs(settings, requested, id))
+    .map(|(id, _)| id)
+    .collect()
+}
+
 /// Why `settings.results` or `settings.base` could not be applied.
 #[derive(Debug, thiserror::Error)]
 pub enum EvidenceError {
@@ -654,6 +676,88 @@ mod tests {
             !serde_yaml_ng::to_string(&Settings::default())
                 .unwrap()
                 .contains("ears_lint")
+        );
+    }
+
+    fn selecting(checks: Option<&[CheckId]>, enable: &[CheckId]) -> ProjectSettings {
+        ProjectSettings {
+            checks: checks.map(|c| c.iter().copied().collect()),
+            enable: enable.iter().copied().collect(),
+            ..ProjectSettings::default()
+        }
+    }
+
+    #[test]
+    fn missing_evidence_names_a_selected_check_without_its_input() {
+        let s = selecting(Some(&[CheckId::ProvenCoverage]), &[]);
+        assert_eq!(
+            missing_evidence(&s, None, false, false),
+            [CheckId::ProvenCoverage]
+        );
+        let s = selecting(None, &[CheckId::ProvenCoverage]);
+        assert_eq!(
+            missing_evidence(&s, None, false, false),
+            [CheckId::ProvenCoverage]
+        );
+        let s = selecting(None, &[CheckId::LostLinks]);
+        assert_eq!(
+            missing_evidence(&s, None, false, false),
+            [CheckId::LostLinks]
+        );
+    }
+
+    #[test]
+    fn missing_evidence_lists_lost_links_first() {
+        let s = selecting(
+            Some(&[CheckId::Coverage, CheckId::ProvenCoverage]),
+            &[CheckId::LostLinks],
+        );
+        assert_eq!(
+            missing_evidence(&s, None, false, false),
+            [CheckId::LostLinks, CheckId::ProvenCoverage]
+        );
+        assert_eq!(
+            missing_evidence(&s, None, true, false),
+            [CheckId::ProvenCoverage]
+        );
+        assert_eq!(
+            missing_evidence(&s, None, false, true),
+            [CheckId::LostLinks]
+        );
+    }
+
+    #[test]
+    fn missing_evidence_is_empty_with_the_inputs_or_without_the_checks() {
+        let both = selecting(Some(&[CheckId::ProvenCoverage, CheckId::LostLinks]), &[]);
+        assert_eq!(missing_evidence(&both, None, true, true), []);
+        assert_eq!(
+            missing_evidence(&ProjectSettings::default(), None, false, false),
+            []
+        );
+        assert_eq!(
+            missing_evidence(
+                &selecting(Some(&[CheckId::Coverage]), &[]),
+                None,
+                false,
+                false
+            ),
+            []
+        );
+    }
+
+    #[test]
+    fn missing_evidence_follows_the_requested_checks_over_the_settings() {
+        let s = selecting(Some(&[CheckId::ProvenCoverage]), &[]);
+        let coverage: BTreeSet<CheckId> = [CheckId::Coverage].into();
+        assert_eq!(missing_evidence(&s, Some(&coverage), false, false), []);
+        let lost: BTreeSet<CheckId> = [CheckId::LostLinks].into();
+        assert_eq!(
+            missing_evidence(&ProjectSettings::default(), Some(&lost), false, false),
+            [CheckId::LostLinks]
+        );
+        assert_eq!(
+            missing_evidence(&ProjectSettings::default(), Some(&lost), true, false),
+            []
         );
     }
 }

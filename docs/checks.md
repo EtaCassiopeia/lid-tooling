@@ -49,7 +49,9 @@ Run a subset with `lidc check --only coverage,reverse-orphan`, or pass `checks` 
 `ears-lint` and `code-coverage` are opt-in: they run only when named in `--only`, the `checks` parameter or
 [`settings.checks`](project-layout.md#settings). `lost-links` runs only with `lidc check --base REV`, the `base`
 parameter of `lid_check` or `settings.base`, and `proven-coverage` only with `lidc check --results GLOB`, the `results`
-parameter or `settings.results`.
+parameter or `settings.results`. Named without that input, either one reports nothing, so every surface says so rather
+than let it read as a pass: `lidc check` prints a warning on stderr, `lid_check` adds a [`notices`](mcp.md#project)
+entry, and the editor shows a warning on the `checks:` or `enable:` line of `index.yaml` that names the check.
 
 ## What each check guards
 
