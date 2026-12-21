@@ -1565,7 +1565,7 @@ impl LanguageServer for LidServer {
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         let uri = params.text_document.uri;
         tracing::debug!(uri = %uri, "did_save");
-        self.schedule_reload();
+        // probe: no reload
     }
 
     /// External file change (AI agent, git, script). Reload the repo
@@ -1591,7 +1591,7 @@ impl LanguageServer for LidServer {
                 return;
             }
         }
-        self.schedule_reload();
+        // probe: no reload
     }
 
     async fn execute_command(
