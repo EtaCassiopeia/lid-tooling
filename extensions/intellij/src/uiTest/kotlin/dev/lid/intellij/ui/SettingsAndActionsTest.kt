@@ -217,4 +217,32 @@ class SettingsAndActionsTest {
             Ide.run("$lsp4ij\ndefinition.setEnabled(true, project);", edt = false)
         }
     }
+
+    @Test
+    @Order(6)
+    fun applyingServerPathOutsideALidProjectStopsWithoutDisabling() {
+        val wrapper = wrapper()
+        val index = File(Ide.projectDir, "docs/arrows/index.yaml")
+        val saved = File(Ide.projectDir, "docs/arrows/index.yaml.saved")
+        // Order 5 may have left the server down: this starts it. An open file keeps LSP4IJ
+        // from stopping it again, so the stop below is apply's.
+        applyServerPath("")
+        Ide.open("src/Auth.java")
+        waitUntil("the server started", Duration.ofSeconds(60)) { serverStatus() == "started" }
+        check(index.renameTo(saved)) { "could not move $index aside" }
+        try {
+            assertEquals("started", serverStatus())
+
+            applyServerPath(wrapper.path)
+
+            waitUntil("the server stopped by apply") { serverStatus() == "stopped" }
+            assertTrue(serverEnabled(), "applying the setting disabled the server")
+            assertFalse(wrapper.marker.exists(), "applying the setting started the server")
+        } finally {
+            // Put the fixture back; resetSetting starts the server again for the suites after this one.
+            saved.renameTo(index)
+            Ide.writeSafe("com.intellij.openapi.vfs.VirtualFileManager.getInstance().syncRefresh();")
+            Ide.run("$lsp4ij\ndefinition.setEnabled(true, project);", edt = false)
+        }
+    }
 }
