@@ -30,24 +30,8 @@ class InitProjectAction : AnAction() {
             override fun run(indicator: ProgressIndicator) {
                 val lidc = LidBinaries.lidc()
                 val result = runLidcInit(lidc, File(root))
-                when (result) {
-                    is InitResult.Ok -> notify(
-                        project,
-                        NotificationType.INFORMATION,
-                        html(result.output.ifBlank { "LID project initialized." }),
-                    )
-                    is InitResult.Failed -> notify(
-                        project,
-                        NotificationType.ERROR,
-                        html("lidc init failed (exit ${result.exitCode}):\n${result.output}"),
-                    )
-                    is InitResult.NotFound -> notify(
-                        project,
-                        NotificationType.ERROR,
-                        "Could not run <code>${html(lidc)}</code>: ${html(result.reason)}. Install lidc on PATH, " +
-                            "or set the language server path in Settings → Tools → LID with lidc beside it.",
-                    )
-                }
+                val type = if (result is InitResult.Ok) NotificationType.INFORMATION else NotificationType.ERROR
+                notify(project, type, message(result, lidc))
                 val vfsRoot = LocalFileSystem.getInstance().refreshAndFindFileByPath(root)
                 if (vfsRoot != null) VfsUtil.markDirtyAndRefresh(true, true, true, vfsRoot)
                 if (result is InitResult.Ok) {
@@ -85,6 +69,15 @@ class InitProjectAction : AnAction() {
          * (a project path like `/work/R&D <tmp>`) are escaped and line breaks kept.
          */
         fun html(text: String): String = StringUtil.escapeXmlEntities(text).replace("\n", "<br>")
+
+        /** The notification for [result] of running [lidc], as HTML with everything not ours escaped. */
+        fun message(result: InitResult, lidc: String): String = when (result) {
+            is InitResult.Ok -> html(result.output.ifBlank { "LID project initialized." })
+            is InitResult.Failed -> html("lidc init failed (exit ${result.exitCode}):\n${result.output}")
+            is InitResult.NotFound ->
+                "Could not run <code>${html(lidc)}</code>: ${html(result.reason)}. Install lidc on PATH, " +
+                    "or set the language server path in Settings → Tools → LID with lidc beside it."
+        }
 
         /** Run `lidc init` in [dir], keeping its output and exit status. */
         fun runLidcInit(lidc: String, dir: File): InitResult = try {

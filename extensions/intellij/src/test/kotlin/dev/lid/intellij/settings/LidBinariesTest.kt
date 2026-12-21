@@ -90,6 +90,21 @@ class LidBinariesTest {
     }
 
     @Test
+    fun `init notification message escapes every result variant`() {
+        assertEquals("LID project initialized.", InitProjectAction.message(InitProjectAction.InitResult.Ok(""), "lidc"))
+        assertEquals("a &lt;b&gt;<br>c", InitProjectAction.message(InitProjectAction.InitResult.Ok("a <b>\nc"), "lidc"))
+        assertEquals(
+            "lidc init failed (exit 2):<br>/work/R&amp;D &lt;tmp&gt; exists",
+            InitProjectAction.message(InitProjectAction.InitResult.Failed(2, "/work/R&D <tmp> exists"), "lidc"),
+        )
+        assertEquals(
+            "Could not run <code>/opt/R&amp;D/lidc</code>: x&lt;y. Install lidc on PATH, " +
+                "or set the language server path in Settings → Tools → LID with lidc beside it.",
+            InitProjectAction.message(InitProjectAction.InitResult.NotFound("x<y"), "/opt/R&D/lidc"),
+        )
+    }
+
+    @Test
     fun `init passes on success output`() {
         val lidc = executable("lidc", "echo Initialized")
         assertEquals(InitProjectAction.InitResult.Ok("Initialized"), InitProjectAction.runLidcInit(lidc.path, dir))
