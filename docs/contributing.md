@@ -188,7 +188,7 @@ flowchart LR
 
 Re-running a release whose version is already published is safe: "already exists" answers from the marketplaces are not treated as failures.
 
-When the release workflow succeeds, **Install scripts** (`.github/workflows/install.yml`) installs the new release with `install.sh` on Linux and macOS and with `install.ps1` under Windows PowerShell 5.1 and PowerShell 7, and checks `lidc --version`. The same workflow runs on any pull request that changes either script. It also runs `scripts/test-install.sh` and `scripts/test-install.ps1`, which replace the downloads with local files to check that a mismatched, malformed or missing checksum for any requested binary stops the install and leaves the install directory as it was, with an existing `lidc` in place.
+When the release workflow succeeds, **Install scripts** (`.github/workflows/install.yml`) installs the new release with `install.sh` on Linux and macOS and with `install.ps1` under Windows PowerShell 5.1 and PowerShell 7, and checks `lidc --version`. The same workflow runs on any pull request that changes either script. It also runs `scripts/test-install.sh` and `scripts/test-install.ps1`, which replace the downloads with local files to check that a mismatched, malformed or missing checksum for any requested binary stops the install and leaves the install directory as it was, with an existing `lidc` in place, and that a binary that cannot be moved into place puts the previous ones back.
 
 ### Release assets
 

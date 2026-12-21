@@ -139,6 +139,15 @@ function Set-UserPath {
     }
 }
 
+# The file names in $Dir, space-separated. In ordinal order: Sort-Object puts "-"
+# in a different place in Windows PowerShell than in pwsh.
+function Get-Names {
+    param([string]$Dir)
+    $names = [string[]]@(Get-ChildItem -Name $Dir)
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    return $names -join " "
+}
+
 # Runs install.ps1 -Mcp with valid checksums; returns its error message, or "".
 function Install-Mcp {
     param([string]$InstallDir)
@@ -174,7 +183,7 @@ function Test-RunningUpgrade {
     }
     # The old lid-mcp.exe could not be deleted while it ran; the next install does it.
     $err = Install-Mcp $dir
-    $left = @(Get-ChildItem -Name $dir | Sort-Object) -join " "
+    $left = Get-Names $dir
     Assert-That ($err -eq "" -and $left -eq "lid-mcp.exe lidc.exe") "the next install removes the old lid-mcp.exe" "$err; install dir holds: $left"
     Remove-Item -Recurse -Force $dir
 }
@@ -186,7 +195,7 @@ function Test-Rollback {
     try { $err = Install-Mcp $dir } finally { $lock.Close() }
     $lidc = [IO.File]::ReadAllText((Join-Path $dir "lidc.exe"))
     $mcp = [IO.File]::ReadAllText((Join-Path $dir "lid-mcp.exe"))
-    $left = @(Get-ChildItem -Name $dir | Sort-Object) -join " "
+    $left = Get-Names $dir
     Assert-That ($err -ne "") "an install that cannot replace lid-mcp.exe fails" "it did not"
     Assert-That ($lidc -eq "old binary" -and $mcp -eq "old mcp") "a failed install puts the previous binaries back" "lidc.exe: $lidc; lid-mcp.exe: $mcp"
     Assert-That ($left -eq "lid-mcp.exe lidc.exe") "a failed install leaves no other files" "install dir holds: $left"

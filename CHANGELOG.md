@@ -157,6 +157,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- `install.sh` and `install.ps1` put the previous binaries back when installing one of them fails, instead of leaving a
+  new `lidc` beside an old `lid-mcp`. On Windows, upgrading while `lid-mcp.exe` is running now works; it used to replace
+  `lidc.exe` and then fail.
 - `install.ps1` keeps the User PATH's `%VAR%` entries and its `REG_EXPAND_SZ` kind. It used to write the PATH back
   expanded, as a plain string. A PATH an earlier install flattened is not repaired.
 - lid-lsp refreshes diagnostics when any file lid-core reads citations from changes: a file of any extension under a
