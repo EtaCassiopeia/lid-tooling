@@ -160,6 +160,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - lid-lsp answers a rename it cannot do with the reason, instead of an empty answer that editors showed as "can't be
   renamed" or not at all: the file is not open in lid-lsp, no LID project is loaded, or the project did not load (with
   the load error). A rename on text that is not a spec ID still answers nothing.
+- IntelliJ: the status bar's findings popup no longer calls `SimpleListCellRenderer.create`, which IntelliJ IDEA 2026.2
+  schedules for removal, or `FileEditorManager.openFile(VirtualFile, boolean)`, deprecated in 2026.3. The Plugin
+  Verifier now reports the plugin compatible with no deprecated API usage on 2026.2.7 and 2026.3.2.
 - `install.sh` and `install.ps1` put the previous binaries back when installing one of them fails, instead of leaving a
   new `lidc` beside an old `lid-mcp`. On Windows, upgrading while `lid-mcp.exe` is running now works; it used to replace
   `lidc.exe` and then fail.
