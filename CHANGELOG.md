@@ -157,6 +157,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- IntelliJ: a lid-lsp you stopped in the Language Servers view stays stopped when you change the server path in
+  Settings, which used to enable it again and start it. A failure to start is now shown in a notification instead of
+  only logged.
 - `install.ps1` keeps the User PATH's `%VAR%` entries and its `REG_EXPAND_SZ` kind. It used to write the PATH back
   expanded, as a plain string. A PATH an earlier install flattened is not repaired.
 - lid-lsp refreshes diagnostics when any file lid-core reads citations from changes: a file of any extension under a
