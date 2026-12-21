@@ -1,6 +1,14 @@
+import * as fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import { activateWith, insideWorkspace, type Deps, type StartResult } from './core'
 import type { Server } from './server'
+
+// The mock host gets what the manifest asks for, so a test that needs more than that fails.
+const manifest: { capabilities: { kind: string }[] } = JSON.parse(
+  fs.readFileSync(fileURLToPath(new URL('../orca-plugin.json', import.meta.url)), 'utf8')
+)
+const CAPABILITIES = manifest.capabilities.map((capability) => capability.kind)
 
 const ROOT = '/work/shop'
 const WS = 'proj::/work/shop'
@@ -87,6 +95,7 @@ function setup(overrides: Partial<Deps> = {}, results: Record<string, unknown> =
     ...overrides
   }
   const host = mockHost({
+    capabilities: CAPABILITIES,
     results: {
       'workspace.readContext': focused,
       'workspace.list': listed(),
