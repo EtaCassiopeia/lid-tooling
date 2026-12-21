@@ -102,8 +102,6 @@ jobs:
         run: xvfb-run -a --server-args="-screen 0 1920x1080x24" ./e2e/run-ui-tests.sh
         env:
           UI_IDE_LOG: ${{ runner.temp }}/ide.log
-      - name: Probe
-        run: exit 1
       - name: Upload IDE log
         if: failure()
         uses: actions/upload-artifact@v5
@@ -125,6 +123,6 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: intellij-sandbox-log
-          path: extensions/intellij/build/idea-sandbox/**/log-nomatch*/**
+          path: extensions/intellij/build/idea-sandbox/**/log*/**
           if-no-files-found: error
           retention-days: 7
