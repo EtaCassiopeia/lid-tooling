@@ -487,29 +487,27 @@ fn discover_repo(root: Option<&Path>) -> Result<LidRepo> {
     })
 }
 
-/// Warn when `lost-links` or `proven-coverage` is named in `--only` (`only`)
-/// or `settings.checks` without its input: it reports nothing, which would
+/// Warn when `lost-links` or `proven-coverage` is named in `--only` (`only`),
+/// `settings.checks` or `settings.enable` without its input: it reports nothing, which would
 /// read as a pass.
 fn warn_on_missing_evidence(
     only: Option<&BTreeSet<CheckId>>,
     settings: &lid_core::settings::ProjectSettings,
     args: &CheckArgs,
 ) {
-    let named = |id: CheckId| match only {
-        Some(only) => only.contains(&id),
-        None => {
-            settings.enable.contains(&id)
-                || settings.checks.as_ref().is_some_and(|c| c.contains(&id))
-        }
-    };
     let has_base = args.base.is_some() || (!args.no_base && settings.base.is_some());
-    if named(CheckId::LostLinks) && !has_base {
-        eprintln!("warning: lost-links reports nothing without --base or settings.base");
-    }
     let has_results =
         !args.results.is_empty() || (!args.no_results && !settings.results.is_empty());
-    if named(CheckId::ProvenCoverage) && !has_results {
-        eprintln!("warning: proven-coverage reports nothing without --results or settings.results");
+    for id in lid_core::settings::missing_evidence(settings, only, has_base, has_results) {
+        match id {
+            CheckId::LostLinks => {
+                eprintln!("warning: lost-links reports nothing without --base or settings.base");
+            }
+            CheckId::ProvenCoverage => eprintln!(
+                "warning: proven-coverage reports nothing without --results or settings.results"
+            ),
+            other => eprintln!("warning: {other} reports nothing without its input"),
+        }
     }
 }
 

@@ -46,7 +46,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
-use lid_core::checks::{CheckId, Finding};
+use lid_core::checks::{CheckId, Finding, Severity};
 use lid_core::git::GitDirs;
 use lid_core::lost_links::BaseCache;
 use lid_core::settings::EvidenceError;
@@ -161,6 +161,7 @@ fn load(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
             }
             // After the baseline, which cannot hide them.
             findings.extend(unapplied);
+            findings.extend(missing_evidence(&repo));
             let map = wsd::group_findings(&repo.root, &findings);
             let git = repo.settings().base.is_some().then(|| {
                 lid_core::git::git_dirs(&repo.root)
@@ -196,9 +197,10 @@ fn load(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
 /// `settings.baseline` that cannot be applied: the editor then shows every
 /// finding, while `lidc check` stops with this error.
 fn unreadable_baseline(repo: &LidRepo, error: &lid_core::settings::ApplyBaselineError) -> Finding {
-    settings_error(
+    settings_finding(
         repo,
         "baseline",
+        Severity::Error,
         format!(
             "settings.baseline is not applied ({error}), so every finding is shown; `lidc check` fails on this"
         ),
@@ -223,9 +225,10 @@ fn unapplied_evidence(repo: &LidRepo, error: &EvidenceError) -> Finding {
             "run the tests so the JUnit files exist, or fix settings.results",
         ),
     };
-    settings_error(
+    settings_finding(
         repo,
         key,
+        Severity::Error,
         format!(
             "{error}; not applied, so its {check} findings are not shown; `lidc check` fails on this"
         ),
@@ -233,16 +236,63 @@ fn unapplied_evidence(repo: &LidRepo, error: &EvidenceError) -> Finding {
     )
 }
 
-/// A `schema` error with `message` on the line of `key` in `index.yaml`'s
-/// `settings:` block (see [`settings_key_line`]).
-fn settings_error(repo: &LidRepo, key: &str, message: String, remediation: &str) -> Finding {
+/// The `schema` warnings for the evidence checks the settings select without
+/// their input, which report nothing then: on the line that selects the
+/// check, `checks:` if it names it, else `enable:`. An input that is set but
+/// cannot be read is [`unapplied_evidence`]'s error instead.
+fn missing_evidence(repo: &LidRepo) -> Vec<Finding> {
+    let settings = repo.settings();
+    lid_core::settings::missing_evidence(
+        &settings,
+        None,
+        settings.base.is_some(),
+        !settings.results.is_empty(),
+    )
+    .into_iter()
+    .map(|id| {
+        let key = if settings.checks.as_ref().is_some_and(|c| c.contains(&id)) {
+            "checks"
+        } else {
+            "enable"
+        };
+        let (input, remediation) = match id {
+            CheckId::LostLinks => (
+                "settings.base",
+                "set settings.base to a git revision such as main, or stop naming lost-links",
+            ),
+            CheckId::ProvenCoverage => (
+                "settings.results",
+                "set settings.results to the JUnit XML files the tests write, or stop naming proven-coverage",
+            ),
+            _ => ("its input", "give it its input, or stop naming it"),
+        };
+        settings_finding(
+            repo,
+            key,
+            Severity::Warning,
+            format!("{id} reports nothing without {input}"),
+            remediation,
+        )
+    })
+    .collect()
+}
+
+/// A `schema` finding of `severity` with `message` on the line of `key` in
+/// `index.yaml`'s `settings:` block (see [`settings_key_line`]).
+fn settings_finding(
+    repo: &LidRepo,
+    key: &str,
+    severity: Severity,
+    message: String,
+    remediation: &str,
+) -> Finding {
     let index = repo.root.join("docs").join("arrows").join("index.yaml");
     let line = std::fs::read_to_string(&index)
         .ok()
         .and_then(|text| settings_key_line(&text, key));
     Finding {
         check: CheckId::Schema,
-        severity: lid_core::checks::Severity::Error,
+        severity,
         category: lid_core::checks::Category::Schema,
         message,
         location: Some(lid_core::checks::Location { path: index, line }),
@@ -2119,6 +2169,109 @@ mod tests {
             shown[0].diagnostic.message.starts_with(message),
             "{shown:?}"
         );
+    }
+
+    const NO_RESULTS: &str = "proven-coverage reports nothing without settings.results\nFix: set settings.results to the JUnit XML files the tests write, or stop naming proven-coverage";
+    const NO_BASE: &str = "lost-links reports nothing without settings.base\nFix: set settings.base to a git revision such as main, or stop naming lost-links";
+
+    #[test]
+    fn an_evidence_check_without_its_input_warns_on_the_checks_line() {
+        let dir = project(&[(
+            "docs/arrows/index.yaml",
+            "schema_version: 2\narrows: {}\nsettings:\n  checks: [coverage, proven-coverage]\n",
+        )]);
+        let warning = Some(tower_lsp::lsp_types::DiagnosticSeverity::WARNING);
+        assert_eq!(
+            index_schema_diagnostics(dir.path()),
+            [(3, warning, NO_RESULTS.to_owned())]
+        );
+    }
+
+    #[test]
+    fn an_evidence_check_enabled_beside_a_checks_list_warns_on_the_enable_line() {
+        let dir = project(&[(
+            "docs/arrows/index.yaml",
+            "schema_version: 2\narrows: {}\nsettings:\n  checks: [coverage]\n  enable: [lost-links]\n",
+        )]);
+        let warning = Some(tower_lsp::lsp_types::DiagnosticSeverity::WARNING);
+        assert_eq!(
+            index_schema_diagnostics(dir.path()),
+            [(4, warning, NO_BASE.to_owned())]
+        );
+    }
+
+    #[test]
+    fn an_enabled_evidence_check_without_its_input_warns_on_the_enable_line() {
+        let dir = project(&[(
+            "docs/arrows/index.yaml",
+            "schema_version: 2\narrows: {}\nsettings:\n  fail_on: error\n  enable: [lost-links]\n",
+        )]);
+        let warning = Some(tower_lsp::lsp_types::DiagnosticSeverity::WARNING);
+        assert_eq!(
+            index_schema_diagnostics(dir.path()),
+            [(4, warning, NO_BASE.to_owned())]
+        );
+    }
+
+    #[test]
+    fn an_evidence_check_in_a_flow_mapping_warns_on_the_settings_line() {
+        let dir = project(&[(
+            "docs/arrows/index.yaml",
+            "schema_version: 2\narrows: {}\nsettings: {enable: [lost-links]}\n",
+        )]);
+        let warning = Some(tower_lsp::lsp_types::DiagnosticSeverity::WARNING);
+        assert_eq!(
+            index_schema_diagnostics(dir.path()),
+            [(2, warning, NO_BASE.to_owned())]
+        );
+    }
+
+    #[test]
+    fn an_evidence_check_with_an_unreadable_input_gets_only_the_error() {
+        let dir = project(&[(
+            "docs/arrows/index.yaml",
+            "schema_version: 2\narrows: {}\nsettings:\n  checks: [proven-coverage, lost-links]\n  results: [missing/*.xml]\n  base: no-such-branch\n",
+        )]);
+        let diags = index_schema_diagnostics(dir.path());
+        let error = Some(tower_lsp::lsp_types::DiagnosticSeverity::ERROR);
+        let shown: Vec<_> = diags.iter().map(|d| (d.0, d.1)).collect();
+        assert_eq!(shown, [(4, error), (5, error)], "{diags:?}");
+    }
+
+    #[test]
+    fn a_baseline_cannot_hide_a_missing_evidence_input() {
+        let index = "schema_version: 2\narrows: {}\nsettings:\n  checks: [reverse-orphan, proven-coverage]\n  baseline: lid-baseline.json\n";
+        let dir = project(&[
+            ("docs/arrows/index.yaml", index),
+            ("tests/orphan.rs", "// @spec NOPE-001\n"),
+        ]);
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        let mut findings = lid_core::settings::run_checks(&repo, None);
+        assert!(!findings.is_empty(), "the baseline would record nothing");
+        findings.push(Finding {
+            check: CheckId::Schema,
+            severity: lid_core::checks::Severity::Warning,
+            category: lid_core::checks::Category::Schema,
+            message: "proven-coverage reports nothing without settings.results".to_owned(),
+            location: Some(lid_core::checks::Location {
+                path: repo.root.join("docs/arrows/index.yaml"),
+                line: Some(4),
+            }),
+            spec: None,
+            remediation: None,
+            related: Vec::new(),
+        });
+        let baseline = lid_core::baseline::Baseline::from_findings(&findings, &repo.root);
+        std::fs::write(
+            dir.path().join("lid-baseline.json"),
+            baseline.to_json().unwrap(),
+        )
+        .unwrap();
+        let (_, map) = loaded(dir.path());
+        let shown: Vec<_> = map.values().flatten().collect();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].diagnostic.range.start.line, 3, "{shown:?}");
+        assert_eq!(shown[0].diagnostic.message, NO_RESULTS, "{shown:?}");
     }
 
     #[test]
