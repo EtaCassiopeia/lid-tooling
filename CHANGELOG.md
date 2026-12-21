@@ -29,6 +29,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- A grouping node (a segment with `children`) may go without `detail` in `index.yaml`, as upstream LID 1.5.0 allows
+  until its design doc is written, and as its `/map-codebase` leaves it. `lid_list_segments` and `lid_get_segment`
+  leave `detail` out for such a segment.
 - `path-coherent-prefix` warns when the design docs in one `docs/intent/` folder declare different prefixes, naming
   each doc and its prefix. None of them applied, and the folder path's prefix was used without a word.
 - Arrow-doc references written as a table under `## References` (`| LLD | `docs/llds/x.md` |`) are read like the
@@ -80,6 +83,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- `lidc init` and `lid_init` scaffold the LID 1.5.0 instruction file: the *Arrow segment* line describes cascade
+  following reliance, and the workflow-doc link points at the 1.5.0 release.
+- A segment with neither `detail` nor `children` no longer stops the index from loading. The project loads and
+  `schema` reports the segment as an error, with its line.
 - Discovery now reports what it refuses to load instead of dropping it silently: a visible-named symlink that
   leads outside the project or to a hidden path, and an arrow doc's `### HLD`, `### LLD` or `### EARS` reference
   that leaves the project (`../shared/x-specs.md`), are each a `schema` warning in `lidc check`, `lid_check` and

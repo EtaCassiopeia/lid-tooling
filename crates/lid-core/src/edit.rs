@@ -2086,8 +2086,8 @@ arrows:
         let after = reload(&repo);
         assert_eq!(after.index.arrows[&seg("auth")].blocks, []);
         assert_eq!(
-            after.index.arrows[&seg("pay")].detail.to_str(),
-            Some("pay.md")
+            after.index.arrows[&seg("pay")].detail.as_deref(),
+            Some(Path::new("pay.md"))
         );
     }
 
@@ -2218,8 +2218,8 @@ arrows:
         input.detail = "'odd.md".to_owned();
         add_segment(&repo, &input).unwrap();
         assert_eq!(
-            reload(&repo).index.arrows[&seg("odd")].detail.to_str(),
-            Some("'odd.md")
+            reload(&repo).index.arrows[&seg("odd")].detail.as_deref(),
+            Some(Path::new("'odd.md"))
         );
     }
 

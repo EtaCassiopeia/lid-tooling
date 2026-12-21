@@ -93,7 +93,7 @@ arrows:
 | Field | Required | Type | Meaning |
 |---|---|---|---|
 | `status` | yes | status | One of the nine [statuses](#segment-statuses). A missing or unknown status is read as `UNMAPPED` and reported by `schema`. |
-| `detail` | yes | path | The segment's arrow doc, relative to `docs/arrows/`. It may instead point at the segment's design doc through the intent tree (`../intent/auth/auth-design.md`); that design doc is then not an orphan. `schema` reports a path that does not exist. |
+| `detail` | yes, unless the segment has `children` | path | The segment's arrow doc, relative to `docs/arrows/`. A grouping node (a segment with `children`) may go without one until its design doc is written. It may instead point at the segment's design doc through the intent tree (`../intent/auth/auth-design.md`); that design doc is then not an orphan. `schema` reports a path that does not exist. |
 | `parent` | no | segment ID | The segment this one sits under. |
 | `children` | no | segment IDs | Segments under this one. |
 | `blocks` | no | segment IDs | Segments that depend on this one. Must not form a cycle. |
@@ -115,14 +115,15 @@ A segment ID is lowercase kebab-case: it starts with a letter, contains only `a-
 
 The tools refuse the whole index, with an error that names the line, when it is not valid YAML or does not have the
 shape on this page: a field of the wrong type, an invalid segment ID (as a key under `arrows` or in `parent`,
-`children`, `blocks`, `blockedBy` or `merged_into`), a segment without `detail`, a date that is not `YYYY-MM-DD`, a
+`children`, `blocks`, `blockedBy` or `merged_into`), a date that is not `YYYY-MM-DD`, a
 malformed `audited_sha`, or no `schema_version`. For the shapes other tools write, the error also says what LID
 expects: `arrows` as a list of `- id:` entries instead of a map keyed by segment ID, no `schema_version` (and
-`segments:` in place of `arrows:`), an upper-case or otherwise invalid segment ID, or a segment without `detail`.
+`segments:` in place of `arrows:`), or an upper-case or otherwise invalid segment ID.
 
 Some entries are repaired instead, so the rest of the project still loads, and each repair is a `schema` error:
 
 - a segment with no `status`, or a status that is not one of the nine below, is read as `UNMAPPED`;
+- a segment with neither `detail` nor `children` loads with no doc to open;
 - a taxonomy cluster whose value is neither a list of segment IDs nor `standalone` is dropped, and so is a
   `standalone` cluster whose name is not a valid segment ID. An empty cluster (`core:`) is an empty list;
 - a `segments:` map in place of `arrows:`, or beside an empty `arrows:` (with `schema_version` set), is ignored,

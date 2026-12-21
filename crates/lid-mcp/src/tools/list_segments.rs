@@ -20,7 +20,9 @@ struct SegmentEntry {
     blocks: Vec<String>,
     blocked_by: Vec<String>,
     children: Vec<String>,
-    detail: String,
+    /// Absent on a grouping node whose design doc is not written yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 pub async fn lid_list_segments(
@@ -43,7 +45,10 @@ pub async fn lid_list_segments(
             blocks: seg.blocks.iter().map(ToString::to_string).collect(),
             blocked_by: seg.blocked_by.iter().map(ToString::to_string).collect(),
             children: seg.children.iter().map(ToString::to_string).collect(),
-            detail: seg.detail.to_string_lossy().into_owned(),
+            detail: seg
+                .detail
+                .as_ref()
+                .map(|d| d.to_string_lossy().into_owned()),
         })
         .collect();
 

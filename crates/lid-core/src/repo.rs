@@ -718,7 +718,7 @@ impl LidRepo {
             .iter()
             .find(|(id, _)| id.as_ref() == segment)
             .and_then(|(_, seg)| {
-                let doc_path = arrows.join(&seg.detail);
+                let doc_path = arrows.join(seg.detail.as_ref()?);
                 self.arrow_docs
                     .iter()
                     .find(|d| self.root.join(&d.path) == doc_path)

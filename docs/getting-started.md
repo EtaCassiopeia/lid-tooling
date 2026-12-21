@@ -46,7 +46,7 @@ Created:
   docs/arrows/auth/overview.md         stub arrow document
   docs/intent/auth/auth-specs.md
   docs/intent/auth/auth-design.md
-  AGENTS.md                            LID v1.4.7 instruction file
+  AGENTS.md                            LID v1.5.0 instruction file
   CLAUDE.md                            symlink → AGENTS.md
 
 Next:

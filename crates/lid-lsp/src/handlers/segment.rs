@@ -192,7 +192,7 @@ arrows:
             audited: None,
             audited_sha: None,
             parent: None,
-            detail: PathBuf::from("x.md"),
+            detail: Some(PathBuf::from("x.md")),
             blocks: vec![],
             blocked_by: vec![],
             children: vec![],
