@@ -20,6 +20,49 @@ class LeaseSlotTest {
         identity = { it },
     )
 
+    /** What LSP4IJ hands the panel: a new object on each sync, possibly for the same server. */
+    private class Item(val server: Server)
+
+    private fun itemSlot() = LeaseSlot<Item>(
+        acquire = { i ->
+            i.server.open++
+            i.server.taken++
+            Disposable { i.server.open-- }
+        },
+        identity = { it.server },
+    )
+
+    @Test
+    fun `a new item for the same server keeps the one lease`() {
+        val a = Server()
+        val slot = itemSlot()
+        slot.hold(Item(a))
+        slot.hold(Item(a))
+        assertEquals(1, a.taken)
+        assertEquals(1, a.open)
+    }
+
+    @Test
+    fun `items for different servers move the lease`() {
+        val a = Server()
+        val b = Server()
+        val slot = itemSlot()
+        slot.hold(Item(a))
+        slot.hold(Item(b))
+        assertEquals(0, a.open)
+        assertEquals(1, b.open)
+    }
+
+    @Test
+    fun `close twice releases once`() {
+        val a = Server()
+        val slot = slot()
+        slot.hold(a)
+        slot.close()
+        slot.close()
+        assertEquals(0, a.open)
+    }
+
     @Test
     fun `holds one lease and keeps it while the same server is held`() {
         val a = Server()
