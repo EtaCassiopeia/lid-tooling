@@ -164,7 +164,7 @@ lidc --version
 
 ### Verifying downloads
 
-`install.sh` and `install.ps1` check every binary they download against the `.sha256` file published beside it, and stop without installing anything on a mismatch or a missing checksum file. Every requested binary is checked before any is installed, so with `--mcp` a bad `lid-mcp` checksum leaves `lidc` as it was too. `install.sh` uses `sha256sum`, or `shasum` on macOS, and stops if neither is installed.
+`install.sh` and `install.ps1` check every binary they download against the `.sha256` file published beside it, and stop without installing anything on a mismatch or a missing checksum file. Every requested binary is checked before any is installed, so with `--mcp` a bad `lid-mcp` checksum leaves `lidc` as it was too. If installing a checked binary then fails, both scripts put the previous binaries back. On Windows, `install.ps1` can upgrade `lid-mcp` while it is running; the new version is used the next time it starts. `install.sh` uses `sha256sum`, or `shasum` on macOS, and stops if neither is installed.
 
 To check a file you downloaded yourself, fetch its `.sha256` too. Every archive and standalone binary in a release has one:
 

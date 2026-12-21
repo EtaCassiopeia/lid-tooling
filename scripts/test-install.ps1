@@ -1,4 +1,4 @@
-# Offline checks of install.ps1's checksum handling.
+# Offline checks of install.ps1's checksum handling and of its rollback.
 #
 # Invoke-WebRequest is replaced by a function of the same name (functions take
 # precedence over cmdlets), so no network is used. The case is passed in global
@@ -10,8 +10,9 @@
 # it should fail.
 #
 # install.ps1 adds each case's install directory to the persistent User PATH.
-# The raw value (%VAR% references unexpanded) and its registry kind are put back
-# afterwards, so a local run leaves no dead entries and no expanded ones.
+# Afterwards the test takes out the entries it added and leaves the rest of the
+# User PATH alone, whatever another process did to it meanwhile: the raw value
+# keeps its %VAR% references, and the value its registry kind.
 #
 # Usage: powershell -File scripts/test-install.ps1   (or pwsh -File ...)
 
@@ -44,15 +45,24 @@ function Invoke-WebRequest {
 }
 
 $failures = 0
+$AddedDirs = @()
+
+# A new install directory holding $Files (name = content).
+function New-InstallDir {
+    param([hashtable]$Files)
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $script:AddedDirs += $dir
+    foreach ($name in $Files.Keys) { [IO.File]::WriteAllText((Join-Path $dir $name), $Files[$name]) }
+    return $dir
+}
 
 function Test-Case {
     param([string]$Mode, [bool]$ShouldInstall, [string]$ErrorLike, [string]$FailBin = "", [switch]$Mcp, [switch]$Lsp)
     $global:LidInstallTestMode = $Mode
     $global:LidInstallFailBin = $FailBin
-    $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
-    New-Item -ItemType Directory -Path $dir | Out-Null
+    $dir = New-InstallDir @{ "lidc.exe" = "old binary" }
     $lidc = Join-Path $dir "lidc.exe"
-    [IO.File]::WriteAllText($lidc, "old binary")
 
     $err = $null
     try {
@@ -129,6 +139,97 @@ function Set-UserPath {
     }
 }
 
+# The file names in $Dir, space-separated. In ordinal order: Sort-Object puts "-"
+# in a different place in Windows PowerShell than in pwsh.
+function Get-Names {
+    param([string]$Dir)
+    $names = [string[]]@(Get-ChildItem -Name $Dir)
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    return $names -join " "
+}
+
+# Runs install.ps1 -Mcp with valid checksums; returns its error message, or "".
+function Install-Mcp {
+    param([string]$InstallDir)
+    $global:LidInstallTestMode = "valid"
+    $global:LidInstallFailBin = ""
+    try {
+        & $Installer -Version "v9.9.9" -Dir $InstallDir -Mcp *> $null
+        return ""
+    } catch {
+        return "$_"
+    }
+}
+
+# Upgrading while lid-mcp.exe runs, as it does during an agent session.
+function Test-RunningUpgrade {
+    $dir = New-InstallDir @{ "lidc.exe" = "old binary" }
+    $mcp = Join-Path $dir "lid-mcp.exe"
+    Copy-Item "$env:SystemRoot\System32\PING.EXE" $mcp
+    $process = Start-Process -PassThru -WindowStyle Hidden $mcp -ArgumentList "-n", "60", "127.0.0.1"
+    try {
+        Start-Sleep -Seconds 1
+        if ($process.HasExited) { throw "the stand-in for a running lid-mcp.exe did not keep running" }
+        $err = Install-Mcp $dir
+        Assert-That ($err -eq "") "a running lid-mcp.exe is upgraded" $err
+        Assert-That (-not $process.HasExited) "the running lid-mcp.exe is left running"
+        foreach ($bin in "lidc.exe", "lid-mcp.exe") {
+            $new = (Get-Item (Join-Path $dir $bin)).Length -eq "new binary".Length
+            Assert-That $new "$bin is the new one after upgrading a running lid-mcp.exe"
+        }
+    } finally {
+        Stop-Process -Force -InputObject $process -ErrorAction SilentlyContinue
+        $process.WaitForExit()
+    }
+    # The old lid-mcp.exe could not be deleted while it ran; the next install does it.
+    $err = Install-Mcp $dir
+    $left = Get-Names $dir
+    Assert-That ($err -eq "" -and $left -eq "lid-mcp.exe lidc.exe") "the next install removes the old lid-mcp.exe" "$err; install dir holds: $left"
+    Remove-Item -Recurse -Force $dir
+}
+
+# lid-mcp.exe cannot even be renamed, so the install fails after replacing lidc.exe.
+function Test-Rollback {
+    $dir = New-InstallDir @{ "lidc.exe" = "old binary"; "lid-mcp.exe" = "old mcp" }
+    $lock = [IO.File]::Open((Join-Path $dir "lid-mcp.exe"), "Open", "Read", "None")
+    try { $err = Install-Mcp $dir } finally { $lock.Close() }
+    $lidc = [IO.File]::ReadAllText((Join-Path $dir "lidc.exe"))
+    $mcp = [IO.File]::ReadAllText((Join-Path $dir "lid-mcp.exe"))
+    $left = Get-Names $dir
+    Assert-That ($err -ne "") "an install that cannot replace lid-mcp.exe fails" "it did not"
+    Assert-That ($lidc -eq "old binary" -and $mcp -eq "old mcp") "a failed install puts the previous binaries back" "lidc.exe: $lidc; lid-mcp.exe: $mcp"
+    Assert-That ($left -eq "lid-mcp.exe lidc.exe") "a failed install leaves no other files" "install dir holds: $left"
+    Remove-Item -Recurse -Force $dir
+}
+
+# $Raw without $Entries. Whole entries are compared, ignoring case and one
+# trailing "\"; the others, empty ones included, stay as they are.
+function Remove-PathEntries {
+    param([string]$Raw, [string[]]$Entries)
+    $drop = @($Entries | ForEach-Object { $_ -replace '\\$', '' })
+    return (@($Raw -split ";" | Where-Object { ($_ -replace '\\$', '') -notin $drop }) -join ";")
+}
+
+# Takes $Entries out of the User PATH as it is now. $Original says which kind
+# to give the value, and whether to delete it if nothing is left.
+function Remove-UserPathEntries {
+    param([hashtable]$Original, [string[]]$Entries)
+    $raw = Remove-PathEntries (Get-UserPath).Raw $Entries
+    Set-UserPath @{ Exists = ($Original.Exists -or $raw -ne ""); Raw = $raw; Kind = $Original.Kind }
+}
+
+$cases = @(
+    @{ Label = "drops the entry";                       Raw = "C:\a;C:\t\x;%USERPROFILE%\b"; Want = "C:\a;%USERPROFILE%\b" }
+    @{ Label = "ignores case and a trailing backslash"; Raw = "C:\a;C:\T\X\;C:\b";           Want = "C:\a;C:\b" }
+    @{ Label = "keeps a longer entry";                  Raw = "C:\t\x2;C:\t\x";               Want = "C:\t\x2" }
+    @{ Label = "changes nothing without a match";       Raw = "C:\a;;C:\b\;";                 Want = "C:\a;;C:\b\;" }
+    @{ Label = "can leave nothing";                     Raw = "C:\t\x";                       Want = "" }
+)
+foreach ($case in $cases) {
+    $got = Remove-PathEntries $case.Raw @("C:\t\x")
+    Assert-That ($got -ceq $case.Want) "Remove-PathEntries $($case.Label)" "got '$got'"
+}
+
 # On a scratch value, so the real Path is never deleted.
 $scratch = "LidInstallTestPath"
 $absent = Get-UserPath $scratch
@@ -139,6 +240,7 @@ Assert-That ($written.Raw -eq "%USERPROFILE%\x" -and $written.Kind -eq "ExpandSt
 Assert-That (-not $absent.Exists -and -not (Get-UserPath $scratch).Exists) "user path helpers delete a value that did not exist"
 
 $marker = "%USERPROFILE%\lid-install-test-marker"
+$concurrent = "C:\lid-install-test-concurrent"
 $savedUserPath = Get-UserPath
 $savedPath = $env:PATH
 try {
@@ -148,6 +250,10 @@ try {
         Kind   = [Microsoft.Win32.RegistryValueKind]::ExpandString
     }
     Test-Case -Mode "valid"     -ShouldInstall $true
+    # Another process adds an entry while the cases run; the cleanup must keep it.
+    $edited = Get-UserPath
+    $edited.Raw = "$($edited.Raw);$concurrent"
+    Set-UserPath $edited
     Test-Case -Mode "star"      -ShouldInstall $true
     Test-Case -Mode "mismatch"  -ShouldInstall $false -ErrorLike "Checksum mismatch for lidc-*"
     Test-Case -Mode "malformed" -ShouldInstall $false -ErrorLike "Malformed checksum file*"
@@ -156,11 +262,15 @@ try {
     # All or nothing: a bad checksum for any requested binary installs none of them.
     Test-Case -Mode "mismatch"  -ShouldInstall $false -ErrorLike "Checksum mismatch for lid-mcp-*" -FailBin "lid-mcp" -Mcp
     Test-Case -Mode "missing"   -ShouldInstall $false -ErrorLike "404*" -FailBin "lid-lsp" -Mcp -Lsp
+    Test-RunningUpgrade
+    Test-Rollback
     $after = Get-UserPath
     Assert-That ($after.Kind -eq "ExpandString") "install.ps1 keeps the User PATH's registry kind" "it is $($after.Kind)"
     Assert-That (($after.Raw -split ";") -contains $marker) "install.ps1 keeps %VAR% entries of the User PATH unexpanded" "the User PATH is '$($after.Raw)'"
 } finally {
-    Set-UserPath $savedUserPath
+    Remove-UserPathEntries $savedUserPath ($AddedDirs + $marker)
+    $cleaned = Get-UserPath
+    Remove-UserPathEntries $savedUserPath @($concurrent)
     # Explorer has seen the cases' directories (install.ps1 announces them): have
     # it read the restored PATH.
     if ("LidTooling.User32" -as [type]) {
@@ -170,9 +280,9 @@ try {
     $env:PATH = $savedPath
     Remove-Variable -Scope Global LidInstallTestMode, LidInstallFailBin
 }
-$restored = Get-UserPath
-if ($restored.Exists -ne $savedUserPath.Exists -or $restored.Raw -cne $savedUserPath.Raw -or $restored.Kind -ne $savedUserPath.Kind) {
-    throw "User PATH was modified"
-}
+$left = @($cleaned.Raw -split ";" | Where-Object { $_ -in ($AddedDirs + $marker) })
+Assert-That ($left.Count -eq 0) "the cleanup removes every entry the test added" "left: $($left -join ' ')"
+Assert-That ($cleaned.Kind -eq $savedUserPath.Kind) "the cleanup restores the registry kind" "it is $($cleaned.Kind)"
+Assert-That (($cleaned.Raw -split ";") -contains $concurrent) "the cleanup keeps an entry added during the run" "the User PATH is '$($cleaned.Raw)'"
 if ($failures -gt 0) { throw "$failures install.ps1 check(s) failed" }
 Write-Host "all install.ps1 checks passed"

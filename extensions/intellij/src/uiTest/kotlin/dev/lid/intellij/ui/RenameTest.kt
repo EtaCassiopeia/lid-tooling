@@ -168,15 +168,34 @@ class RenameTest {
         highlights(rel).filter { it.severity == "ERROR" && (it.text.contains(id) || it.description.contains(id)) }
 
     /**
-     * Wait for src/Auth.java's diagnostics: its unknown-citation error on
-     * AUTH-998 and, if it cites [newId], none on that. That shows the server
-     * reloaded only when src/Auth.java cites [newId]. After a definition
-     * rename it does not, and only the holds below guard against a stale
-     * index.
+     * Wait until Go to Declaration on [id] in src/session.rs lands on its spec
+     * line. Only a server that reloaded after the rename knows [id].
+     */
+    private fun awaitDefinitionOf(id: String) {
+        val line = disk(specs).lines().indexOfFirst { it.contains("**$id**") }
+        check(line >= 0) { "$id is not defined in $specs" }
+        waitUntil("definition of $id to reach $specs:$line", Duration.ofSeconds(60)) {
+            // The jump is asynchronous, and against a stale index it does nothing: ask again.
+            open("src/session.rs", id)
+            action("GotoDeclaration")
+            (1..8).any {
+                Thread.sleep(250)
+                Ide.caret() == "$specs:$line"
+            }
+        }
+        Ide.closeAllEditors()
+    }
+
+    /**
+     * Wait for the server to have reloaded, then check that no error on
+     * [newId] is or comes back on screen: src/Auth.java shows its
+     * unknown-citation error on AUTH-998 and none on [newId], and the files
+     * in [alsoClean] show no LID error.
      */
     private fun awaitNoStaleErrors(newId: String, alsoClean: List<String>) {
         // Without the rename there is nothing stale to clear, so this would pass vacuously.
         assertTrue(filesContaining(newId).isNotEmpty(), "the rename to $newId did not happen")
+        awaitDefinitionOf(newId)
         val authCitesNewId = disk("src/Auth.java").contains(newId)
         open("src/Auth.java")
         waitUntil("AUTH-998 error and no error on $newId in src/Auth.java") {
@@ -187,9 +206,9 @@ class RenameTest {
         // so the first clean sample can come before any new publish: hold it,
         // so a stale publish that follows is seen.
         if (authCitesNewId) holds("no error on $newId in src/Auth.java") { errors("src/Auth.java", newId).isEmpty() }
-        // Nothing above proves a reload for a definition rename, so hold each
-        // file's condition for a few seconds: a stale publish inside that
-        // window is seen.
+        // The server has reloaded, but the IDE may still show, or be about to
+        // show, what it published before: hold each file's condition for a few
+        // seconds, so a stale publish inside that window is seen.
         for (rel in alsoClean) {
             open(rel)
             holds("no LID error in $rel") { errors(rel, "AUTH-").isEmpty() }

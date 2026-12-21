@@ -111,9 +111,15 @@ jobs:
           retention-days: 7
       # The sandbox of a custom runIde task gets the task's name as a suffix
       # (log-runIdeForUiTests), so match any log* directory, and fail loudly
-      # if the layout changes and nothing matches.
-      - name: Upload IDE sandbox logs
+      # if the layout changes and nothing matches. When the IDE never started
+      # (a plugin compile error, say) there is no sandbox and nothing to upload:
+      # the Gradle output in the IDE log above covers that.
+      - name: Check for the IDE sandbox
+        id: sandbox
         if: failure()
+        run: if [ -d build/idea-sandbox ]; then echo "present=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Upload IDE sandbox logs
+        if: failure() && steps.sandbox.outputs.present == 'true'
         uses: actions/upload-artifact@v5
         with:
           name: intellij-sandbox-log
