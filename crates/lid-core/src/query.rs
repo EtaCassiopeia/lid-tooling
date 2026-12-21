@@ -245,7 +245,7 @@ impl LidRepo {
             .arrows
             .iter()
             .filter_map(|(id, seg)| {
-                let doc_path = arrows.join(&seg.detail);
+                let doc_path = arrows.join(seg.detail.as_ref()?);
                 let doc = self
                     .arrow_docs
                     .iter()
@@ -321,7 +321,7 @@ impl LidRepo {
             }
             let arrows = self.root.join("docs").join("arrows");
             for (id, seg) in &self.index.arrows {
-                if arrows.join(&seg.detail) == abs {
+                if seg.detail.as_ref().is_some_and(|d| arrows.join(d) == abs) {
                     segments.insert(id.clone());
                 }
             }

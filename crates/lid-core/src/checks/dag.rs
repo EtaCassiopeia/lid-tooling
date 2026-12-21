@@ -130,7 +130,7 @@ mod tests {
             audited_sha: None,
             blocks: blocks.iter().map(|s| seg_id(s)).collect(),
             blocked_by: vec![],
-            detail: PathBuf::from("stub.md"),
+            detail: Some(PathBuf::from("stub.md")),
             next: None,
             drift: None,
             merged_into: None,

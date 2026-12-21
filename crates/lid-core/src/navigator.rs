@@ -168,7 +168,10 @@ pub fn build_graph(repo: &LidRepo) -> Graph {
                 children: seg.children.iter().map(ToString::to_string).collect(),
                 parent: seg.parent.as_ref().map(ToString::to_string),
                 decision_docs,
-                arrow_doc: arrow_doc_path(&repo.root, &seg.detail),
+                arrow_doc: seg
+                    .detail
+                    .as_ref()
+                    .and_then(|d| arrow_doc_path(&repo.root, d)),
             }
         })
         .collect();

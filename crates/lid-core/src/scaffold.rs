@@ -200,7 +200,7 @@ pub fn arrow_doc_stub(segment_id: &str, parent: Option<&str>) -> String {
 
 /// The `linked-intent-dev` plugin version the scaffolded instruction file
 /// conforms to, stamped into its `## LID` block.
-pub const LID_VERSION: &str = "1.4.7";
+pub const LID_VERSION: &str = "1.5.0";
 
 /// The upstream LID instruction-file template (`agents-md-template.md` at
 /// the version above), rendered for Full mode with no workflow-doc decline.
@@ -406,7 +406,7 @@ mod tests {
         assert!(agents.exists());
         let content = std::fs::read_to_string(&agents).unwrap();
         assert!(content.contains("Memory vs. intent."));
-        assert!(content.contains("Version: 1.4.7"));
+        assert!(content.contains("Version: 1.5.0"));
         assert!(dir.path().join("CLAUDE.md").exists());
     }
 
@@ -453,7 +453,7 @@ mod tests {
         assert!(content.contains("## Linked-Intent Development (MANDATORY)"));
         assert!(content.contains("`linked-intent-dev` skill"));
         assert!(content.contains(
-            "https://raw.githubusercontent.com/jszmajda/lid/v1.4.7/plugins/linked-intent-dev/skills/update-lid/references/workflow-doc.md"
+            "https://raw.githubusercontent.com/jszmajda/lid/v1.5.0/plugins/linked-intent-dev/skills/update-lid/references/workflow-doc.md"
         ));
     }
 
@@ -461,7 +461,7 @@ mod tests {
     fn lid_block_is_full_mode_at_lid_version_without_scope_or_decline() {
         let content = scaffolded_agents_md(true);
         assert!(
-            content.starts_with("## LID\n- Mode: Full\n- Version: 1.4.7\n\n## Linked-Intent"),
+            content.starts_with("## LID\n- Mode: Full\n- Version: 1.5.0\n\n## Linked-Intent"),
             "{content}"
         );
         assert!(!content.contains("- Workflow doc: declined\n"));

@@ -104,7 +104,8 @@ fn collect_detail_llds(repo: &LidRepo) -> BTreeSet<PathBuf> {
     repo.index
         .arrows
         .values()
-        .map(|seg| normalize_path(&arrows_dir.join(&seg.detail)))
+        .filter_map(|seg| seg.detail.as_ref())
+        .map(|detail| normalize_path(&arrows_dir.join(detail)))
         .collect()
 }
 
@@ -165,7 +166,7 @@ mod tests {
             audited_sha: None,
             blocks: vec![],
             blocked_by: vec![],
-            detail: PathBuf::from(detail),
+            detail: Some(PathBuf::from(detail)),
             next: None,
             drift: None,
             merged_into: None,

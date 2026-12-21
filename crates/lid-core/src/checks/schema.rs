@@ -175,19 +175,23 @@ fn index_findings(repo: &LidRepo) -> Vec<Finding> {
                 (None, _) => {}
             }
 
-            let detail_path = arrows_dir.join(&seg.detail);
-            if !known_arrow_doc_files.contains(&seg.detail) && !detail_path.exists() {
-                findings.push(error_at(
-                    format!(
-                        "segment `{seg_id}` detail file `{}` not found",
-                        seg.detail.display()
-                    ),
-                    &detail_path,
-                    Some(format!(
-                        "create `docs/arrows/{}` (or the intent-tree path it resolves to) or update `{seg_id}.detail`",
-                        seg.detail.display()
-                    )),
-                ));
+            // A segment without `detail` is a grouping node awaiting its
+            // design doc, or already reported as an index problem.
+            if let Some(detail) = &seg.detail {
+                let detail_path = arrows_dir.join(detail);
+                if !known_arrow_doc_files.contains(detail) && !detail_path.exists() {
+                    findings.push(error_at(
+                        format!(
+                            "segment `{seg_id}` detail file `{}` not found",
+                            detail.display()
+                        ),
+                        &detail_path,
+                        Some(format!(
+                            "create `docs/arrows/{}` (or the intent-tree path it resolves to) or update `{seg_id}.detail`",
+                            detail.display()
+                        )),
+                    ));
+                }
             }
 
             for child in &seg.children {
@@ -282,7 +286,7 @@ mod tests {
             audited_sha: None,
             blocks: vec![],
             blocked_by: vec![],
-            detail: PathBuf::from(detail),
+            detail: Some(PathBuf::from(detail)),
             next: None,
             drift: None,
             merged_into: None,

@@ -38,7 +38,7 @@ It creates:
 - `docs/arrows/<segment>/overview.md`, an arrow doc whose `## References` lists the two intent files;
 - `docs/intent/<segment>/<segment>-specs.md` with `prefix:` frontmatter;
 - `docs/intent/<segment>/<segment>-design.md`, with an empty `## Decisions & Alternatives` table. Until you add a row, `lidc check` reports it as an `lld-decisions` info, so a fresh project passes `--fail-on warning`;
-- `AGENTS.md` with the LID instruction block (LID 1.4.7), and `CLAUDE.md`. On Unix `CLAUDE.md` is a symlink to `AGENTS.md`; elsewhere it is a one-line file containing `@AGENTS.md`. Either file is left alone if it already exists; the summary then says whether `AGENTS.md` already has the LID block (a `## LID` or `## Linked-Intent Development` heading) or the block was not added, in which case copy it in by hand.
+- `AGENTS.md` with the LID instruction block (LID 1.5.0), and `CLAUDE.md`. On Unix `CLAUDE.md` is a symlink to `AGENTS.md`; elsewhere it is a one-line file containing `@AGENTS.md`. Either file is left alone if it already exists; the summary then says whether `AGENTS.md` already has the LID block (a `## LID` or `## Linked-Intent Development` heading) or the block was not added, in which case copy it in by hand.
 
 `init` fails if `docs/arrows/index.yaml` already exists. Any of the other files that already exist are left as they are, and the summary lists them under **Kept (already existed)** instead of **Created**. Before writing anything, it checks that the segment name is lowercase kebab-case (`core`, `payment-gateway`) and that the prefix is upper-case groups (`AUTH`, `PAYMENT-GATEWAY`); either one wrong is an error (exit 2).
 
@@ -51,7 +51,7 @@ Created:
   docs/arrows/auth/overview.md         stub arrow document
   docs/intent/auth/auth-specs.md
   docs/intent/auth/auth-design.md
-  AGENTS.md                            LID v1.4.7 instruction file
+  AGENTS.md                            LID v1.5.0 instruction file
   CLAUDE.md                            symlink → AGENTS.md
 
 Next:
@@ -414,7 +414,7 @@ Exit 2 covers:
 - no `docs/arrows/index.yaml` at or above `--root`;
 - a `schema_version` other than `1` or `2`;
 - a file that cannot be read, or invalid YAML;
-- an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line and, for the common shapes (`arrows` as a list, no `schema_version`, an invalid segment ID, a segment without `detail`), says what LID expects ([Load errors](project-layout.md#load-errors-and-repairs));
+- an `index.yaml` with the wrong shape, such as `arrows` that is not a map, or a segment ID that is not lowercase kebab-case. The error names the line and, for the common shapes (`arrows` as a list, no `schema_version`, an invalid segment ID), says what LID expects ([Load errors](project-layout.md#load-errors-and-repairs));
 - an invalid `--only`, `--fail-on` or `--scope` value, or an unknown flag;
 - a `--baseline` file that cannot be read or is not a version 1 baseline;
 - a `--base` revision (or `settings.base`) that does not name a commit or has no LID project at the same path, a project outside a git repository, or `git` not on PATH;
