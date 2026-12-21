@@ -15,11 +15,10 @@ import com.intellij.ui.jcef.JBCefBrowserBase
 import com.intellij.ui.jcef.JBCefJSQuery
 import com.redhat.devtools.lsp4ij.LanguageServerItem
 import com.redhat.devtools.lsp4ij.LanguageServerManager
-import com.redhat.devtools.lsp4ij.LanguageServersRegistry
 import com.redhat.devtools.lsp4ij.ServerStatus
 import com.redhat.devtools.lsp4ij.server.LanguageServerException
 import dev.lid.intellij.LidLanguageServerFactory
-import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
+import dev.lid.intellij.status.lidServerEnabled
 import java.awt.BorderLayout
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
@@ -209,14 +208,11 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
                     // A sent request the server's stop already answered.
                     if (sent.get() && inFlight.remove(msg.id) == null) return@whenComplete
                     // Outside pooled()'s catch: answer the page even if building the answer throws.
-                    val answer = try {
-                        if (error == null) NavigatorBridge.lspResult(msg.id, result)
-                        else NavigatorBridge.lspError(msg.id, errorMessage(error))
-                    } catch (e: RuntimeException) {
-                        LOG.warn("LID Navigator: could not answer ${msg.method}", e)
-                        NavigatorBridge.lspError(msg.id, errorMessage(e))
-                    }
-                    post(answer)
+                    post(
+                        NavigatorBridge.answer(msg.id, result, error) {
+                            LOG.warn("LID Navigator: could not answer ${msg.method}", it)
+                        },
+                    )
                 }
         }
     }
@@ -232,9 +228,7 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
     private fun startedServer(): LanguageServerItem? =
         LanguageServerManager.getInstance(project).getStartedLanguageServers(SERVER_ID).firstOrNull()
 
-    /** False when the user stopped the server, LSP4IJ disabled it after crashes, or it is disabled in settings. */
-    private fun serverEnabled(): Boolean =
-        LanguageServersRegistry.getInstance().getServerDefinition(SERVER_ID)?.isEnabled(project) == true
+    private fun serverEnabled(): Boolean = lidServerEnabled(project)
 
     private fun openFile(path: String, line: Int?) {
         // The refresh touches the disk: find the file off the EDT, open it on it.
@@ -293,13 +287,5 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
 
         /** Statuses in which opening the page starts the server. */
         val DOWN = setOf(ServerStatus.none, ServerStatus.stopped)
-
-        /** A JSON-RPC error's own message (the page shows it), else the failure's. */
-        fun errorMessage(error: Throwable): String {
-            val chain = generateSequence(error) { it.cause }
-            chain.filterIsInstance<ResponseErrorException>().firstOrNull()?.let { return it.responseError.message }
-            val root = chain.last()
-            return root.message ?: root.toString()
-        }
     }
 }

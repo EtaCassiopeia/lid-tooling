@@ -10,6 +10,7 @@ import com.google.gson.JsonParser
 import com.redhat.devtools.lsp4ij.ServerStatus
 import org.eclipse.lsp4j.ExecuteCommandParams
 import org.eclipse.lsp4j.ServerCapabilities
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 
 // The IntelliJ side of the Navigator bridge that needs no IDE: the envelope
 // the page and the panel exchange (extensions/navigator-ui/README.md), the
@@ -182,6 +183,26 @@ object NavigatorBridge {
     fun lspError(id: Long, message: String): String = message("lspError") {
         addProperty("id", id)
         addProperty("message", message)
+    }
+
+    /**
+     * The answer to page request [id], whose server call ended in [result] or
+     * [error]. If [result] cannot be turned into JSON the page still gets an
+     * answer, an error, and [onBuildFailure] is told why.
+     */
+    fun answer(id: Long, result: Any?, error: Throwable?, onBuildFailure: (RuntimeException) -> Unit = {}): String = try {
+        if (error == null) lspResult(id, result) else lspError(id, errorMessage(error))
+    } catch (e: RuntimeException) {
+        onBuildFailure(e)
+        lspError(id, errorMessage(e))
+    }
+
+    /** A JSON-RPC error's own message (the page shows it), else the root cause's. */
+    private fun errorMessage(error: Throwable): String {
+        val chain = generateSequence(error) { it.cause }
+        chain.filterIsInstance<ResponseErrorException>().firstOrNull()?.let { return it.responseError.message }
+        val root = chain.last()
+        return root.message ?: root.toString()
     }
 
     fun graphChanged(): String = message("graphChanged") {}

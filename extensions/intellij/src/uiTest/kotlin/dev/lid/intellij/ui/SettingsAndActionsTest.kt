@@ -4,6 +4,8 @@ import dev.lid.intellij.ui.Ide.js
 import dev.lid.intellij.ui.Ide.waitFor
 import dev.lid.intellij.ui.Ide.waitUntil
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Order
@@ -62,23 +64,30 @@ class SettingsAndActionsTest {
         assertTrue(found == "tools/LID", "LID settings page under Tools: $found")
     }
 
-    @Test
-    @Order(2)
-    fun serverPathSettingChoosesTheServerBinary() {
+    /** A stand-in for the lid-lsp under test that writes [marker] when it is started. */
+    private class Wrapper(val path: String, val marker: File)
+
+    private fun wrapper(): Wrapper {
         val real = File(System.getenv("LID_BIN_DIR") ?: File("../../target/debug").canonicalPath, "lid-lsp")
         assertTrue(real.canExecute(), "lid-lsp under test not found at $real")
         val dir = Files.createTempDirectory("lid-srv").toFile()
         val marker = File(dir, "started")
-        val wrapper = File(dir, "lid-lsp-wrapper").apply {
+        val script = File(dir, "lid-lsp-wrapper").apply {
             writeText("#!/bin/sh\necho started >> '${marker.path}'\nexec '${real.path}' \"$@\"\n")
             setExecutable(true)
         }
+        return Wrapper(script.path, marker)
+    }
 
+    @Test
+    @Order(2)
+    fun serverPathSettingChoosesTheServerBinary() {
+        val wrapper = wrapper()
         // With no file open, LSP4IJ would start a server only for the first mapped file:
         // applying the setting must start the new one itself.
         Ide.closeAllEditors()
         applyServerPath(wrapper.path)
-        waitUntil("the configured lid-lsp to be started with no file open", Duration.ofSeconds(60)) { marker.exists() }
+        waitUntil("the configured lid-lsp to be started with no file open", Duration.ofSeconds(60)) { wrapper.marker.exists() }
         Ide.open("src/Auth.java")
         // And it is a working server: diagnostics still arrive.
         waitFor("error from the restarted server", Duration.ofSeconds(60)) {
@@ -117,14 +126,18 @@ class SettingsAndActionsTest {
         assertTrue(message.contains("already exists"), "lidc's own message is shown: $message")
     }
 
-    // LSP4IJ's manager, from the plugin's class loader.
+    // LSP4IJ's manager and the LID server's definition, from the plugin's class loader.
     private val lsp4ij = """
         $plugin
         var LSM = pluginClass('com.redhat.devtools.lsp4ij.LanguageServerManager')
             .getMethod('getInstance', [com.intellij.openapi.project.Project]).invoke(null, [project]);
+        var definition = pluginClass('com.redhat.devtools.lsp4ij.LanguageServersRegistry')
+            .getMethod('getInstance', []).invoke(null, []).getServerDefinition('dev.lid.lsp');
     """.trimIndent()
 
     private fun serverStatus() = js("$lsp4ij\nString(LSM.getServerStatus('dev.lid.lsp'));", edt = false)
+
+    private fun serverEnabled() = js("$lsp4ij\nString(definition.isEnabled(project));", edt = false) == "true"
 
     private fun statusWidgetShown() = js(
         "var w = com.intellij.openapi.wm.WindowManager.getInstance().getStatusBar(project).getWidget('dev.lid.checkSummary'); String(w != null);",
@@ -169,6 +182,39 @@ class SettingsAndActionsTest {
             index.delete()
             saved.renameTo(index)
             Ide.writeSafe("com.intellij.openapi.vfs.VirtualFileManager.getInstance().syncRefresh();")
+        }
+    }
+
+    @Test
+    @Order(5)
+    fun aDisabledServerStaysStoppedWhenTheServerPathIsApplied() {
+        val wrapper = wrapper()
+        // An open file keeps LSP4IJ from stopping the server for want of one.
+        Ide.open("src/Auth.java")
+        waitUntil("the server started", Duration.ofSeconds(60)) { serverStatus() == "started" }
+        try {
+            // Stopping it from the Language Servers view disables it for the project.
+            Ide.run(
+                """
+                $lsp4ij
+                var stop = pluginClass('com.redhat.devtools.lsp4ij.LanguageServerManager${'$'}StopOptions')
+                    .getDeclaredConstructor().newInstance();
+                stop.setWillDisable(true);
+                LSM.stop('dev.lid.lsp', stop);
+                """.trimIndent(),
+                edt = false,
+            )
+            waitUntil("the server stopped") { serverStatus() == "stopped" }
+
+            applyServerPath(wrapper.path)
+
+            Thread.sleep(3000)
+            assertEquals("stopped", serverStatus())
+            assertFalse(serverEnabled(), "applying the setting enabled the server again")
+            assertFalse(wrapper.marker.exists(), "applying the setting started the server")
+        } finally {
+            // resetSetting starts it again for the suites after this one.
+            Ide.run("$lsp4ij\ndefinition.setEnabled(true, project);", edt = false)
         }
     }
 }
