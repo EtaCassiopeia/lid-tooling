@@ -45,6 +45,7 @@ class LidConfigurable : Configurable {
                 // Stop without disabling (unlike stop's default), in case it ran before the project stopped being one.
                 LanguageServerManager.getInstance(project).stop(
                     LidLanguageServerFactory.SERVER_ID,
+                    LanguageServerManager.StopOptions().setWillDisable(false),
                 )
             }
         }
