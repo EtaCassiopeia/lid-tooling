@@ -5,6 +5,9 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.redhat.devtools.lsp4ij.ServerStatus
 import org.eclipse.lsp4j.ServerCapabilities
+import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseError
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.util.concurrent.CompletionException
 
 /** The envelope of extensions/navigator-ui/README.md § Bridge, host side. */
 class NavigatorBridgeTest {
@@ -105,6 +109,46 @@ class NavigatorBridgeTest {
         assertEquals(obj("""{"type":"lspError","id":5,"message":"bad"}"""), obj(NavigatorBridge.lspError(5, "bad")))
         assertEquals(obj("""{"type":"graphChanged"}"""), obj(NavigatorBridge.graphChanged()))
         assertEquals(obj("""{"type":"serverUnavailable","message":"gone"}"""), obj(NavigatorBridge.serverUnavailable("gone")))
+    }
+
+    @Test
+    fun `a successful result is answered with lspResult`() {
+        assertEquals(
+            obj("""{"type":"lspResult","id":4,"result":{"message":"ok"}}"""),
+            obj(NavigatorBridge.answer(4, obj("""{"message":"ok"}"""), null)),
+        )
+    }
+
+    @Test
+    fun `a result that cannot be serialised is answered with lspError`() {
+        // Gson refuses a java.lang.Class; the rest of the test means nothing if it ever accepts one.
+        assertThrows(RuntimeException::class.java) { NavigatorBridge.lspResult(7, String::class.java) }
+
+        val failures = mutableListOf<RuntimeException>()
+        val reply = obj(NavigatorBridge.answer(7, String::class.java, null) { failures += it })
+        assertEquals("lspError", reply["type"].asString)
+        assertEquals(7, reply["id"].asLong)
+        assertTrue(reply["message"].asString.isNotBlank())
+        assertEquals(1, failures.size)
+    }
+
+    @Test
+    fun `a JSON-RPC error answers with the server's own message`() {
+        val error = ResponseErrorException(ResponseError(ResponseErrorCode.InvalidParams, "bad root", null))
+        // With a cause of its own, so the root cause's message is not the server's.
+        error.initCause(IllegalStateException("inner"))
+        assertEquals(
+            obj("""{"type":"lspError","id":5,"message":"bad root"}"""),
+            obj(NavigatorBridge.answer(5, null, CompletionException(error))),
+        )
+    }
+
+    @Test
+    fun `another failure answers with the root cause's message`() {
+        assertEquals(
+            obj("""{"type":"lspError","id":6,"message":"inner"}"""),
+            obj(NavigatorBridge.answer(6, null, RuntimeException("outer", IllegalStateException("inner")))),
+        )
     }
 
     @Test
