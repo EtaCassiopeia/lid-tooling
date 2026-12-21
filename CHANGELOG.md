@@ -157,6 +157,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- `install.sh` and `install.ps1` put the previous binaries back when installing one of them fails, instead of leaving a
+  new `lidc` beside an old `lid-mcp`. On Windows, upgrading while `lid-mcp.exe` is running now works; it used to replace
+  `lidc.exe` and then fail.
 - IntelliJ: a lid-lsp you stopped in the Language Servers view stays stopped when you change the server path in
   Settings, which used to enable it again and start it. A failure to start is now shown in a notification instead of
   only logged.

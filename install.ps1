@@ -14,7 +14,11 @@
 # Each binary is checked against the .sha256 file published next to it in the
 # release. Every requested binary is downloaded and checked before any is
 # installed: a missing or mismatched checksum for any of them stops the install
-# before anything is copied into the install directory.
+# before anything is copied into the install directory. If installing one of them
+# then fails, the binaries that were there before are put back.
+#
+# A running lid-mcp.exe or lid-lsp.exe can be upgraded: it keeps running the old
+# version, and the new one is used the next time it starts.
 
 param(
     [switch]$Mcp,
@@ -114,13 +118,49 @@ $Bins = @("lidc")
 if ($Mcp) { $Bins += "lid-mcp" }
 if ($Lsp) { $Bins += "lid-lsp" }
 
+# Moves every verified binary into the install directory, or none of them.
+function Install-Bins {
+    # Previous versions that were still running when an earlier upgrade replaced them.
+    foreach ($name in $Bins) {
+        Remove-Item -Force (Join-Path $Dir "$name.exe.*.old") -ErrorAction SilentlyContinue
+    }
+    $placed = @()
+    $backups = @{}
+    try {
+        foreach ($name in $Bins) {
+            $exe = Join-Path $Dir "$name.exe"
+            if (Test-Path $exe) {
+                # Windows does not overwrite a running .exe but lets it be renamed. The
+                # name is unique because a backup that is still running cannot be deleted.
+                $old = "$exe.$([guid]::NewGuid()).old"
+                Move-Item $exe $old
+                $backups[$exe] = $old
+            }
+            $placed += $exe
+            Move-Item (Join-Path $Tmp "$name-$Target.exe") $exe
+        }
+    } catch {
+        $failure = $_
+        Write-Host "Could not install $name; putting the previous binaries back"
+        foreach ($exe in $placed) { Remove-Item -Force $exe -ErrorAction SilentlyContinue }
+        foreach ($exe in $backups.Keys) {
+            try {
+                Move-Item -Force $backups[$exe] $exe
+            } catch {
+                Write-Host "Could not restore ${exe}: the previous version is still at $($backups[$exe])"
+            }
+        }
+        throw $failure
+    }
+    foreach ($old in $backups.Values) { Remove-Item -Force $old -ErrorAction SilentlyContinue }
+}
+
 # All or nothing: every binary is downloaded and verified before any is
-# installed, so a failed check never leaves a new lidc beside an old lid-mcp.
+# installed, and a failed install puts the previous ones back, so neither
+# leaves a new lidc beside an old lid-mcp.
 try {
     foreach ($name in $Bins) { Get-Bin $name }
-    foreach ($name in $Bins) {
-        Move-Item -Force (Join-Path $Tmp "$name-$Target.exe") (Join-Path $Dir "$name.exe")
-    }
+    Install-Bins
 } finally {
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 }

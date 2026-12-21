@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Offline checks of install.sh's checksum handling.
+# Offline checks of install.sh's checksum handling and of its rollback.
 #
 # curl is replaced by a stub on PATH, so no network is used. STUB_MODE says
 # what the stub serves as a .sha256 file, and STUB_FAILBIN which binary gets
 # that answer (the others get a valid checksum). Each case starts with an
 # existing lidc in the install directory and checks what the script left there.
+# mv is replaced too, by one that fails to install the binary STUB_MV_FAIL names.
 #
 # Usage: bash scripts/test-install.sh
 
@@ -43,9 +44,32 @@ case "$mode" in
   valid)     printf '%s  %s\n' "$sum" "$asset" > "$out" ;;
 esac
 EOF
-chmod +x "$stub/curl"
+cat > "$stub/mv" <<EOF
+#!/usr/bin/env bash
+# The real mv, except that installing \$STUB_MV_FAIL fails: the one move whose
+# source and destination both have that name (a backup or a restore does not).
+from="\${@: -2:1}" to="\${@: -1}"
+if [[ -n "\${STUB_MV_FAIL:-}" && "\${from##*/}" == "\$STUB_MV_FAIL" && "\${to##*/}" == "\$STUB_MV_FAIL" ]]; then
+  echo "mv: \$to: Operation not permitted" >&2
+  exit 1
+fi
+exec "$(command -v mv)" "\$@"
+EOF
+chmod +x "$stub/curl" "$stub/mv"
 
 failures=0
+
+# report LABEL PROBLEMS...
+report() {
+  local label=$1
+  shift
+  if [[ $# -eq 0 ]]; then
+    echo "ok   $label"
+  else
+    echo "FAIL $label - $*"
+    failures=$((failures + 1))
+  fi
+}
 
 # test_case MODE FAILBIN EXPECT ERROR_LIKE INSTALLER_FLAGS...
 #   EXPECT is "install" (every requested binary installed) or "untouched"
@@ -83,13 +107,47 @@ test_case() {
   fi
   rm -rf "$dir"
 
-  local label="$mode${failbin:+ ($failbin)}${*:+ $*}"
-  if [[ ${#problems[@]} -eq 0 ]]; then
-    echo "ok   $label"
-  else
-    echo "FAIL $label - ${problems[*]}"
-    failures=$((failures + 1))
-  fi
+  report "$mode${failbin:+ ($failbin)}${*:+ $*}" ${problems[@]+"${problems[@]}"}
+}
+
+# rollback_case FAILBIN EXISTING INSTALLER_FLAGS...
+#   Installing FAILBIN fails; the EXISTING binaries (space-separated) must be as
+#   they were, and nothing else left in the install directory.
+rollback_case() {
+  local failbin=$1 existing=$2
+  shift 2
+  local dir err status=0 problems=()
+  dir=$(mktemp -d)
+  for bin in $existing; do printf 'old %s' "$bin" > "$dir/$bin"; done
+  err=$(PATH="$stub:$PATH" STUB_MODE=valid STUB_MV_FAIL="$failbin" \
+    bash "$installer" --version v9.9.9 --dir "$dir" "$@" 2>&1 >/dev/null) || status=$?
+
+  [[ $status -ne 0 ]] || problems+=("did not fail")
+  [[ "$err" == *"Could not install $failbin"* ]] || problems+=("wrong error: $err")
+  for bin in $existing; do
+    [[ "$(cat "$dir/$bin" 2>&1)" == "old $bin" ]] || problems+=("$bin is not the previous one")
+  done
+  local left
+  left=$(cd "$dir" && echo *)
+  [[ "$left" == "$existing" ]] || problems+=("install dir holds: $left")
+  rm -rf "$dir"
+  report "failed install of $failbin over $existing" ${problems[@]+"${problems[@]}"}
+}
+
+# upgrade_case: replacing existing binaries leaves no backups behind.
+upgrade_case() {
+  local dir status=0 problems=()
+  dir=$(mktemp -d)
+  printf 'old lidc' > "$dir/lidc"
+  printf 'old lid-mcp' > "$dir/lid-mcp"
+  PATH="$stub:$PATH" STUB_MODE=valid bash "$installer" --version v9.9.9 --dir "$dir" --mcp >/dev/null 2>&1 || status=$?
+  [[ $status -eq 0 ]] || problems+=("failed ($status)")
+  [[ "$(cat "$dir/lidc" "$dir/lid-mcp")" == "new binarynew binary" ]] || problems+=("a binary was not replaced")
+  local left
+  left=$(cd "$dir" && echo *)
+  [[ "$left" == "lid-mcp lidc" ]] || problems+=("install dir holds: $left")
+  rm -rf "$dir"
+  report "upgrade leaves no backups" ${problems[@]+"${problems[@]}"}
 }
 
 test_case valid     ""      install   ""
@@ -102,6 +160,12 @@ test_case missing   ""      untouched "404"
 test_case mismatch  lid-mcp untouched "Checksum mismatch for lid-mcp-" --mcp
 test_case missing   lid-lsp untouched "404"                 --mcp --lsp
 test_case malformed lid-mcp untouched "Malformed checksum file" --mcp --lsp
+# A binary that cannot be moved into place puts back the ones before it.
+rollback_case lid-mcp "lid-mcp lidc" --mcp
+rollback_case lid-lsp "lid-mcp lidc" --mcp --lsp
+rollback_case lid-lsp "lidc"         --mcp --lsp
+rollback_case lidc    "lidc"
+upgrade_case
 
 if [[ $failures -gt 0 ]]; then
   echo "$failures install.sh check(s) failed"

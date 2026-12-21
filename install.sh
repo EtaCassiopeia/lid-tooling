@@ -15,7 +15,8 @@
 # Each binary is checked against the .sha256 file published next to it in the
 # release. Every requested binary is downloaded and checked before any is
 # installed: a missing or mismatched checksum for any of them stops the install
-# before anything is copied into the install directory.
+# before anything is copied into the install directory. If installing one of them
+# then fails, the binaries that were there before are put back.
 
 set -euo pipefail
 
@@ -97,14 +98,44 @@ fetch_bin() {
   verify "${TMP}/${name}" "${TMP}/${name}.sha256" "$asset"
 }
 
+# Run a command on the install directory, with sudo when it is not writable.
+as_needed() {
+  if [[ -w "$INSTALL_DIR" ]]; then "$@"; else sudo "$@"; fi
+}
+
+# What the install has done so far, for rollback: binaries moved into place, and
+# binaries whose previous version was moved to <name>.old.
+PLACED=()
+BACKED_UP=()
+
+# Put the install directory back as it was, after failing to install $1.
+rollback() {
+  local failed="$1" name status=0
+  echo "Could not install ${failed}; putting the previous binaries back" >&2
+  # ${a[@]+...}: bash 3.2 (macOS) calls an empty array unbound under set -u.
+  for name in ${PLACED[@]+"${PLACED[@]}"}; do
+    as_needed rm -f "${INSTALL_DIR}/${name}" || status=1
+  done
+  for name in ${BACKED_UP[@]+"${BACKED_UP[@]}"}; do
+    if ! as_needed mv -f "${INSTALL_DIR}/${name}.old" "${INSTALL_DIR}/${name}"; then
+      echo "The previous ${name} is still at ${INSTALL_DIR}/${name}.old" >&2
+      status=1
+    fi
+  done
+  if [[ $status -ne 0 ]]; then echo "${INSTALL_DIR} was not fully restored" >&2; fi
+}
+
+# Move $1 from $TMP into the install directory, keeping the previous one as $1.old.
 install_bin() {
   local name="$1"
-  chmod +x "${TMP}/${name}"
-  if [[ -w "$INSTALL_DIR" ]]; then
-    mv "${TMP}/${name}" "${INSTALL_DIR}/${name}"
-  else
-    sudo mv "${TMP}/${name}" "${INSTALL_DIR}/${name}"
+  chmod +x "${TMP}/${name}" || return 1
+  if [[ -e "${INSTALL_DIR}/${name}" || -L "${INSTALL_DIR}/${name}" ]]; then
+    as_needed mv -f "${INSTALL_DIR}/${name}" "${INSTALL_DIR}/${name}.old" || return 1
+    BACKED_UP+=("$name")
   fi
+  # Recorded first: a move from another filesystem can fail with part of the file written.
+  PLACED+=("$name")
+  as_needed mv "${TMP}/${name}" "${INSTALL_DIR}/${name}" || return 1
 }
 
 BINS=(lidc)
@@ -112,10 +143,16 @@ if $INSTALL_MCP; then BINS+=(lid-mcp); fi
 if $INSTALL_LSP; then BINS+=(lid-lsp); fi
 
 # All or nothing: every binary is downloaded and verified before any is
-# installed, so a failed check never leaves a new lidc beside an old lid-mcp.
+# installed, and a failed install puts the previous ones back, so neither
+# leaves a new lidc beside an old lid-mcp.
 for name in "${BINS[@]}"; do fetch_bin "$name"; done
 mkdir -p "$INSTALL_DIR"
-for name in "${BINS[@]}"; do install_bin "$name"; done
+for name in "${BINS[@]}"; do
+  install_bin "$name" || { rollback "$name"; exit 1; }
+done
+for name in ${BACKED_UP[@]+"${BACKED_UP[@]}"}; do
+  as_needed rm -f "${INSTALL_DIR}/${name}.old" || echo "Could not remove ${INSTALL_DIR}/${name}.old" >&2
+done
 
 echo ""
 echo "Done!  Try:  lidc --version"
