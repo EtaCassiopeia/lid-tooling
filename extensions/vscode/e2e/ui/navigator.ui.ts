@@ -142,8 +142,11 @@ describe('Intent Navigator (UI)', function () {
     });
 
     after(async () => {
-        await view?.switchBack();
-        if (root) fs.rmSync(root, { recursive: true, force: true });
+        try {
+            await view?.switchBack();
+        } finally {
+            if (root) fs.rmSync(root, { recursive: true, force: true });
+        }
     });
 
     it('renders one node per segment', async () => {
