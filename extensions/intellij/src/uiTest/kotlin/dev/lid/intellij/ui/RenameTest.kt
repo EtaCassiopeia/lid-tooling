@@ -151,21 +151,24 @@ class RenameTest {
             throw AssertionError("rename dialog still open with name '${dialogText()}'", e)
         }
         // The edits are applied after the dialog closes; save until every
-        // file on disk has them.
+        // file on disk has them. LSP4IJ reports a refused edit in a hint that
+        // closes after a few seconds, so note any text that appears meanwhile.
+        val before = Ide.visibleText().lines().toSet()
+        val appeared = linkedSetOf<String>()
         try {
             waitUntil("the rename edits saved") {
+                Ide.visibleText().lines().filterTo(appeared) { it.isNotBlank() && it !in before }
                 Ide.saveAll()
                 disk(specs).contains("**$newName**") && filesContaining(placeholder).isEmpty()
             }
         } catch (e: AssertionError) {
-            throw AssertionError(renameReport(placeholder, newName), e)
+            throw AssertionError(renameReport(placeholder, newName, appeared), e)
         }
         return placeholder
     }
 
     /** What the IDE shows after a rename that never reached disk. */
-    private fun renameReport(placeholder: String, newName: String): String {
-        // First, while LSP4IJ's hint (its error, or "can't be renamed") is still on screen.
+    private fun renameReport(placeholder: String, newName: String, appeared: Set<String>): String {
         val onScreen = Ide.visibleText()
         val inEditor = Ide.read(specs).contains("**$newName**")
         val lspLog = System.getenv("UI_LSP_LOG_DIR")?.let { "$it (in CI, the intellij-ide-log artifact)" } ?: "not recorded"
@@ -177,6 +180,8 @@ class RenameTest {
             |files with $newName: ${filesContaining(newName)}
             |unsaved documents: ${Ide.unsavedDocuments()}
             |lid-lsp traffic: $lspLog
+            |shown while waiting:
+            |${appeared.joinToString("\n")}
             |on screen:
             |$onScreen
         """.trimMargin()
