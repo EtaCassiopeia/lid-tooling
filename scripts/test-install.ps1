@@ -9,8 +9,9 @@
 # checks whether the script replaced it, and that nothing else was added when
 # it should fail.
 #
-# install.ps1 adds each case's install directory to the persistent User PATH;
-# the PATH is put back afterwards, so a local run leaves no dead entries.
+# install.ps1 adds each case's install directory to the persistent User PATH.
+# The raw value (%VAR% references unexpanded) and its registry kind are put back
+# afterwards, so a local run leaves no dead entries and no expanded ones.
 #
 # Usage: powershell -File scripts/test-install.ps1   (or pwsh -File ...)
 
@@ -92,9 +93,60 @@ function Test-Case {
     }
 }
 
-$savedUserPath = [Environment]::GetEnvironmentVariable("PATH", "User")
+function Assert-That {
+    param([bool]$Condition, [string]$Label, [string]$Detail = "")
+    if ($Condition) {
+        Write-Host "ok   $Label"
+    } else {
+        Write-Host "FAIL $Label - $Detail"
+        $script:failures++
+    }
+}
+
+# The User PATH as the registry holds it. [Environment]::GetEnvironmentVariable
+# returns it expanded and does not say which kind it is.
+function Get-UserPath {
+    param([string]$Name = "Path")
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    try {
+        $exists = $key.GetValueNames() -contains $Name
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($exists) { $kind = $key.GetValueKind($Name) }
+        return @{ Exists = $exists; Raw = $key.GetValue($Name, "", "DoNotExpandEnvironmentNames"); Kind = $kind }
+    } finally {
+        $key.Close()
+    }
+}
+
+# Writes back what Get-UserPath returned: deletes the value if it did not exist.
+function Set-UserPath {
+    param([hashtable]$Value, [string]$Name = "Path")
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    try {
+        if ($Value.Exists) { $key.SetValue($Name, $Value.Raw, $Value.Kind) } else { $key.DeleteValue($Name, $false) }
+    } finally {
+        $key.Close()
+    }
+}
+
+# On a scratch value, so the real Path is never deleted.
+$scratch = "LidInstallTestPath"
+$absent = Get-UserPath $scratch
+Set-UserPath @{ Exists = $true; Raw = "%USERPROFILE%\x"; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString } $scratch
+$written = Get-UserPath $scratch
+Set-UserPath $absent $scratch
+Assert-That ($written.Raw -eq "%USERPROFILE%\x" -and $written.Kind -eq "ExpandString") "user path helpers keep the raw value" "got $($written.Kind) '$($written.Raw)'"
+Assert-That (-not $absent.Exists -and -not (Get-UserPath $scratch).Exists) "user path helpers delete a value that did not exist"
+
+$marker = "%USERPROFILE%\lid-install-test-marker"
+$savedUserPath = Get-UserPath
 $savedPath = $env:PATH
 try {
+    Set-UserPath @{
+        Exists = $true
+        Raw    = (@($savedUserPath.Raw, $marker) | Where-Object { $_ }) -join ";"
+        Kind   = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    }
     Test-Case -Mode "valid"     -ShouldInstall $true
     Test-Case -Mode "star"      -ShouldInstall $true
     Test-Case -Mode "mismatch"  -ShouldInstall $false -ErrorLike "Checksum mismatch for lidc-*"
@@ -104,11 +156,23 @@ try {
     # All or nothing: a bad checksum for any requested binary installs none of them.
     Test-Case -Mode "mismatch"  -ShouldInstall $false -ErrorLike "Checksum mismatch for lid-mcp-*" -FailBin "lid-mcp" -Mcp
     Test-Case -Mode "missing"   -ShouldInstall $false -ErrorLike "404*" -FailBin "lid-lsp" -Mcp -Lsp
+    $after = Get-UserPath
+    Assert-That ($after.Kind -eq "ExpandString") "install.ps1 keeps the User PATH's registry kind" "it is $($after.Kind)"
+    Assert-That (($after.Raw -split ";") -contains $marker) "install.ps1 keeps %VAR% entries of the User PATH unexpanded" "the User PATH is '$($after.Raw)'"
 } finally {
-    [Environment]::SetEnvironmentVariable("PATH", $savedUserPath, "User")
+    Set-UserPath $savedUserPath
+    # Explorer has seen the cases' directories (install.ps1 announces them): have
+    # it read the restored PATH.
+    if ("LidTooling.User32" -as [type]) {
+        $result = [UIntPtr]::Zero
+        [LidTooling.User32]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$result) | Out-Null
+    }
     $env:PATH = $savedPath
     Remove-Variable -Scope Global LidInstallTestMode, LidInstallFailBin
 }
-if ([Environment]::GetEnvironmentVariable("PATH", "User") -ne $savedUserPath) { throw "User PATH was modified" }
+$restored = Get-UserPath
+if ($restored.Exists -ne $savedUserPath.Exists -or $restored.Raw -cne $savedUserPath.Raw -or $restored.Kind -ne $savedUserPath.Kind) {
+    throw "User PATH was modified"
+}
 if ($failures -gt 0) { throw "$failures install.ps1 check(s) failed" }
 Write-Host "all install.ps1 checks passed"
