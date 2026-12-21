@@ -2,9 +2,14 @@ package dev.lid.intellij.ui
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import java.io.IOException
+import java.net.ServerSocket
+import java.time.Duration
+import java.util.concurrent.TimeoutException
 
 /** Choosing the Navigator's DevTools target; needs no IDE. */
 @Order(0)
@@ -42,5 +47,20 @@ class CdpTargetsTest {
     @Test
     fun noTargetIsNull() {
         assertNull(Cdp.firstAccepted(listOf("ws://refused"), { throw IOException("refused") }, { _: AutoCloseable -> true }))
+    }
+
+    @Test
+    fun aTimedOutConnectionIsCancelled() {
+        ServerSocket(0).use { server ->
+            // The connection waits in the listen backlog; its handshake is never answered.
+            assertThrows<TimeoutException> { Cdp.connect("ws://127.0.0.1:${server.localPort}/", Duration.ofMillis(200)) }
+            server.accept().use { peer ->
+                // Past the handshake request, the end of the stream shows that the client
+                // hung up. A client still waiting makes the read time out instead.
+                peer.soTimeout = 2000
+                val request = peer.getInputStream().readBytes().decodeToString()
+                assertTrue(request.startsWith("GET / HTTP/1.1"), request)
+            }
+        }
     }
 }

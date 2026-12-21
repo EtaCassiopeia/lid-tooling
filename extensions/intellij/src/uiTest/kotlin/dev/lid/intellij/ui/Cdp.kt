@@ -7,6 +7,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -90,7 +91,7 @@ class Cdp private constructor(private val ws: WebSocket, private val pending: Co
             val urls = list.map { it.asJsonObject }
                 .filter { it.get("type")?.asString == "page" }
                 .mapNotNull { it.get("webSocketDebuggerUrl")?.asString }
-            return firstAccepted(urls, ::connect) { it.eval(isTarget) == "true" }
+            return firstAccepted(urls, { connect(it) }) { it.eval(isTarget) == "true" }
         }
 
         /**
@@ -107,7 +108,8 @@ class Cdp private constructor(private val ws: WebSocket, private val pending: Co
             return null
         }
 
-        private fun connect(url: String): Cdp {
+        /** Open a session on [url], giving the handshake [wait] to finish. */
+        internal fun connect(url: String, wait: Duration = Duration.ofSeconds(10)): Cdp {
             val pending = ConcurrentHashMap<Int, CompletableFuture<JsonObject>>()
             val opened = CompletableFuture<Unit>()
             val ws = http.newWebSocket(
@@ -129,7 +131,13 @@ class Cdp private constructor(private val ws: WebSocket, private val pending: Co
                     }
                 },
             )
-            opened.get(10, TimeUnit.SECONDS)
+            try {
+                opened.get(wait.toMillis(), TimeUnit.MILLISECONDS)
+            } catch (e: Exception) {
+                // With no read timeout the handshake would never give up by itself.
+                ws.cancel()
+                throw e
+            }
             return Cdp(ws, pending)
         }
     }

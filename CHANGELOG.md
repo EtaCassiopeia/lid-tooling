@@ -135,6 +135,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - `lidc check` prints a warning on stderr when `--only`, `settings.checks` or `settings.enable` names `proven-coverage` without
   `--results` or `settings.results`, or `lost-links` without `--base` or `settings.base`, instead of reporting
   nothing as if the check had passed.
+- `lid_check` and the editor warn about it too. `lid_check` adds a `notices` list naming each such check, which leaves
+  the finding counts as they are. The editor shows a `schema` warning on the `checks:` or `enable:` line that names the check in
+  `index.yaml`'s settings, which a baseline cannot hide.
 - **Breaking for JSON consumers:** `lidc check --json` and `lid_check` report finding paths (`location.path`,
   `related[].path`, and paths in `message`) relative to the project root instead of absolute, so
   reports no longer carry machine paths and diff across machines. `lid_check` still returns the absolute `root`.
@@ -157,6 +160,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - IntelliJ: a lid-lsp you stopped in the Language Servers view stays stopped when you change the server path in
   Settings, which used to enable it again and start it. A failure to start is now shown in a notification instead of
   only logged.
+- `install.ps1` keeps the User PATH's `%VAR%` entries and its `REG_EXPAND_SZ` kind. It used to write the PATH back
+  expanded, as a plain string. A PATH an earlier install flattened is not repaired.
 - lid-lsp refreshes diagnostics when any file lid-core reads citations from changes: a file of any extension under a
   `tests`, `test` or `evals` directory, a test-named file, or a path an arrow doc declares under `### Tests` or
   `### Code` (bracketed paths such as `app/[slug]/` included), not only Markdown, YAML, JSON and code files.

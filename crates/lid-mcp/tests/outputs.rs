@@ -924,6 +924,7 @@ async fn check_uses_settings_base_unless_the_call_turns_it_off() {
     .await;
     assert_eq!(v["warnings"], 1, "{v}");
     assert_eq!(v["findings"][0]["spec"], "AUTH-001", "{v}");
+    assert!(v.get("notices").is_none(), "{v}");
     let v = ok(
         &c,
         "lid_check",
@@ -931,6 +932,7 @@ async fn check_uses_settings_base_unless_the_call_turns_it_off() {
     )
     .await;
     assert_eq!(v["total"], 0, "{v}");
+    assert_eq!(v["notices"], json!([NO_BASE]), "{v}");
 }
 
 // @spec MCP-068
@@ -1109,4 +1111,115 @@ async fn list_specs_selects_by_ids() {
     .await;
     let text = error_text(&r);
     assert!(text.contains("invalid spec id"), "{text}");
+}
+
+const NO_BASE: &str = "lost-links reports nothing without the base parameter or settings.base";
+const NO_RESULTS: &str =
+    "proven-coverage reports nothing without the results parameter or settings.results";
+
+#[tokio::test]
+async fn check_gives_a_notice_for_an_evidence_check_named_without_its_input() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["proven-coverage", "lost-links"]}),
+    )
+    .await;
+    assert_eq!(v["notices"], json!([NO_BASE, NO_RESULTS]), "{v}");
+
+    // Turning the input off while naming the check gives the notice too.
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["proven-coverage"], "results": []}),
+    )
+    .await;
+    assert_eq!(v["notices"], json!([NO_RESULTS]), "{v}");
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["lost-links"], "base": ""}),
+    )
+    .await;
+    assert_eq!(v["notices"], json!([NO_BASE]), "{v}");
+
+    // Named with its input: no notice.
+    write(
+        dir.path(),
+        "r.xml",
+        "<testsuite><testcase name=\"t\" file=\"tests/login.rs\"/></testsuite>\n",
+    );
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["proven-coverage"], "results": ["r.xml"]}),
+    )
+    .await;
+    assert!(v.get("notices").is_none(), "{v}");
+
+    // Neither check named: no `notices` key at all.
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["coverage"]}),
+    )
+    .await;
+    assert!(v.get("notices").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn check_gives_a_notice_for_an_evidence_check_the_settings_select_without_its_input() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    write(dir.path(), "tests/ghost.rs", "// @spec AUTH-999\n");
+    let index = dir.path().join("docs/arrows/index.yaml");
+    let text = fs::read_to_string(&index).unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let c = connect().await;
+    let counts = |v: &Value| {
+        (
+            v["total"].clone(),
+            v["errors"].clone(),
+            v["warnings"].clone(),
+            v["infos"].clone(),
+        )
+    };
+    fs::write(&index, format!("{text}settings:\n  checks: [coverage]\n")).unwrap();
+    let without = ok(&c, "lid_check", json!({"project_root": root})).await;
+    assert!(without.get("notices").is_none(), "{without}");
+    fs::write(
+        &index,
+        format!("{text}settings:\n  checks: [coverage, proven-coverage]\n"),
+    )
+    .unwrap();
+    let v = ok(&c, "lid_check", json!({"project_root": root})).await;
+    assert_eq!(v["notices"], json!([NO_RESULTS]), "{v}");
+    // A notice is not a finding.
+    assert_eq!(counts(&v), counts(&without), "{v}");
+    // settings.enable selects it as well.
+    fs::write(
+        &index,
+        format!("{text}settings:\n  checks: [coverage]\n  enable: [lost-links]\n"),
+    )
+    .unwrap();
+    let v = ok(&c, "lid_check", json!({"project_root": root})).await;
+    assert_eq!(v["notices"], json!([NO_BASE]), "{v}");
+    assert_eq!(counts(&v), counts(&without), "{v}");
+    fs::write(
+        &index,
+        format!("{text}settings:\n  checks: [coverage, proven-coverage]\n"),
+    )
+    .unwrap();
+    // The requested checks win over the settings.
+    let v = ok(
+        &c,
+        "lid_check",
+        json!({"project_root": root, "checks": ["coverage"]}),
+    )
+    .await;
+    assert!(v.get("notices").is_none(), "{v}");
 }

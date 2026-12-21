@@ -7,7 +7,15 @@
 # The request carries no plugin file, so nothing can be uploaded. A rejected
 # token answers 401 or 403; an accepted one fails validation of the missing
 # file instead (400, 415 or 422). Any other answer, or no answer, fails: the
-# token was not shown to work. JETBRAINS_UPLOAD_URL overrides the endpoint
+# token was not shown to work.
+#
+# Observed against the real endpoint: a valid token gets HTTP 400 (the
+# release-credentials run 49438329662, 2026-12-15, logged it). A bogus token
+# gets 403 "Authentication Failed: token is invalid", and a missing
+# Authorization header gets 403 "Access Denied". So 400 vs 403 tells the cases
+# apart; 415 and 422 stay accepted in case the Marketplace moves the
+# missing-file refusal to another validation status. The body is not parsed.
+# JETBRAINS_UPLOAD_URL overrides the endpoint
 # (for scripts/test-check-jetbrains-token.sh).
 set -euo pipefail
 
