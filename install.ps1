@@ -45,12 +45,42 @@ if (-not (Test-Path $Dir)) {
     New-Item -ItemType Directory -Path $Dir | Out-Null
 }
 
-# Add to PATH for the current session and persistently for the user
-$userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
-if ($userPath -notlike "*$Dir*") {
-    [Environment]::SetEnvironmentVariable("PATH", "$userPath;$Dir", "User")
-    $env:PATH = "$env:PATH;$Dir"
-    Write-Host "  Added $Dir to PATH"
+# Tells running programs such as Explorer to reload the environment, which a
+# registry write does not do. Best effort: a program that does not answer in
+# time sees the new PATH after the next sign-in.
+function Send-EnvironmentChange {
+    if (-not ("LidTooling.User32" -as [type])) {
+        Add-Type -Namespace LidTooling -Name User32 -MemberDefinition @'
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+public static extern IntPtr SendMessageTimeout(
+    IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
+'@
+    }
+    $HWND_BROADCAST = [IntPtr]0xffff
+    $WM_SETTINGCHANGE = 0x1A
+    $SMTO_ABORTIFHUNG = 2
+    $result = [UIntPtr]::Zero
+    [LidTooling.User32]::SendMessageTimeout(
+        $HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, "Environment", $SMTO_ABORTIFHUNG, 5000, [ref]$result) | Out-Null
+}
+
+# Add to PATH for the current session and persistently for the user, the latter
+# through the registry: [Environment]'s PATH calls expand %VAR% references and
+# store the result as a plain string.
+$envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+try {
+    $rawPath = $envKey.GetValue("Path", "", "DoNotExpandEnvironmentNames")
+    if ([Environment]::ExpandEnvironmentVariables($rawPath) -notlike "*$Dir*") {
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($envKey.GetValueNames() -contains "Path") { $kind = $envKey.GetValueKind("Path") }
+        $newPath = if ($rawPath) { "$rawPath;$Dir" } else { $Dir }
+        $envKey.SetValue("Path", $newPath, $kind)
+        Send-EnvironmentChange
+        $env:PATH = "$env:PATH;$Dir"
+        Write-Host "  Added $Dir to PATH"
+    }
+} finally {
+    $envKey.Close()
 }
 
 # ── Download helper ──────────────────────────────────────────────────────────

@@ -154,6 +154,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- `install.ps1` keeps the User PATH's `%VAR%` entries and its `REG_EXPAND_SZ` kind. It used to write the PATH back
+  expanded, as a plain string. A PATH an earlier install flattened is not repaired.
 - lid-lsp refreshes diagnostics when any file lid-core reads citations from changes: a file of any extension under a
   `tests`, `test` or `evals` directory, a test-named file, or a path an arrow doc declares under `### Tests` or
   `### Code` (bracketed paths such as `app/[slug]/` included), not only Markdown, YAML, JSON and code files.

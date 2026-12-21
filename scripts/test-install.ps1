@@ -161,6 +161,12 @@ try {
     Assert-That (($after.Raw -split ";") -contains $marker) "install.ps1 keeps %VAR% entries of the User PATH unexpanded" "the User PATH is '$($after.Raw)'"
 } finally {
     Set-UserPath $savedUserPath
+    # Explorer has seen the cases' directories (install.ps1 announces them): have
+    # it read the restored PATH.
+    if ("LidTooling.User32" -as [type]) {
+        $result = [UIntPtr]::Zero
+        [LidTooling.User32]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$result) | Out-Null
+    }
     $env:PATH = $savedPath
     Remove-Variable -Scope Global LidInstallTestMode, LidInstallFailBin
 }
