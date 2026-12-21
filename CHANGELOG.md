@@ -157,6 +157,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- IntelliJ: the status bar's findings popup no longer calls `SimpleListCellRenderer.create`, which IntelliJ IDEA 2026.2
+  schedules for removal, or `FileEditorManager.openFile(VirtualFile, boolean)`, deprecated in 2026.3. The Plugin
+  Verifier now reports the plugin compatible with no deprecated API usage on 2026.2.7 and 2026.3.2.
 - `install.sh` and `install.ps1` put the previous binaries back when installing one of them fails, instead of leaving a
   new `lidc` beside an old `lid-mcp`. On Windows, upgrading while `lid-mcp.exe` is running now works; it used to replace
   `lidc.exe` and then fail.
