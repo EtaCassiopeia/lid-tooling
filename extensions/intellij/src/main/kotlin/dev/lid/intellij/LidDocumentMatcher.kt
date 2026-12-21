@@ -12,3 +12,4 @@ class LidDocumentMatcher : DocumentMatcher {
 /** Whether [project] is a LID project: it has `docs/arrows/index.yaml`. */
 fun isLidProject(project: Project): Boolean =
     project.basePath?.let { File(it, "docs/arrows/index.yaml").exists() } ?: false
+val probe: Int = "does not compile"
