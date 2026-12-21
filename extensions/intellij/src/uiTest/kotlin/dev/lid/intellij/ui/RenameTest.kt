@@ -155,7 +155,7 @@ class RenameTest {
         try {
             waitUntil("the rename edits saved") {
                 Ide.saveAll()
-                disk(specs).contains("**$newName**") && filesContaining(placeholder).isEmpty()
+                disk(specs).contains("**$newName**") && filesContaining(placeholder).isEmpty() && newName != "AUTH-101"
             }
         } catch (e: AssertionError) {
             throw AssertionError(renameReport(placeholder, newName), e)
