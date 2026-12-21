@@ -139,6 +139,7 @@ Assert-That ($written.Raw -eq "%USERPROFILE%\x" -and $written.Kind -eq "ExpandSt
 Assert-That (-not $absent.Exists -and -not (Get-UserPath $scratch).Exists) "user path helpers delete a value that did not exist"
 
 $marker = "%USERPROFILE%\lid-install-test-marker"
+$concurrent = "C:\lid-install-test-concurrent"
 $savedUserPath = Get-UserPath
 $savedPath = $env:PATH
 try {
@@ -148,6 +149,10 @@ try {
         Kind   = [Microsoft.Win32.RegistryValueKind]::ExpandString
     }
     Test-Case -Mode "valid"     -ShouldInstall $true
+    # Another process adds an entry while the cases run; the cleanup must keep it.
+    $edited = Get-UserPath
+    $edited.Raw = "$($edited.Raw);$concurrent"
+    Set-UserPath $edited
     Test-Case -Mode "star"      -ShouldInstall $true
     Test-Case -Mode "mismatch"  -ShouldInstall $false -ErrorLike "Checksum mismatch for lidc-*"
     Test-Case -Mode "malformed" -ShouldInstall $false -ErrorLike "Malformed checksum file*"
@@ -160,6 +165,8 @@ try {
     Assert-That ($after.Kind -eq "ExpandString") "install.ps1 keeps the User PATH's registry kind" "it is $($after.Kind)"
     Assert-That (($after.Raw -split ";") -contains $marker) "install.ps1 keeps %VAR% entries of the User PATH unexpanded" "the User PATH is '$($after.Raw)'"
 } finally {
+    Set-UserPath $savedUserPath
+    $cleaned = Get-UserPath
     Set-UserPath $savedUserPath
     # Explorer has seen the cases' directories (install.ps1 announces them): have
     # it read the restored PATH.
@@ -174,5 +181,6 @@ $restored = Get-UserPath
 if ($restored.Exists -ne $savedUserPath.Exists -or $restored.Raw -cne $savedUserPath.Raw -or $restored.Kind -ne $savedUserPath.Kind) {
     throw "User PATH was modified"
 }
+Assert-That (($cleaned.Raw -split ";") -contains $concurrent) "the cleanup keeps an entry added during the run" "the User PATH is '$($cleaned.Raw)'"
 if ($failures -gt 0) { throw "$failures install.ps1 check(s) failed" }
 Write-Host "all install.ps1 checks passed"
