@@ -15,10 +15,10 @@ import com.intellij.ui.jcef.JBCefBrowserBase
 import com.intellij.ui.jcef.JBCefJSQuery
 import com.redhat.devtools.lsp4ij.LanguageServerItem
 import com.redhat.devtools.lsp4ij.LanguageServerManager
-import com.redhat.devtools.lsp4ij.LanguageServersRegistry
 import com.redhat.devtools.lsp4ij.ServerStatus
 import com.redhat.devtools.lsp4ij.server.LanguageServerException
 import dev.lid.intellij.LidLanguageServerFactory
+import dev.lid.intellij.status.lidServerEnabled
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import java.awt.BorderLayout
 import java.nio.file.Path
@@ -232,9 +232,7 @@ class LidNavigatorPanel(private val project: Project) : JPanel(BorderLayout()), 
     private fun startedServer(): LanguageServerItem? =
         LanguageServerManager.getInstance(project).getStartedLanguageServers(SERVER_ID).firstOrNull()
 
-    /** False when the user stopped the server, LSP4IJ disabled it after crashes, or it is disabled in settings. */
-    private fun serverEnabled(): Boolean =
-        LanguageServersRegistry.getInstance().getServerDefinition(SERVER_ID)?.isEnabled(project) == true
+    private fun serverEnabled(): Boolean = lidServerEnabled(project)
 
     private fun openFile(path: String, line: Int?) {
         // The refresh touches the disk: find the file off the EDT, open it on it.

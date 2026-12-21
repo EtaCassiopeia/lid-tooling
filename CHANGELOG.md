@@ -154,6 +154,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- IntelliJ: a lid-lsp you stopped in the Language Servers view stays stopped when you change the server path in
+  Settings, which used to enable it again and start it. A failure to start is now shown in a notification instead of
+  only logged.
 - lid-lsp refreshes diagnostics when any file lid-core reads citations from changes: a file of any extension under a
   `tests`, `test` or `evals` directory, a test-named file, or a path an arrow doc declares under `### Tests` or
   `### Code` (bracketed paths such as `app/[slug]/` included), not only Markdown, YAML, JSON and code files.
