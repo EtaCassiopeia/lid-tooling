@@ -119,6 +119,15 @@ enum Load {
     },
 }
 
+/// A JSON-RPC "invalid request" error carrying `message` for the client to show.
+fn invalid_request(message: String) -> Error {
+    Error {
+        code: tower_lsp::jsonrpc::ErrorCode::InvalidRequest,
+        message: message.into(),
+        data: None,
+    }
+}
+
 /// Discover the repo above `start` and run its checks: the project's
 /// `settings.checks` (or all), with what `settings.base` and
 /// `settings.results` add, less what `settings.baseline` records. The base
@@ -864,6 +873,16 @@ impl State {
         self.discover_and_store(path).await
     }
 
+    /// The open document at `uri`. A request on a document the client never
+    /// opened is the client's mistake: say so rather than answer `null`.
+    fn open_document(&self, uri: &Url, request: &str) -> Result<Arc<lid_core::store::Document>> {
+        self.store.get(uri.as_str()).ok_or_else(|| {
+            let message = format!("{uri} is not open in lid-lsp");
+            tracing::warn!("{request}: {message}");
+            invalid_request(message)
+        })
+    }
+
     /// Load the repo above `hint` on a blocking thread, store it and
     /// publish its findings. A load error is published in their place;
     /// `None` is returned unless a repo loaded.
@@ -877,7 +896,12 @@ impl State {
         let publishing = self.publish_lock.lock().await;
         if self.reload_gen.load(Ordering::SeqCst) != generation || self.repo.read().await.is_some()
         {
-            return self.repo.read().await.clone();
+            let stored = self.repo.read().await.clone();
+            tracing::info!(
+                loaded = stored.is_some(),
+                "discovery superseded by a reload or another discovery"
+            );
+            return stored;
         }
         match loaded {
             Ok(Load::Loaded(repo, map, git)) => {
@@ -1826,9 +1850,7 @@ impl LanguageServer for LidServer {
     ) -> Result<Option<PrepareRenameResponse>> {
         let uri = params.text_document.uri;
         let position = params.position;
-        let Some(doc) = self.store.get(uri.as_str()) else {
-            return Ok(None);
-        };
+        let doc = self.open_document(&uri, "prepareRename")?;
         Ok(handlers::rename::prepare_rename_at_position(
             Path::new(uri.path()),
             &doc.text,
@@ -1840,11 +1862,14 @@ impl LanguageServer for LidServer {
         let uri = params.text_document_position.text_document.uri;
         let position = params.text_document_position.position;
         let new_name = params.new_name;
-        let Some(doc) = self.store.get(uri.as_str()) else {
-            return Ok(None);
-        };
+        let doc = self.open_document(&uri, "rename")?;
         let Some(repo) = self.get_repo(&uri).await else {
-            return Ok(None);
+            let message = match self.last_load_error.lock().await.clone() {
+                Some(error) => format!("the LID project did not load: {error}"),
+                None => "no LID project is loaded".to_owned(),
+            };
+            tracing::warn!(uri = %uri, "rename: {message}");
+            return Err(invalid_request(message));
         };
         let renamed = self
             .blocking(move |state| {
@@ -1860,8 +1885,18 @@ impl LanguageServer for LidServer {
             })
             .await?;
         match renamed {
-            Ok(edit) => Ok(Some(edit)),
-            Err(e) => Err(tower_lsp::jsonrpc::Error::invalid_params(e)),
+            Ok(edit) => {
+                let files = edit
+                    .changes
+                    .as_ref()
+                    .map_or(0, std::collections::HashMap::len);
+                tracing::info!(files, "rename answered");
+                Ok(Some(edit))
+            }
+            Err(e) => {
+                tracing::warn!("rename refused: {e}");
+                Err(tower_lsp::jsonrpc::Error::invalid_params(e))
+            }
         }
     }
 
@@ -2678,6 +2713,144 @@ mod tests {
             assert_eq!(bad["error"]["code"], -32602, "{bad}");
             let message = bad["error"]["message"].as_str().unwrap();
             assert!(message.contains("not an id"), "{bad}");
+        }
+
+        /// Writes each `(path, text)` under `root`.
+        fn write_all(root: &Path, files: &[(&str, &str)]) {
+            for (rel, text) in files {
+                let p = root.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+        }
+
+        /// The answer to `method` at line 0, character 10 of `uri`.
+        async fn ask_at(h: &mut Harness, method: &str, uri: &Url, new_name: Option<&str>) -> Value {
+            let mut params =
+                json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 10}});
+            if let Some(name) = new_name {
+                params["newName"] = json!(name);
+            }
+            h.call(
+                Request::build(method.to_owned())
+                    .id(9)
+                    .params(params)
+                    .finish(),
+            )
+            .await
+            .unwrap()
+        }
+
+        fn did_open(uri: &Url, text: &str) -> Request {
+            Request::build("textDocument/didOpen")
+                .params(json!({"textDocument": {
+                    "uri": uri, "languageId": "rust", "version": 1, "text": text,
+                }}))
+                .finish()
+        }
+
+        #[tokio::test]
+        async fn rename_of_a_document_that_is_not_open_is_an_error() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            write_all(&root, &[("src/login.rs", "// @spec AUTH-001\n")]);
+            let mut h = Harness::start(&root, load).await;
+            let src = Url::from_file_path(root.join("src/login.rs")).unwrap();
+
+            for (method, name) in [
+                ("textDocument/rename", Some("AUTH-007")),
+                ("textDocument/prepareRename", None),
+            ] {
+                let answer = ask_at(&mut h, method, &src, name).await;
+                assert_eq!(answer["error"]["code"], -32600, "{method}: {answer}");
+                let message = answer["error"]["message"].as_str().unwrap();
+                assert_eq!(
+                    message,
+                    format!("{src} is not open in lid-lsp"),
+                    "{method}: {answer}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn rename_outside_a_lid_project_is_an_error() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            write_all(&root, &[("src/login.rs", "// @spec AUTH-001\n")]);
+            let mut h = Harness::start(&root, load).await;
+            let src = Url::from_file_path(root.join("src/login.rs")).unwrap();
+            h.call(did_open(&src, "// @spec AUTH-001\n")).await;
+
+            let answer = ask_at(&mut h, "textDocument/rename", &src, Some("AUTH-007")).await;
+            assert_eq!(answer["error"]["code"], -32600, "{answer}");
+            assert_eq!(
+                answer["error"]["message"], "no LID project is loaded",
+                "{answer}"
+            );
+        }
+
+        #[tokio::test]
+        async fn rename_after_a_failed_load_reports_the_load_error() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            write_all(
+                &root,
+                &[
+                    (
+                        "docs/arrows/index.yaml",
+                        "schema_version: 2\narrows: [not, a, map\n",
+                    ),
+                    ("src/login.rs", "// @spec AUTH-001\n"),
+                ],
+            );
+            let mut h = Harness::start(&root, load).await;
+            let src = Url::from_file_path(root.join("src/login.rs")).unwrap();
+            h.call(did_open(&src, "// @spec AUTH-001\n")).await;
+
+            let answer = ask_at(&mut h, "textDocument/rename", &src, Some("AUTH-007")).await;
+            assert_eq!(answer["error"]["code"], -32600, "{answer}");
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(
+                message.starts_with("the LID project did not load: "),
+                "{answer}"
+            );
+            assert!(message.contains("index.yaml"), "{answer}");
+        }
+
+        #[tokio::test]
+        async fn prepare_rename_off_a_spec_id_still_answers_null() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            write_all(
+                &root,
+                &[("src/login.rs", "fn login() { let a_name = 1; }\n")],
+            );
+            let mut h = Harness::start(&root, load).await;
+            let src = Url::from_file_path(root.join("src/login.rs")).unwrap();
+            h.call(did_open(&src, "fn login() { let a_name = 1; }\n"))
+                .await;
+
+            let answer = ask_at(&mut h, "textDocument/prepareRename", &src, None).await;
+            assert!(answer["error"].is_null(), "{answer}");
+            assert!(answer["result"].is_null(), "{answer}");
+        }
+
+        /// prepareRename needs only the open document, not a loaded project.
+        #[tokio::test]
+        async fn prepare_rename_on_a_spec_id_answers_its_range_without_a_project() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            write_all(&root, &[("src/login.rs", "// @spec AUTH-001\n")]);
+            let mut h = Harness::start(&root, load).await;
+            let src = Url::from_file_path(root.join("src/login.rs")).unwrap();
+            h.call(did_open(&src, "// @spec AUTH-001\n")).await;
+
+            let answer = ask_at(&mut h, "textDocument/prepareRename", &src, None).await;
+            assert_eq!(
+                answer["result"],
+                json!({"start": {"line": 0, "character": 9}, "end": {"line": 0, "character": 17}}),
+                "{answer}"
+            );
         }
 
         /// A project whose `src/login.rs` cites AUTH-001 from

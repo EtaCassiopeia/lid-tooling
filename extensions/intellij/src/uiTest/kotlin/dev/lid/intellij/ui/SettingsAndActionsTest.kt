@@ -31,8 +31,12 @@ class SettingsAndActionsTest {
     @BeforeAll
     fun ready() = Ide.awaitProject()
 
+    // Restarts the server; the suites after this one must not get it half-started.
     @AfterAll
-    fun resetSetting() = applyServerPath("")
+    fun resetSetting() {
+        applyServerPath("")
+        waitUntil("the server started again", Duration.ofSeconds(60)) { serverStatus() == "started" }
+    }
 
     private fun applyServerPath(path: String) = Ide.run(
         """
@@ -135,7 +139,7 @@ class SettingsAndActionsTest {
             .getMethod('getInstance', []).invoke(null, []).getServerDefinition('dev.lid.lsp');
     """.trimIndent()
 
-    private fun serverStatus() = js("$lsp4ij\nString(LSM.getServerStatus('dev.lid.lsp'));", edt = false)
+    private fun serverStatus() = Ide.serverStatus()
 
     private fun serverEnabled() = js("$lsp4ij\nString(definition.isEnabled(project));", edt = false) == "true"
 

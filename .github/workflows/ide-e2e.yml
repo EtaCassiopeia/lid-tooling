@@ -102,12 +102,17 @@ jobs:
         run: xvfb-run -a --server-args="-screen 0 1920x1080x24" ./e2e/run-ui-tests.sh
         env:
           UI_IDE_LOG: ${{ runner.temp }}/ide.log
+          UI_LSP_LOG_DIR: ${{ runner.temp }}/lid-lsp
       - name: Upload IDE log
         if: failure()
         uses: actions/upload-artifact@v5
         with:
           name: intellij-ide-log
-          path: ${{ runner.temp }}/ide.log
+          path: |
+            ${{ runner.temp }}/ide.log
+            ${{ runner.temp }}/lid-lsp/*.in
+            ${{ runner.temp }}/lid-lsp/*.out
+            ${{ runner.temp }}/lid-lsp/*.err
           retention-days: 7
       # The sandbox of a custom runIde task gets the task's name as a suffix
       # (log-runIdeForUiTests), so match any log* directory, and fail loudly
