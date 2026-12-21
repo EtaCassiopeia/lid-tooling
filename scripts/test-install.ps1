@@ -10,8 +10,9 @@
 # it should fail.
 #
 # install.ps1 adds each case's install directory to the persistent User PATH.
-# The raw value (%VAR% references unexpanded) and its registry kind are put back
-# afterwards, so a local run leaves no dead entries and no expanded ones.
+# Afterwards the test takes out the entries it added and leaves the rest of the
+# User PATH alone, whatever another process did to it meanwhile: the raw value
+# keeps its %VAR% references, and the value its registry kind.
 #
 # Usage: powershell -File scripts/test-install.ps1   (or pwsh -File ...)
 
@@ -44,6 +45,7 @@ function Invoke-WebRequest {
 }
 
 $failures = 0
+$AddedDirs = @()
 
 function Test-Case {
     param([string]$Mode, [bool]$ShouldInstall, [string]$ErrorLike, [string]$FailBin = "", [switch]$Mcp, [switch]$Lsp)
@@ -51,6 +53,7 @@ function Test-Case {
     $global:LidInstallFailBin = $FailBin
     $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
     New-Item -ItemType Directory -Path $dir | Out-Null
+    $script:AddedDirs += $dir
     $lidc = Join-Path $dir "lidc.exe"
     [IO.File]::WriteAllText($lidc, "old binary")
 
@@ -129,6 +132,34 @@ function Set-UserPath {
     }
 }
 
+# $Raw without $Entries. Whole entries are compared, ignoring case and one
+# trailing "\"; the others, empty ones included, stay as they are.
+function Remove-PathEntries {
+    param([string]$Raw, [string[]]$Entries)
+    $drop = @($Entries | ForEach-Object { $_ -replace '\\$', '' })
+    return (@($Raw -split ";" | Where-Object { ($_ -replace '\\$', '') -notin $drop }) -join ";")
+}
+
+# Takes $Entries out of the User PATH as it is now. $Original says which kind
+# to give the value, and whether to delete it if nothing is left.
+function Remove-UserPathEntries {
+    param([hashtable]$Original, [string[]]$Entries)
+    $raw = Remove-PathEntries (Get-UserPath).Raw $Entries
+    Set-UserPath @{ Exists = ($Original.Exists -or $raw -ne ""); Raw = $raw; Kind = $Original.Kind }
+}
+
+$cases = @(
+    @{ Label = "drops the entry";                       Raw = "C:\a;C:\t\x;%USERPROFILE%\b"; Want = "C:\a;%USERPROFILE%\b" }
+    @{ Label = "ignores case and a trailing backslash"; Raw = "C:\a;C:\T\X\;C:\b";           Want = "C:\a;C:\b" }
+    @{ Label = "keeps a longer entry";                  Raw = "C:\t\x2;C:\t\x";               Want = "C:\t\x2" }
+    @{ Label = "changes nothing without a match";       Raw = "C:\a;;C:\b\;";                 Want = "C:\a;;C:\b\;" }
+    @{ Label = "can leave nothing";                     Raw = "C:\t\x";                       Want = "" }
+)
+foreach ($case in $cases) {
+    $got = Remove-PathEntries $case.Raw @("C:\t\x")
+    Assert-That ($got -ceq $case.Want) "Remove-PathEntries $($case.Label)" "got '$got'"
+}
+
 # On a scratch value, so the real Path is never deleted.
 $scratch = "LidInstallTestPath"
 $absent = Get-UserPath $scratch
@@ -165,9 +196,9 @@ try {
     Assert-That ($after.Kind -eq "ExpandString") "install.ps1 keeps the User PATH's registry kind" "it is $($after.Kind)"
     Assert-That (($after.Raw -split ";") -contains $marker) "install.ps1 keeps %VAR% entries of the User PATH unexpanded" "the User PATH is '$($after.Raw)'"
 } finally {
-    Set-UserPath $savedUserPath
+    Remove-UserPathEntries $savedUserPath ($AddedDirs + $marker)
     $cleaned = Get-UserPath
-    Set-UserPath $savedUserPath
+    Remove-UserPathEntries $savedUserPath @($concurrent)
     # Explorer has seen the cases' directories (install.ps1 announces them): have
     # it read the restored PATH.
     if ("LidTooling.User32" -as [type]) {
@@ -177,10 +208,9 @@ try {
     $env:PATH = $savedPath
     Remove-Variable -Scope Global LidInstallTestMode, LidInstallFailBin
 }
-$restored = Get-UserPath
-if ($restored.Exists -ne $savedUserPath.Exists -or $restored.Raw -cne $savedUserPath.Raw -or $restored.Kind -ne $savedUserPath.Kind) {
-    throw "User PATH was modified"
-}
+$left = @($cleaned.Raw -split ";" | Where-Object { $_ -in ($AddedDirs + $marker) })
+Assert-That ($left.Count -eq 0) "the cleanup removes every entry the test added" "left: $($left -join ' ')"
+Assert-That ($cleaned.Kind -eq $savedUserPath.Kind) "the cleanup restores the registry kind" "it is $($cleaned.Kind)"
 Assert-That (($cleaned.Raw -split ";") -contains $concurrent) "the cleanup keeps an entry added during the run" "the User PATH is '$($cleaned.Raw)'"
 if ($failures -gt 0) { throw "$failures install.ps1 check(s) failed" }
 Write-Host "all install.ps1 checks passed"
