@@ -81,7 +81,7 @@ mod tests {
                 audited_sha: None,
                 blocks: vec![],
                 blocked_by: vec![],
-                detail: PathBuf::from("auth.md"),
+                detail: Some(PathBuf::from("auth.md")),
                 next: None,
                 drift: None,
                 merged_into: None,

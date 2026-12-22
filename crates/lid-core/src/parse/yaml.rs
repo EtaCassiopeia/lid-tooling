@@ -132,15 +132,6 @@ fn shape_hint(value: &Value) -> Option<String> {
              `merged_into`; `{id}` is not one"
         ));
     }
-    if segments.is_some_and(|m| {
-        m.values()
-            .any(|v| v.is_mapping() && v.get("detail").is_none())
-    }) {
-        hints.push(
-            "every segment needs `detail:`, the path of its arrow doc relative to docs/arrows/"
-                .to_owned(),
-        );
-    }
     (!hints.is_empty()).then(|| hints.join("; "))
 }
 
@@ -168,6 +159,8 @@ fn invalid_segment_id(key: &Value, segment: &Value) -> Option<String> {
 ///   LID's index schema) and becomes `[<cluster>]`;
 /// - any other taxonomy value that is not a list of names is dropped;
 /// - a segment's unknown or missing `status` is read as `UNMAPPED`;
+/// - a segment with neither `detail` nor `children` has no doc to open
+///   (only a grouping node may go without `detail`); nothing is rewritten;
 /// - an unknown or wrong-shaped `settings` entry is dropped (the rules are
 ///   [`crate::model::arrow::settings_from_value`], shared with the data);
 /// - a non-null root `segments:` with no or a null `arrows:` (another tool's
@@ -243,6 +236,20 @@ fn repair(value: &mut Value) -> Vec<IndexProblem> {
                 problems.push(IndexProblem {
                     key: format!("arrows.{name}.status"),
                     message,
+                    line: None,
+                });
+            }
+            let has_children = fields
+                .get("children")
+                .and_then(Value::as_sequence)
+                .is_some_and(|c| !c.is_empty());
+            if fields.get("detail").is_none_or(Value::is_null) && !has_children {
+                problems.push(IndexProblem {
+                    key: format!("arrows.{name}"),
+                    message: format!(
+                        "segment `{name}` has no `detail`, the path of its arrow doc relative \
+                         to docs/arrows/; only a segment with `children` may go without one"
+                    ),
                     line: None,
                 });
             }
@@ -330,7 +337,7 @@ unmapped:
         assert_eq!(lid_dev.status, Status::Mapped);
         assert_eq!(lid_dev.blocks, vec![seg("arrow-maintenance")]);
         assert!(lid_dev.blocked_by.is_empty(), "{:?}", lid_dev.blocked_by);
-        assert_eq!(lid_dev.detail.to_string_lossy(), "linked-intent-dev.md");
+        assert_eq!(lid_dev.detail, Some(PathBuf::from("linked-intent-dev.md")));
         assert!(lid_dev.audited.is_none());
         assert!(lid_dev.audited_sha.is_none());
 
@@ -628,7 +635,6 @@ arrows: {}
         assert!(msg.contains("not a list of `- id:` entries"), "{msg}");
         let msg = shape_error("schema_version: 2\narrows:\n  PAID:\n    status: OK\n");
         assert!(msg.contains("`PAID` is not one"), "{msg}");
-        assert!(msg.contains("every segment needs `detail:`"), "{msg}");
         assert!(msg.contains("line 3"), "{msg}");
     }
 
@@ -656,10 +662,35 @@ arrows: {}
     }
 
     #[test]
-    fn a_segment_without_detail_says_what_detail_is() {
-        let msg = shape_error("schema_version: 2\narrows:\n  auth:\n    status: OK\n");
-        assert!(msg.contains("every segment needs `detail:`"), "{msg}");
-        assert!(msg.contains("line 4"), "{msg}");
+    fn a_leaf_without_detail_loads_and_is_reported() {
+        for index in [
+            "schema_version: 2\narrows:\n  auth:\n    status: OK\n",
+            "schema_version: 2\narrows:\n  auth:\n    status: OK\n    detail:\n    children: []\n",
+        ] {
+            let idx = parse(index).unwrap();
+            assert_eq!(idx.arrows[&seg("auth")].detail, None);
+            assert_eq!(idx.problems.len(), 1, "{:?}", idx.problems);
+            assert_eq!(idx.problems[0].key, "arrows.auth");
+            assert_eq!(idx.problems[0].line, Some(3));
+            assert!(
+                idx.problems[0].message.contains("has no `detail`"),
+                "{:?}",
+                idx.problems
+            );
+        }
+    }
+
+    /// Upstream LID 1.5.0: a grouping node has no `detail` until its design
+    /// doc is written.
+    #[test]
+    fn a_grouping_node_without_detail_is_not_a_problem() {
+        let idx = parse(
+            "schema_version: 2\narrows:\n  billing:\n    status: MAPPED\n    children: [pay]\n  \
+             pay:\n    status: MAPPED\n    detail: pay.md\n    parent: billing\n",
+        )
+        .unwrap();
+        assert_eq!(idx.arrows[&seg("billing")].detail, None);
+        assert_eq!(idx.problems, []);
     }
 
     #[test]
@@ -677,12 +708,7 @@ arrows: {}
     #[test]
     fn a_yaml_syntax_error_gets_no_shape_hint() {
         let msg = shape_error("schema_version: 2\narrows: [unclosed\n");
-        for hint in [
-            "must be a map",
-            "starts with",
-            "kebab-case",
-            "needs `detail:`",
-        ] {
+        for hint in ["must be a map", "starts with", "kebab-case"] {
             assert!(!msg.contains(hint), "{msg}");
         }
     }

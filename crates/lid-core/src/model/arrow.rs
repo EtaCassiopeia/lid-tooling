@@ -119,7 +119,13 @@ pub struct Segment {
     /// For parent segments it is typically a path relative to `docs/arrows/`
     /// that traverses the intent tree (e.g.
     /// `../intent/linked-intent-dev/linked-intent-dev-design.md`).
-    pub detail: PathBuf,
+    ///
+    /// `None` only on a grouping node (one with `children`) whose design
+    /// doc is not written yet, as upstream LID's `/map-codebase` leaves it.
+    /// The loader reports any other segment without one (see
+    /// [`ArrowIndex::problems`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<PathBuf>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<SegmentId>,
@@ -479,7 +485,7 @@ mod tests {
             audited_sha: None,
             blocks: vec![],
             blocked_by: vec![],
-            detail: PathBuf::from("auth.md"),
+            detail: Some(PathBuf::from("auth.md")),
             next: None,
             drift: None,
             merged_into: None,
@@ -504,7 +510,7 @@ mod tests {
                 audited_sha: None,
                 blocks: vec![seg("lid-coach")],
                 blocked_by: vec![],
-                detail: PathBuf::from("linked-intent-dev.md"),
+                detail: Some(PathBuf::from("linked-intent-dev.md")),
                 next: None,
                 drift: None,
                 merged_into: None,
@@ -547,7 +553,7 @@ mod tests {
                 audited_sha: Some(GitSha::parse("a1b2c3d").unwrap()),
                 blocks: vec![],
                 blocked_by: vec![seg("session")],
-                detail: PathBuf::from("auth.md"),
+                detail: Some(PathBuf::from("auth.md")),
                 next: Some("write tests".into()),
                 drift: None,
                 merged_into: None,
