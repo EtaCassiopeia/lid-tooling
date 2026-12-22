@@ -229,39 +229,7 @@ object Ide {
         edt = false,
     )
 
-    /**
-     * Closes every editor, then waits until LSP4IJ has released the closed files. It does so on a background read
-     * action after the close, and one that runs after the file is opened again throws away the new editor's LSP
-     * state: a rename asked for meanwhile is cancelled with no message.
-     */
-    fun closeAllEditors() {
-        val closed = js(
-            """
-            var fs = FEM.getOpenFiles(); var out = [];
-            for (var i = 0; i < fs.length; i++) { out.push(String(fs[i].getPath())); FEM.closeFile(fs[i]); }
-            out.join('\n');
-            """.trimIndent(),
-        ).lines().filter(String::isNotBlank)
-        if (closed.isEmpty()) return
-        val paths = closed.joinToString(", ") { jsString(it) }
-        waitUntil("LSP4IJ to release ${closed.size} closed file(s)") {
-            js(
-                """
-                var loader = com.intellij.ide.plugins.PluginManagerCore
-                    .getPlugin(com.intellij.openapi.extensions.PluginId.getId('dev.lid')).getPluginClassLoader();
-                var support = java.lang.Class.forName('com.redhat.devtools.lsp4ij.LSPFileSupport', true, loader)
-                    .getMethod('hasSupport', [com.intellij.psi.PsiFile]);
-                var held = 0; var ps = [$paths];
-                for (var i = 0; i < ps.length; i++) {
-                    var f = com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(ps[i]);
-                    var psi = f == null ? null : com.intellij.psi.PsiManager.getInstance(project).findFile(f);
-                    if (psi != null && String(support.invoke(null, [psi])) === 'true') { held++; }
-                }
-                String(held);
-                """.trimIndent(),
-            ) == "0"
-        }
-    }
+    fun closeAllEditors() = run("var fs = FEM.getOpenFiles(); for (var i = 0; i < fs.length; i++) { FEM.closeFile(fs[i]); }")
 
     /**
      * Dismiss lookups, hints and popups through the IDE's API. Never send an
