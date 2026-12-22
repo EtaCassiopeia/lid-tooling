@@ -62,9 +62,7 @@ class RenameTest {
         // NavigatorTest rewrote the spec file on disk; load that into the
         // IDE's documents before rename edits land on them.
         Ide.writeSafe("com.intellij.openapi.vfs.VirtualFileManager.getInstance().syncRefresh();")
-        // SettingsAndActionsTest restarted the server: wait until it serves again. A file
-        // left open can still show the previous server's highlights, so reopen it.
-        Ide.closeAllEditors()
+        // SettingsAndActionsTest restarted the server: wait until it serves again.
         waitUntil("the server started", Duration.ofSeconds(60)) { Ide.serverStatus() == "started" }
         open("src/Auth.java")
         waitFor("error on AUTH-998 from the running server", Duration.ofSeconds(60)) {
