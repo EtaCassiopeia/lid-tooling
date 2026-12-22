@@ -5,6 +5,9 @@
 # UI_IDE_EXIT_TIMEOUT seconds, default 30), deleting the copy and its log when
 # the suite passes. The exit status is the suite's.
 # Needs lid-lsp and lidc built (LID_BIN_DIR, default <repo>/target/debug).
+# The IDE runs lid-lsp through a shim that records each server process's
+# stdin, stdout and stderr in UI_LSP_LOG_DIR (default <project copy>.lsp),
+# which is kept like the IDE log.
 # On Linux without a display, run under xvfb-run.
 set -euo pipefail
 
@@ -23,11 +26,29 @@ project="$(mktemp -d "${TMPDIR:-/tmp}/lid-ij-XXXXXX")"
 project="$(cd "$project" && pwd -P)"
 cp -R "$fixture/." "$project/"
 log="${UI_IDE_LOG:-$project.ide.log}"
+bin="${LID_BIN_DIR:-$here/../../target/debug}"
+lsp_log_given="${UI_LSP_LOG_DIR:-}"
+lsp_log="${UI_LSP_LOG_DIR:-$project.lsp}"
+# The shim's own exit status is tee's: check the binary here, where a
+# missing one can still fail the run.
+for b in lid-lsp lidc; do
+  [ -x "$bin/$b" ] || { echo "$bin/$b not found; build it or set LID_BIN_DIR"; exit 1; }
+done
+mkdir -p "$lsp_log/bin"
+ln -sf "$bin/lidc" "$lsp_log/bin/lidc"
+# One <pid>.in/.out/.err set per server process, so a restart starts a new set.
+cat >"$lsp_log/bin/lid-lsp" <<EOF
+#!/bin/sh
+n=\$\$
+tee -a "$lsp_log/\$n.in" | RUST_LOG=info,lid_lsp=debug "$bin/lid-lsp" "\$@" 2>>"$lsp_log/\$n.err" | tee -a "$lsp_log/\$n.out"
+EOF
+chmod +x "$lsp_log/bin/lid-lsp"
+export UI_LSP_LOG_DIR="$lsp_log"
 # Build the Navigator page with the hook NavigatorTest reads the graph from.
 export LID_NAVIGATOR_TEST_HOOKS=1
 
 cd "$here"
-./gradlew --no-daemon -q runIdeForUiTests -PlidProject="$project" >"$log" 2>&1 &
+LID_BIN_DIR="$lsp_log/bin" ./gradlew --no-daemon -q runIdeForUiTests -PlidProject="$project" >"$log" 2>&1 &
 ide=$!
 cleanup() {
   status=$?
@@ -63,8 +84,9 @@ cleanup() {
   if [ "$status" -eq 0 ]; then
     rm -rf "$project" || echo "could not remove $project"
     if [ -z "${UI_IDE_LOG:-}" ]; then rm -f "$log" || echo "could not remove $log"; fi
+    if [ -z "$lsp_log_given" ]; then rm -rf "$lsp_log" || echo "could not remove $lsp_log"; fi
   else
-    echo "kept for debugging: project $project, IDE log $log"
+    echo "kept for debugging: project $project, IDE log $log, lid-lsp traffic $lsp_log"
   fi
   exit "$status"
 }

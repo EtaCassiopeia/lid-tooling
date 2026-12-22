@@ -63,6 +63,7 @@ class RenameTest {
         // IDE's documents before rename edits land on them.
         Ide.writeSafe("com.intellij.openapi.vfs.VirtualFileManager.getInstance().syncRefresh();")
         // SettingsAndActionsTest restarted the server: wait until it serves again.
+        waitUntil("the server started", Duration.ofSeconds(60)) { Ide.serverStatus() == "started" }
         open("src/Auth.java")
         waitFor("error on AUTH-998 from the running server", Duration.ofSeconds(60)) {
             highlights("src/Auth.java").firstOrNull { it.severity == "ERROR" && it.text.contains("AUTH-998") }
@@ -148,12 +149,40 @@ class RenameTest {
             throw AssertionError("rename dialog still open with name '${dialogText()}'", e)
         }
         // The edits are applied after the dialog closes; save until every
-        // file on disk has them.
-        waitUntil("the rename edits saved") {
-            Ide.saveAll()
-            disk(specs).contains("**$newName**") && filesContaining(placeholder).isEmpty()
+        // file on disk has them. LSP4IJ reports a refused edit in a hint that
+        // closes after a few seconds, so note any text that appears meanwhile.
+        val before = Ide.visibleText().lines().toSet()
+        val appeared = linkedSetOf<String>()
+        try {
+            waitUntil("the rename edits saved") {
+                Ide.visibleText().lines().filterTo(appeared) { it.isNotBlank() && it !in before }
+                Ide.saveAll()
+                disk(specs).contains("**$newName**") && filesContaining(placeholder).isEmpty()
+            }
+        } catch (e: AssertionError) {
+            throw AssertionError(renameReport(placeholder, newName, appeared), e)
         }
         return placeholder
+    }
+
+    /** What the IDE shows after a rename that never reached disk. */
+    private fun renameReport(placeholder: String, newName: String, appeared: Set<String>): String {
+        val onScreen = Ide.visibleText()
+        val inEditor = Ide.read(specs).contains("**$newName**")
+        val lspLog = System.getenv("UI_LSP_LOG_DIR")?.let { "$it (in CI, the intellij-ide-log artifact)" } ?: "not recorded"
+        return """
+            |the rename to $newName never reached disk
+            |server: ${Ide.serverStatus()}
+            |$specs document has $newName: $inEditor
+            |files with $placeholder: ${filesContaining(placeholder)}
+            |files with $newName: ${filesContaining(newName)}
+            |unsaved documents: ${Ide.unsavedDocuments()}
+            |lid-lsp traffic: $lspLog
+            |shown while waiting:
+            |${appeared.joinToString("\n")}
+            |on screen:
+            |$onScreen
+        """.trimMargin()
     }
 
     private fun disk(rel: String) = File(Ide.projectDir, rel).readText()

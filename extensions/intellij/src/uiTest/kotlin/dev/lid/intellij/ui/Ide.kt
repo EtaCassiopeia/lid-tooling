@@ -208,6 +208,27 @@ object Ide {
 
     fun saveAll() = writeSafe("FDM.saveAllDocuments();")
 
+    /** Documents with edits not yet written to disk. */
+    fun unsavedDocuments(): List<String> = js(
+        """
+        var ds = FDM.getUnsavedDocuments(); var out = [];
+        for (var i = 0; i < ds.length; i++) { var f = FDM.getFile(ds[i]); out.push(f == null ? '?' : rel(f)); }
+        out.join('\n');
+        """.trimIndent(),
+    ).lines().filter(String::isNotBlank)
+
+    /** LSP4IJ's status of lid-lsp ("started", "stopped", ...), read through the plugin's class loader. */
+    fun serverStatus(): String = js(
+        """
+        var pluginLoader = com.intellij.ide.plugins.PluginManagerCore
+            .getPlugin(com.intellij.openapi.extensions.PluginId.getId('dev.lid')).getPluginClassLoader();
+        var LSM = java.lang.Class.forName('com.redhat.devtools.lsp4ij.LanguageServerManager', true, pluginLoader)
+            .getMethod('getInstance', [com.intellij.openapi.project.Project]).invoke(null, [project]);
+        String(LSM.getServerStatus('dev.lid.lsp'));
+        """.trimIndent(),
+        edt = false,
+    )
+
     fun closeAllEditors() = run("var fs = FEM.getOpenFiles(); for (var i = 0; i < fs.length; i++) { FEM.closeFile(fs[i]); }")
 
     /**

@@ -11,7 +11,9 @@ trap 'rm -rf "$work"' EXIT
 
 # The script finds gradlew and the fixture relative to itself, so it runs from
 # a copy laid out like extensions/.
-mkdir -p "$work/ext/intellij/e2e" "$work/ext/test-fixtures/lid-project" "$work/bin"
+mkdir -p "$work/ext/intellij/e2e" "$work/ext/test-fixtures/lid-project" "$work/bin" "$work/lid-bin"
+# The script checks that lid-lsp and lidc exist before wrapping lid-lsp.
+for b in lid-lsp lidc; do printf '#!/bin/sh\n' > "$work/lid-bin/$b"; chmod +x "$work/lid-bin/$b"; done
 cp "$repo/extensions/intellij/e2e/run-ui-tests.sh" "$work/ext/intellij/e2e/"
 echo "spec" > "$work/ext/test-fixtures/lid-project/specs.md"
 # Enough files that removing the copy takes long enough to race a writer.
@@ -70,7 +72,7 @@ run() {
   tmp="$work/tmp-$1-${2:+log}-${STUB_IDE:-}-${EXTRA_PATH:+path}-${UI_IDE_EXIT_TIMEOUT:-}"
   mkdir -p "$tmp"
   local start=$SECONDS
-  out=$(PATH="${EXTRA_PATH:+$EXTRA_PATH:}$work/bin:$PATH" TMPDIR="$tmp" STUB_STATUS="$1" UI_IDE_LOG="${2:-}" \
+  out=$(PATH="${EXTRA_PATH:+$EXTRA_PATH:}$work/bin:$PATH" TMPDIR="$tmp" STUB_STATUS="$1" UI_IDE_LOG="${2:-}" LID_BIN_DIR="$work/lid-bin" \
     bash "$work/ext/intellij/e2e/run-ui-tests.sh" 2>&1)
   got=$?
   took=$((SECONDS - start))
@@ -90,8 +92,8 @@ if [ -n "$(ls -A "$tmp")" ]; then fail "a passing run left $(ls -A "$tmp") in TM
 
 run 1
 if ls -d "$tmp"/lid-ij-*/specs.md >/dev/null 2>&1 && ls "$tmp"/lid-ij-*.ide.log >/dev/null 2>&1 \
-  && [[ "$out" == *"kept for debugging"* ]]; then
-  echo "ok: failure keeps the copy and log"
+  && [ -x "$(ls -d "$tmp"/lid-ij-*.lsp)/bin/lid-lsp" ] && [[ "$out" == *"kept for debugging"* ]]; then
+  echo "ok: failure keeps the copy, the log and the lid-lsp recording"
 else
   fail "a failing run should keep the copy and log and say so; TMPDIR has: $(ls -A "$tmp"); output: $out"
 fi

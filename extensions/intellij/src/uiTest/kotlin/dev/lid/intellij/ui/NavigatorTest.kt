@@ -253,7 +253,7 @@ class NavigatorTest {
             .getMethod('getInstance', []).invoke(null, []).getServerDefinition('$SERVER_ID');
     """.trimIndent()
 
-    private fun serverStatus() = Ide.js("$lsp4ij\nString(LSM.getServerStatus('$SERVER_ID'));", edt = false)
+    private fun serverStatus() = Ide.serverStatus()
 
     /** The page's notice in place of the graph, or "" when it shows none. */
     private fun notice() = page.eval(
