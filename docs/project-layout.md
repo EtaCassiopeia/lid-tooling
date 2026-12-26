@@ -540,6 +540,27 @@ The test block of a citation starts at the citation's line:
 So a Rust `#[test] fn … { … }` runs to its closing brace, a Python `def` to the next line back at its indentation, and a
 citation inside a function body to the brace that closes the function.
 
+## Relies on
+
+A design doc can list, under `## Relies on`, the decisions of other nodes that its own design relies on (LID 1.5.0). Each top-level bullet is an entry:
+
+```markdown
+## Relies on
+
+- Alerting reads the sync failure count from each log record (`logging` § Log record format, LOG-FMT-003).
+  Pinned by `test_alert_follows_logged_failure_count` in `tests/alerting/test_rules.py`.
+- The page takes the site's visual identity (`site` § Visual identity, § Tech stack; SITE-019, -020, SITE-125–132). Unpinned.
+```
+
+[`reliance`](checks.md#reliance) checks the parts written in this shape and skips the rest:
+
+- **The pointer** is in parentheses and starts with the owning node's ID in a code span, then `§`, a comma or a semicolon. An entry can have several, and one pair of parentheses can name a second owner after a semicolon. Parentheses that start any other way are an aside, or name an owner outside the project, and are not checked.
+- **Headings** follow a `§` each and end at the next `§` or `;`, or at a comma followed by a spec ID or an italic part. Italic parts are not checked. They name headings of any level in the owner's design doc. Backticks do not count, and a parenthetical that ends the doc's heading may be left out.
+- **Spec IDs** are listed one by one, as a range (`SITE-125–132`, with an en dash or a hyphen) or in short form (`-020`, with the prefix of the ID before it), separated by commas, semicolons, `and` or `or`, each with an optional note in parentheses. An ID inside other words is not read. A range that ends in a whole ID needs an en dash (`SITE-125–SITE-132`). Every ID in a range must exist. With a hyphen, both ends need the same number of digits, and `SITE-10-12` is a single ID when a spec has that ID.
+- **The pin** is ``pinned by `test` in `path` ``, with several tests joined by commas or `and`, in backticks or double quotes. For a qualified name such as `auth::test_ttl`, the last part is enough. The path is relative to the project root. An entry that no test pins says "unpinned".
+
+A bullet with nothing in parentheses, such as `- None.`, is not an entry, and neither is `- None (…)`.
+
 ## Decision docs
 
 Decision docs record one decision each, outside the LLD's decision table.

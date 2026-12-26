@@ -1355,8 +1355,22 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
     let mut current_row: Vec<String> = Vec::new();
     let mut in_cell = false;
     let mut cell_buf = String::new();
+    let mut headings = Vec::new();
+    let mut heading: Option<String> = None;
 
     for event in Parser::new_ext(content, Options::ENABLE_TABLES) {
+        match &event {
+            Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+            Event::Text(t) | Event::Code(t) => {
+                if let Some(h) = &mut heading {
+                    h.push_str(t);
+                }
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                headings.extend(heading.take().map(|h| super::reliance::heading_key(&h)));
+            }
+            _ => {}
+        }
         match event {
             Event::Start(Tag::Heading {
                 level: HeadingLevel::H2,
@@ -1424,6 +1438,8 @@ pub fn parse_lld(content: &str, source_path: &Path) -> LldDoc {
         decisions_table,
         decisions,
         spec_lines,
+        headings,
+        relies_on: super::reliance::entries(content),
     }
 }
 
@@ -2583,6 +2599,28 @@ prefix: CORE
 
     fn lld(content: &str) -> LldDoc {
         parse_lld(content, Path::new("<inline>.md"))
+    }
+
+    #[test]
+    fn lld_headings_keep_code_text_at_every_level() {
+        let doc = lld(
+            "# T\n\n## `index.yaml` Schema\n\n### `AGENTS.md` (with `CLAUDE.md` as alias)\n\n```\n# not one\n```\n\n## Relies on\n\n- a (`b` § C). Unpinned.\n",
+        );
+        assert_eq!(
+            doc.headings,
+            [
+                "T",
+                "index.yaml Schema",
+                "AGENTS.md (with CLAUDE.md as alias)",
+                "Relies on"
+            ]
+        );
+        assert_eq!(doc.relies_on.len(), 1);
+        assert_eq!(doc.relies_on[0].line, 13);
+
+        let bom = lld("\u{feff}## Relies on\n- a (`b` § C). Unpinned.\n");
+        assert_eq!(bom.headings, ["Relies on"]);
+        assert_eq!(bom.relies_on[0].line, 2);
     }
 
     #[test]

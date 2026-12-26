@@ -176,11 +176,9 @@ mod tests {
 
     fn lld(rel: &str, rows: Vec<DecisionRow>) -> LldDoc {
         LldDoc {
-            prefix: None,
-            decisions_table: false,
             path: PathBuf::from("/fake/root").join(rel),
             decisions: rows,
-            spec_lines: vec![],
+            ..LldDoc::default()
         }
     }
 

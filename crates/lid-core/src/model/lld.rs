@@ -3,16 +3,16 @@
 //! (`docs/high-level-design.md`).
 //!
 //! The model captures only the structured pieces the coherence checks
-//! consult — the Decisions & Alternatives table and any EARS spec lines
-//! that belong in a specs file instead — and leaves the rest as opaque
-//! prose. The parser in `parse::markdown` populates
+//! consult — the Decisions & Alternatives table, the headings, the
+//! `## Relies on` entries and any EARS spec lines that belong in a specs
+//! file instead — and leaves the rest as opaque prose. The parser in `parse::markdown` populates
 //! these types.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::SpecLine;
+use super::{SpecId, SpecLine};
 
 /// A row in an LLD's `Decisions & Alternatives` table.
 ///
@@ -29,8 +29,53 @@ pub struct DecisionRow {
     pub inferred: bool,
 }
 
-/// A parsed LLD document.
+/// One entry of a design doc's `## Relies on` section (LID 1.5.0): a
+/// decision of another node that this one relies on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelianceEntry {
+    /// 1-based line of the entry's bullet.
+    pub line: usize,
+    /// The whole entry, continuation lines joined with spaces.
+    pub text: String,
+    /// Where the decisions are stated. Empty when the entry names no node,
+    /// as one relying on something outside the project does not.
+    pub pointers: Vec<ReliancePointer>,
+    /// The tests the entry says pin the reliance.
+    pub pins: Vec<Pin>,
+    /// Whether the entry says it is pinned or unpinned, in any wording.
+    pub states_pin: bool,
+}
+
+/// `` (`owner` § Heading; ABC-001) ``: the node that owns a decision and
+/// where it states it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReliancePointer {
+    pub owner: String,
+    /// Headings of the owner's design doc, without backticks.
+    pub headings: Vec<String>,
+    pub spec_refs: Vec<SpecRef>,
+}
+
+/// One item of a pointer's spec ID list: an ID or a range of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecRef {
+    /// The item read as one ID, when it was also read as a range:
+    /// `A-001-003` may be either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub literal: Option<SpecId>,
+    pub ids: Vec<SpecId>,
+}
+
+/// `` Pinned by `test` in `path` ``.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pin {
+    /// The test file, as written.
+    pub path: String,
+    pub tests: Vec<String>,
+}
+
+/// A parsed LLD document.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LldDoc {
     /// Path on disk, repo-relative when produced by `LidRepo::discover`.
     pub path: PathBuf,
@@ -52,6 +97,12 @@ pub struct LldDoc {
     /// is a misplaced definition.
     #[serde(default)]
     pub spec_lines: Vec<SpecLine>,
+    /// The text of every heading, in source order, without backticks.
+    #[serde(default)]
+    pub headings: Vec<String>,
+    /// The entries of the `## Relies on` section, in source order.
+    #[serde(default)]
+    pub relies_on: Vec<RelianceEntry>,
 }
 
 #[cfg(test)]
@@ -84,7 +135,7 @@ mod tests {
                 rationale: "Latency and TTL semantics".to_owned(),
                 inferred: true,
             }],
-            spec_lines: vec![],
+            ..LldDoc::default()
         };
         let json = serde_json::to_string(&lld).unwrap();
         let back: LldDoc = serde_json::from_str(&json).unwrap();

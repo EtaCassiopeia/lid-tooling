@@ -1,6 +1,6 @@
 # Checks
 
-`lid-core` has nineteen checks: fifteen run by default ([`staleness`](#staleness) reports only once specs are stamped), two [opt-in checks](#opt-in-checks) run only when a project asks for them, [`lost-links`](#lost-links) runs only when you compare with a base revision, and [`proven-coverage`](#proven-coverage) only when you pass test results. You get the same findings from every tool: `lidc check` in CI, the
+`lid-core` has twenty checks: sixteen run by default ([`staleness`](#staleness) reports only once specs are stamped), two [opt-in checks](#opt-in-checks) run only when a project asks for them, [`lost-links`](#lost-links) runs only when you compare with a base revision, and [`proven-coverage`](#proven-coverage) only when you pass test results. You get the same findings from every tool: `lidc check` in CI, the
 Problems panel and status bar in your editor, `lid_check` for agents, and the status item in Orca. This page lists each
 check, what it verifies and how to fix what it reports.
 
@@ -27,6 +27,7 @@ unusable [`settings`](project-layout.md#settings) entry. See
 | [`dag`](#dag) | error | The `blocks` graph has no cycles |
 | [`reference-coherence`](#reference-coherence) | error | Every path under an arrow doc's `## References` exists |
 | [`implementing-artifacts`](#implementing-artifacts) | error | Every path in a spec file's `**Implementing artifacts**:` list exists |
+| [`reliance`](#reliance) | warning | Every `## Relies on` entry names a node, headings, specs and a pinning test that exist |
 | [`spec-id-format`](#spec-id-format) | error, warning | Spec lines are well formed, IDs are unique, and IDs carry the file's prefix |
 | [`reverse-orphan`](#reverse-orphan) | error | Every spec cited from tests or code is defined |
 | [`coverage`](#coverage) | warning | Every implemented `[x]` spec is cited by a test |
@@ -69,7 +70,7 @@ flowchart TB
     end
     subgraph LLD["design docs and decision docs"]
         direction LR
-        lld-decisions:::warn ~~~ decisions-structure:::warn ~~~ misplaced-ears:::warn
+        lld-decisions:::warn ~~~ decisions-structure:::warn ~~~ misplaced-ears:::warn ~~~ reliance:::warn
     end
     subgraph SPC["spec files"]
         direction LR
@@ -144,6 +145,23 @@ A trailing ` (note)` is ignored, `a, b` lists two files, and a path with `*` or 
 gitignored or not.
 
 **Fix:** correct the path, or remove it from the list if the file is gone.
+
+### `reliance`
+
+A design doc can say what it relies on from other nodes under `## Relies on` (LID 1.5.0), one bullet per entry:
+``- Alerting reads the failure count (`logging` § Log record format; LOG-FMT-003). Pinned by `test_count` in
+`tests/test_rules.py`.`` For each entry this check verifies that:
+
+- the owner (`logging`) is a node in `index.yaml`, and its design doc has the heading;
+- each spec ID is defined in the owner's spec file, or in that of a node below it;
+- the entry says it is pinned by a test, or unpinned;
+- the pinning test file is a visible file in the project and contains the test's name.
+
+Whether the node still relies on the decision, and whether the test really pins it, needs a reader. A part of an
+entry not written in [the shape the tools read](project-layout.md#relies-on) is skipped, not reported.
+
+**Fix:** point the entry at the node, heading and spec that now state the decision; when the spec moved, the finding
+says where to. Name the test that pins the reliance, or end the entry with "Unpinned."
 
 ### `orphan`
 

@@ -775,9 +775,7 @@ ok
                 .root
                 .join("docs/intent/task-tracker/task-tracker-design.md"),
             prefix: Some("TASK".into()),
-            decisions_table: false,
-            decisions: vec![],
-            spec_lines: vec![],
+            ..lid_core::model::LldDoc::default()
         });
         let uri = "file:///repo/docs/intent/task-tracker/task-tracker-specs.md";
         assert_eq!(

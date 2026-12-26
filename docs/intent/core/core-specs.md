@@ -29,6 +29,11 @@ prefix: CORE
 - [x] **CORE-037**: When a spec is added with an ID numbered below its specs file's `next:` value, the system shall add it, leave `next:` unchanged, and return a warning naming the ID and the value.
 - [x] **CORE-038**: When a spec is added to an existing specs file, the system shall refuse an ID that does not start with the file's effective prefix, the one the next spec ID uses.
 - [x] **CORE-039**: When the system loads index.yaml with an entry it has to repair, the schema check shall report the repair at the line of the entry's key, or of its nearest enclosing key when the entry is missing.
+- [x] **CORE-040**: When a `## Relies on` entry of a design doc names a node, heading or spec ID that does not exist, the system shall report a reliance warning at the entry's line for each node, heading and spec ID or range of IDs.
+- [x] **CORE-041**: Where the owner a reliance entry names has nodes below it, the system shall accept a spec ID defined in the spec file of any of them.
+- [x] **CORE-042**: If a reliance entry says neither that it is pinned nor that it is unpinned, then the system shall report a reliance warning.
+- [x] **CORE-043**: If a reliance entry's pinning test file is not a visible file in the project, or does not contain a named test, then the system shall report a reliance warning, without reading a hidden file or one outside the project.
+- [x] **CORE-044**: When part of a `## Relies on` entry is not in the documented shape, the system shall skip that part and report nothing about it.
 - [x] **CORE-016**: While a specs file records `next:`, editor completion shall not offer a spec ID below it.
 - [x] **CORE-017**: When a design doc's decisions table has only its header row, the system shall report an lld-decisions info, not a warning.
 - [x] **CORE-019**: If a settings entry in index.yaml names an unknown check, an invalid severity or a baseline path outside the project, then the system shall ignore it and report it as a schema finding.
