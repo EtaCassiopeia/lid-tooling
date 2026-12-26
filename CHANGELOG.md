@@ -164,6 +164,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- `implementing-artifacts` no longer reports files that exist as missing when a bullet is written the way upstream LID
+  writes them: with a trailing note (`- AGENTS.md (with CLAUDE.md symlink)`), as a comma list (`- a.njk, b.njk`) or as a
+  glob (`- site/src/**`), which must match at least one file.
 - lid-lsp answers a rename it cannot do with the reason, instead of an empty answer that editors showed as "can't be
   renamed" or not at all: the file is not open in lid-lsp, no LID project is loaded, or the project did not load (with
   the load error). A rename on text that is not a spec ID still answers nothing.

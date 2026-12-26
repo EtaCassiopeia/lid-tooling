@@ -5,10 +5,13 @@
 //! passed. Suites may nest and a run may span several files. This is a
 //! scanner for the shape test runners emit, not a general XML parser.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
+
+pub use crate::glob::is_glob;
+use crate::glob::{self, GlobError};
 
 /// How one test case ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,16 +140,6 @@ pub fn read_results(files: &[PathBuf]) -> Result<Vec<TestCase>, JunitError> {
     Ok(out)
 }
 
-/// Directories a results glob skips unless it names them.
-const PRUNED_DIRS: [&str; 2] = [".git", "node_modules"];
-
-/// Whether `s` holds a glob character: [`expand`] reads a pattern's
-/// components before the first that does literally.
-#[must_use]
-pub fn is_glob(s: &str) -> bool {
-    s.contains(['*', '?', '[', '{'])
-}
-
 /// The files `pattern` names, relative to `base` unless absolute. A pattern
 /// without glob characters names one file; `*` matches within a path
 /// component and `**` across them. Hidden and ignored files are searched
@@ -158,114 +151,24 @@ pub fn is_glob(s: &str) -> bool {
 /// An invalid pattern, one that matches no file, or a directory the search
 /// cannot read.
 pub fn expand(base: &Path, pattern: &str) -> Result<Vec<PathBuf>, JunitError> {
-    let pattern_path = Path::new(pattern);
-    let full = if pattern_path.is_absolute() {
-        pattern_path.to_path_buf()
+    let found = if is_glob(pattern) {
+        glob::expand(base, pattern)
     } else {
-        base.join(pattern_path)
-    };
-    if !is_glob(pattern) {
-        return if full.is_file() {
-            Ok(vec![full])
+        let file = base.join(pattern);
+        if file.is_file() {
+            Ok(vec![file])
         } else {
-            Err(JunitError::NoMatch {
-                pattern: pattern.to_owned(),
-            })
-        };
-    }
-    // Walk from the deepest directory the pattern names with no glob in it,
-    // and match only the rest of the pattern, relative to that directory: the
-    // base may itself hold glob characters, and `.` components never appear
-    // in walked paths.
-    let mut walk_root = if pattern_path.is_absolute() {
-        PathBuf::new()
-    } else {
-        base.to_path_buf()
+            Err(GlobError::NoMatch)
+        }
     };
-    let mut rest = Vec::new();
-    for c in pattern_path.components() {
-        if c == Component::CurDir {
-            continue;
+    found.map_err(|e| {
+        let pattern = pattern.to_owned();
+        match e {
+            GlobError::Pattern(message) => JunitError::Pattern { pattern, message },
+            GlobError::Walk(message) => JunitError::Walk { pattern, message },
+            GlobError::NoMatch => JunitError::NoMatch { pattern },
         }
-        let part = c.as_os_str().to_string_lossy();
-        if rest.is_empty() && !is_glob(&part) {
-            walk_root.push(c);
-        } else {
-            rest.push(part.into_owned());
-        }
-    }
-    let glob = globset::GlobBuilder::new(&rest.join("/"))
-        .literal_separator(true)
-        .build()
-        .map_err(|e| JunitError::Pattern {
-            pattern: pattern.to_owned(),
-            message: e.kind().to_string(),
-        })?
-        .compile_matcher();
-    if !walk_root.is_dir() {
-        return Err(JunitError::NoMatch {
-            pattern: pattern.to_owned(),
-        });
-    }
-    // `.git` and `node_modules` hold no results of this project's run and
-    // can be large: they are searched only when the pattern names them.
-    let pruned: Vec<&str> = PRUNED_DIRS
-        .into_iter()
-        .filter(|d| !full.components().any(|c| c.as_os_str() == *d))
-        .collect();
-    let mut files = Vec::new();
-    for entry in ignore::WalkBuilder::new(&walk_root)
-        .standard_filters(false)
-        .follow_links(true)
-        .filter_entry(move |e| {
-            !(e.file_type().is_some_and(|t| t.is_dir())
-                && pruned.iter().any(|d| e.file_name() == *d))
-        })
-        .build()
-    {
-        // A directory the walk cannot read may hold results; leaving them out
-        // would hide their failures. A dangling symlink or a symlink loop
-        // hides nothing, so it is skipped.
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) if is_dangling_or_loop(&e) => continue,
-            Err(e) => {
-                return Err(JunitError::Walk {
-                    pattern: pattern.to_owned(),
-                    message: e.to_string(),
-                });
-            }
-        };
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let path = entry.into_path();
-        let matched = path
-            .strip_prefix(&walk_root)
-            .is_ok_and(|r| glob.is_match(r.to_string_lossy().replace('\\', "/")));
-        if matched {
-            files.push(path);
-        }
-    }
-    files.sort();
-    if files.is_empty() {
-        return Err(JunitError::NoMatch {
-            pattern: pattern.to_owned(),
-        });
-    }
-    Ok(files)
-}
-
-fn is_dangling_or_loop(e: &ignore::Error) -> bool {
-    match e {
-        ignore::Error::Loop { .. } => true,
-        ignore::Error::WithPath { err, .. }
-        | ignore::Error::WithDepth { err, .. }
-        | ignore::Error::WithLineNumber { err, .. } => is_dangling_or_loop(err),
-        _ => e
-            .io_error()
-            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound),
-    }
+    })
 }
 
 #[cfg(test)]

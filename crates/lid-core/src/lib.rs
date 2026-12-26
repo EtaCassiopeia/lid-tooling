@@ -13,6 +13,7 @@ pub mod edit;
 pub mod error;
 pub mod fix;
 pub mod git;
+mod glob;
 pub mod junit;
 pub mod lost_links;
 pub mod model;
