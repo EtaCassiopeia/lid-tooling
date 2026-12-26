@@ -7,6 +7,7 @@
 
 pub mod index_spans;
 pub mod markdown;
+mod reliance;
 pub mod source;
 pub mod yaml;
 

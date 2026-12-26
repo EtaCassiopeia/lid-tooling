@@ -186,8 +186,6 @@ mod tests {
         let llds = lld_files
             .iter()
             .map(|f| LldDoc {
-                prefix: None,
-                decisions_table: false,
                 path: root.join("docs/intent/auth").join(f),
                 decisions: vec![DecisionRow {
                     decision: "x".into(),
@@ -196,7 +194,7 @@ mod tests {
                     rationale: "ok".into(),
                     inferred: false,
                 }],
-                spec_lines: vec![],
+                ..LldDoc::default()
             })
             .collect();
         let specs = spec_files
@@ -397,11 +395,8 @@ mod tests {
         // The design doc is loaded as an LLD (matches *-design.md).
         let design_doc_path = root.join("docs/intent/storage/storage-design.md");
         let llds = vec![LldDoc {
-            prefix: None,
-            decisions_table: false,
             path: design_doc_path,
-            decisions: vec![],
-            spec_lines: vec![],
+            ..LldDoc::default()
         }];
 
         let repo = LidRepo {

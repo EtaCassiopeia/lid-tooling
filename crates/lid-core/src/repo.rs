@@ -1491,9 +1491,7 @@ arrows:
             let design = |rel: &str, prefix: &str| crate::model::LldDoc {
                 path: PathBuf::from("/r").join(rel),
                 prefix: Some(prefix.into()),
-                decisions_table: false,
-                decisions: vec![],
-                spec_lines: vec![],
+                ..crate::model::LldDoc::default()
             };
             let prefix = |r: &LidRepo| r.effective_prefix(&r.specs[0]);
             let mut r = repo(vec![file("docs/intent/seg/x-specs.md", None)]);
@@ -1589,11 +1587,8 @@ arrows:
             r.llds = paths
                 .iter()
                 .map(|p| crate::model::LldDoc {
-                    prefix: None,
-                    decisions_table: false,
                     path: PathBuf::from(p),
-                    decisions: vec![],
-                    spec_lines: vec![],
+                    ..crate::model::LldDoc::default()
                 })
                 .collect();
             r

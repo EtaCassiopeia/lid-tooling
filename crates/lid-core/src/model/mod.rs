@@ -20,7 +20,7 @@ pub use arrow_doc::{ArrowDoc, ArrowReferences, KNOWN_REFERENCE_SECTIONS};
 pub use citation::{CitationKind, SpecCitation};
 pub use decision_doc::{DecisionDoc, DecisionScope};
 pub use ids::{GitSha, SegmentId, SpecId};
-pub use lld::{DecisionRow, LldDoc};
+pub use lld::{DecisionRow, LldDoc, Pin, RelianceEntry, ReliancePointer, SpecRef};
 pub use spec::{
     MalformedSpecLine, MalformedSpecReason, SpecCounts, SpecFile, SpecLine, SpecStatus,
 };

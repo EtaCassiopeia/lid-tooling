@@ -387,9 +387,7 @@ mod tests {
                 .root
                 .join("docs/intent/task-tracker/task-tracker-design.md"),
             prefix: Some("TASK".into()),
-            decisions_table: false,
-            decisions: vec![],
-            spec_lines: vec![],
+            ..crate::model::LldDoc::default()
         });
         repo
     }
