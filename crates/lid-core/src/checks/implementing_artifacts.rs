@@ -1,13 +1,15 @@
 //! `implementing_artifacts` check.
 //!
 //! Verifies that every path listed under `implementing_artifacts` in a
-//! spec file (`*-specs.md`) actually exists on disk. Stale references
-//! silently accumulate after files are renamed or deleted; this check
-//! surfaces them as `Error` findings so they get fixed.
+//! spec file (`*-specs.md`) actually exists on disk, and that every glob
+//! listed there matches a file. Stale references silently accumulate after
+//! files are renamed or deleted; this check surfaces them as `Error`
+//! findings so they get fixed.
 
 use std::path::Path;
 
 use crate::LidRepo;
+use crate::glob::{self, GlobError};
 
 use super::{Category, Check, CheckId, Finding, Location, Severity};
 
@@ -22,21 +24,16 @@ impl Check for ImplementingArtifactsCheck {
         let mut findings = Vec::new();
         for spec_file in &repo.specs {
             for artifact in &spec_file.implementing_artifacts {
-                let abs = if artifact.is_absolute() {
-                    artifact.clone()
-                } else {
-                    repo.root.join(artifact)
-                };
-                if abs.exists() {
+                let Some(problem) = problem(&repo.root, artifact) else {
                     continue;
-                }
+                };
                 findings.push(Finding {
                     related: Vec::new(),
                     check: CheckId::ImplementingArtifacts,
                     severity: Severity::Error,
                     category: Category::References,
                     message: format!(
-                        "`{}` declares implementing artifact `{}` which does not exist",
+                        "`{}` declares implementing artifact `{}` {problem}",
                         display_relative(repo, &spec_file.path),
                         artifact.display()
                     ),
@@ -54,6 +51,37 @@ impl Check for ImplementingArtifactsCheck {
         }
         findings
     }
+}
+
+/// What is wrong with `artifact`, a path or a glob relative to `root`; `None`
+/// when it exists. A path that exists as written is never read as a glob.
+fn problem(root: &Path, artifact: &Path) -> Option<String> {
+    if root.join(artifact).exists() {
+        return None;
+    }
+    let pattern = artifact.to_string_lossy();
+    if !pattern.contains('*') {
+        return Some("which does not exist".to_owned());
+    }
+    match glob::require_match(root, &star_only(&pattern)) {
+        Ok(()) => None,
+        Err(GlobError::NoMatch) => Some("but no file matches it".to_owned()),
+        Err(e) => Some(format!("which cannot be searched for: {e}")),
+    }
+}
+
+/// `pattern` with every glob character but `*` matching itself: paths such
+/// as `app/[slug]/page.tsx` are common.
+fn star_only(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    for c in pattern.chars() {
+        if matches!(c, '[' | ']' | '{' | '}' | '?') {
+            out.extend(['[', c, ']']);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn display_relative(repo: &LidRepo, path: &Path) -> String {
@@ -213,5 +241,100 @@ mod tests {
         let findings = ImplementingArtifactsCheck.run(&repo);
         assert_eq!(findings.len(), 1);
         assert!(findings[0].message.contains("src/missing.rs"));
+    }
+
+    /// The messages reported for a spec file with these artifact bullets.
+    fn messages_in(root: &Path, bullets: &str) -> Vec<String> {
+        let content = format!("# s\n\n**Implementing artifacts**:\n{bullets}\n");
+        let spec_file = crate::parse::markdown::parse_spec_file(&content, &root.join("s-specs.md"));
+        let findings =
+            ImplementingArtifactsCheck.run(&make_repo(root.to_path_buf(), vec![spec_file]));
+        assert!(findings.iter().all(|f| f.severity == Severity::Error));
+        findings.into_iter().map(|f| f.message).collect()
+    }
+
+    /// [`messages_in`] for a project holding `files`.
+    fn messages(files: &[&str], bullets: &str) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        for f in files {
+            let path = dir.path().join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        messages_in(dir.path(), bullets)
+    }
+
+    #[test]
+    fn a_bullet_with_a_note_is_checked_without_it() {
+        assert_eq!(messages(&["site/x.js"], "- site/x.js (reads it)"), [""; 0]);
+        assert_eq!(
+            messages(&[], "- site/x.js (reads it)"),
+            ["`s-specs.md` declares implementing artifact `site/x.js` which does not exist"]
+        );
+    }
+
+    #[test]
+    fn a_glob_needs_one_matching_file() {
+        let bullet = "- t/events-*.jsonl";
+        assert_eq!(messages(&["t/events-1.jsonl"], bullet), [""; 0]);
+        assert_eq!(
+            messages(&["t/other.jsonl"], bullet),
+            [
+                "`s-specs.md` declares implementing artifact `t/events-*.jsonl` but no file matches it"
+            ]
+        );
+        assert_eq!(messages(&["site/a/b/c.njk"], "- site/**"), [""; 0]);
+        assert_eq!(messages(&["other/c.njk"], "- site/**").len(), 1);
+    }
+
+    #[test]
+    fn a_glob_matches_gitignored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::create_dir_all(dir.path().join("site/_site")).unwrap();
+        fs::write(dir.path().join(".gitignore"), "_site/\n").unwrap();
+        fs::write(dir.path().join("site/_site/index.html"), "").unwrap();
+        // The second walk starts above the ignored folder and must enter it.
+        for bullet in ["- site/_site/** (build output)", "- site/**/*.html"] {
+            assert_eq!(messages_in(dir.path(), bullet), [""; 0], "{bullet}");
+        }
+    }
+
+    #[test]
+    fn only_a_star_makes_a_path_a_glob() {
+        assert_eq!(
+            messages(&["app/[slug]/page.tsx"], "- app/[slug]/page.tsx"),
+            [""; 0]
+        );
+        assert_eq!(
+            messages(&["app/s/page.tsx"], "- app/[slug]/page.tsx"),
+            [
+                "`s-specs.md` declares implementing artifact `app/[slug]/page.tsx` which does not exist"
+            ]
+        );
+        // Beside a `*` the other glob characters still match themselves.
+        assert_eq!(
+            messages(&["app/[slug]/{a}/page.tsx"], "- app/[slug]/{a}/*.tsx"),
+            [""; 0]
+        );
+        assert_eq!(
+            messages(&["app/s/a/page.tsx"], "- app/[slug]/{a}/*.tsx").len(),
+            1
+        );
+        assert_eq!(messages(&["src/ab.rs"], "- src/a?*").len(), 1);
+    }
+
+    // On Windows a trailing backslash is a separator, not a bad escape.
+    #[cfg(unix)]
+    #[test]
+    fn an_invalid_glob_is_a_finding() {
+        let got = messages(&["src/a.rs"], "- src/*\\");
+        assert_eq!(got.len(), 1);
+        assert!(
+            got[0].starts_with(
+                "`s-specs.md` declares implementing artifact `src/*\\` which cannot be searched for: "
+            ),
+            "{got:?}"
+        );
     }
 }

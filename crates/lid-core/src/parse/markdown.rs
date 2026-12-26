@@ -174,22 +174,65 @@ static IMPL_ARTIFACTS_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static BULLET_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^- (.+?)\s*$").expect("BULLET_LINE_RE compiles"));
 
-/// The paths in an implementing-artifacts bullet: each code span that looks
-/// like a path when it has spans, as in a labelled bullet listing several
-/// files, else the whole bullet.
-fn artifact_paths(item: &str) -> impl Iterator<Item = &str> {
-    let spans: Vec<&str> = item
-        .split('`')
+/// The paths in an implementing-artifacts bullet, without its trailing note:
+/// each code span that looks like a path when it has spans, as in a labelled
+/// bullet listing several files, else the comma-separated paths of its text.
+fn artifact_paths(item: &str) -> Vec<&str> {
+    let mut text = strip_trailing_note(item);
+    // In "CLI (`src/cli.rs`)" the text is a label and the paths are in the
+    // parentheses.
+    let is_label = !text.contains(['`', '/', '.']);
+    if is_label && code_spans(item).any(looks_like_path) {
+        text = item;
+    }
+    let spans: Vec<&str> = code_spans(text).collect();
+    if spans.is_empty() {
+        return text
+            .split(", ")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    // Spans that are prose (`clubs.members.*`, `@spec X-001`) are not paths.
+    spans.into_iter().filter(|s| looks_like_path(s)).collect()
+}
+
+/// The text of each code span in `text`, trimmed, without empty ones.
+fn code_spans(text: &str) -> impl Iterator<Item = &str> {
+    text.split('`')
         .skip(1)
         .step_by(2)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .collect();
-    let has_spans = !spans.is_empty();
-    // Spans that are prose (`clubs.members.*`, `@spec X-001`) are not paths.
-    let spans: Vec<&str> = spans.into_iter().filter(|s| looks_like_path(s)).collect();
-    let whole = (!has_spans).then_some(item);
-    spans.into_iter().chain(whole)
+}
+
+/// `item` without the ` (note)` that ends it, if any. Parentheses in code
+/// spans do not count, and a note earlier in the bullet stays: cutting there
+/// would drop the paths after it.
+fn strip_trailing_note(item: &str) -> &str {
+    let mut in_code = false;
+    let mut depth = 0_usize;
+    let mut note_start = 0;
+    let mut prev = None;
+    for (i, c) in item.char_indices() {
+        match c {
+            '`' => in_code = !in_code,
+            '(' if !in_code && depth > 0 => depth += 1,
+            '(' if !in_code && prev == Some(' ') => {
+                depth = 1;
+                note_start = i;
+            }
+            ')' if !in_code && depth > 0 => {
+                depth -= 1;
+                if depth == 0 && i + 1 == item.len() {
+                    return item[..note_start].trim_end();
+                }
+            }
+            _ => {}
+        }
+        prev = Some(c);
+    }
+    item
 }
 
 /// One spec-shaped line, parsed from a single source-file line. Used
@@ -740,7 +783,8 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> SpecFile {
 
         if in_artifacts_section {
             if let Some(caps) = BULLET_LINE_RE.captures(raw_line) {
-                implementing_artifacts.extend(artifact_paths(&caps[1]).map(PathBuf::from));
+                implementing_artifacts
+                    .extend(artifact_paths(&caps[1]).into_iter().map(PathBuf::from));
                 continue;
             }
             // First non-bullet, non-blank line ends the artifacts list.
@@ -1609,6 +1653,86 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
         assert_eq!(
             got,
             ["src/api.ts", "src/a.tsx", "src/b.tsx", "src/plain.rs"]
+        );
+    }
+
+    fn artifacts_of(bullet: &str) -> Vec<String> {
+        let content = format!("# s\n\n**Implementing artifacts**:\n- {bullet}\n");
+        parse_spec_file(&content, std::path::Path::new("s-specs.md"))
+            .implementing_artifacts
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_trailing_note_is_not_part_of_the_artifact() {
+        assert_eq!(artifacts_of("site/x.js (reads it)"), ["site/x.js"]);
+        assert_eq!(
+            artifacts_of("CHANGELOG.md (canonical at p/CHANGELOG.md, root symlink)"),
+            ["CHANGELOG.md"]
+        );
+        assert_eq!(
+            artifacts_of("README.md (owns it (all of it); see `f(`)"),
+            ["README.md"]
+        );
+    }
+
+    #[test]
+    fn a_code_span_in_the_note_is_not_an_artifact() {
+        assert_eq!(
+            artifacts_of("site/r/** (the entries, and `_template/`)"),
+            ["site/r/**"]
+        );
+    }
+
+    #[test]
+    fn a_label_with_its_paths_in_parentheses_lists_them() {
+        assert_eq!(
+            artifacts_of("CLI (`src/cli.rs`, `src/main.rs`)"),
+            ["src/cli.rs", "src/main.rs"]
+        );
+        assert_eq!(artifacts_of("Makefile (the `all` target)"), ["Makefile"]);
+    }
+
+    #[test]
+    fn bare_paths_are_split_on_commas() {
+        assert_eq!(artifacts_of("a.njk, b.njk"), ["a.njk", "b.njk"]);
+        assert_eq!(
+            artifacts_of("a.njk, Makefile (both)"),
+            ["a.njk", "Makefile"]
+        );
+    }
+
+    #[test]
+    fn only_a_note_that_ends_the_bullet_is_cut() {
+        assert_eq!(
+            artifacts_of("`src/a.ts` (one), `src/b.ts` (two)"),
+            ["src/a.ts", "src/b.ts"]
+        );
+        assert_eq!(artifacts_of("src/a (b).rs extra"), ["src/a (b).rs extra"]);
+        assert_eq!(artifacts_of("src/a (b).rs (note)"), ["src/a (b).rs"]);
+        assert_eq!(
+            artifacts_of("app/(shop)/page.tsx (note)"),
+            ["app/(shop)/page.tsx"]
+        );
+        assert_eq!(artifacts_of("`src/a (b).rs`"), ["src/a (b).rs"]);
+        for unbalanced in ["a.rs (note", "a.rs (x))", "a.rs ((x)"] {
+            assert_eq!(artifacts_of(unbalanced), [unbalanced]);
+        }
+        // Not supported, and must stay visible as a path that does not exist.
+        assert_eq!(
+            artifacts_of("a.njk (one), b.njk (two)"),
+            ["a.njk (one)", "b.njk"]
+        );
+        assert_eq!(artifacts_of("`src/a, b (c)`"), ["src/a, b (c)"]);
+    }
+
+    #[test]
+    fn a_bullet_whose_only_span_is_prose_has_no_artifact() {
+        assert_eq!(
+            artifacts_of("the `linked-intent-development` topic (configuration)"),
+            [""; 0]
         );
     }
 
