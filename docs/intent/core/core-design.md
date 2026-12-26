@@ -10,3 +10,4 @@ in `crates/lid-conformance/tests/` that reproduces it.
 | Decision | Choice | Alternatives |
 |---|---|---|
 | Oracle | Specs written from docs/checks.md, docs/project-layout.md and docs/mcp.md | Expectations kept only inside tests |
+| Reliance entries | `reliance` runs by default as a warning, and skips what is not in the documented shape | Opt-in, which hides broken pointers; an error, which fails projects on upgrade; reporting unread entries, which are prose |

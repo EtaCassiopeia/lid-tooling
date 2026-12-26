@@ -576,6 +576,7 @@ mod tests {
         assert_eq!(one("a (`b` § C). Unpinned, for the same reason.").pins, []);
     }
 
+    // @spec CORE-044
     #[test]
     fn parentheticals_that_name_no_node_are_not_pointers() {
         for bullet in [
@@ -676,6 +677,7 @@ Prose (`e` § F).
         );
     }
 
+    // @spec CORE-044
     #[test]
     fn only_a_whole_list_item_is_a_spec_id() {
         assert_eq!(
@@ -767,6 +769,7 @@ Prose (`e` § F).
         );
     }
 
+    // @spec CORE-042
     #[test]
     fn a_heading_or_test_called_pinned_does_not_state_a_pin() {
         assert!(!one("a (`a` § Pinned versions).").states_pin);
@@ -779,6 +782,7 @@ Prose (`e` § F).
         assert_eq!(inside.pins.len(), 1);
     }
 
+    // @spec CORE-044
     #[test]
     fn links_and_none_are_not_entries() {
         for bullet in [

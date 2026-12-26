@@ -667,16 +667,27 @@ impl LidRepo {
     /// `### EARS`, or `docs/specs/<segment>.md`, comes first.
     #[must_use]
     pub fn segment_spec_file(&self, segment: &str) -> Option<&SpecFile> {
-        let name = format!("{segment}-specs.md");
+        self.segment_spec_files(segment).into_iter().next()
+    }
+
+    /// Every spec file of segment `segment`, found as `segment_spec_file`
+    /// does: a schema-1 arrow doc may list several.
+    #[must_use]
+    pub(crate) fn segment_spec_files(&self, segment: &str) -> Vec<&SpecFile> {
         let flat = self.flat_segment_paths(segment, "specs");
+        let listed: Vec<&SpecFile> = self
+            .specs
+            .iter()
+            .filter(|f| flat.contains(&self.root.join(&f.path)))
+            .collect();
+        if !listed.is_empty() {
+            return listed;
+        }
+        let name = format!("{segment}-specs.md");
         self.specs
             .iter()
-            .find(|f| flat.contains(&self.root.join(&f.path)))
-            .or_else(|| {
-                self.specs
-                    .iter()
-                    .find(|f| f.path.file_name().and_then(|n| n.to_str()) == Some(name.as_str()))
-            })
+            .filter(|f| f.path.file_name().and_then(|n| n.to_str()) == Some(name.as_str()))
+            .collect()
     }
 
     /// The design docs of segment `segment`: every LLD named

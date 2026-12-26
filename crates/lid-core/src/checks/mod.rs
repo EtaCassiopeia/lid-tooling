@@ -4,9 +4,11 @@
 //! `Vec<Finding>`. Checks never modify the repo, never touch the
 //! filesystem outside what `LidRepo` already loaded, and never short-
 //! circuit on the first finding — a single run should surface every
-//! issue a check can detect, so the CLI's report is complete. The one
-//! exception to reading only the loaded repo is `staleness`, which reads
-//! the stamps file and the test files its specs are cited from.
+//! issue a check can detect, so the CLI's report is complete. The
+//! exceptions to reading only the loaded repo are `staleness`, which reads
+//! the stamps file and the test files its specs are cited from,
+//! `reliance`, which reads the test files that pin a reliance, and
+//! `implementing-artifacts`, which looks for the files listed.
 //!
 //! Concrete checks live in submodules; this module owns the trait and
 //! the common report types.
@@ -26,6 +28,7 @@ pub mod orphans;
 pub mod path_coherent_prefix;
 pub mod proven_coverage;
 pub mod references;
+pub mod reliance;
 pub mod reverse_orphan;
 pub mod schema;
 pub mod spec_id_format;
@@ -47,6 +50,7 @@ pub use path_coherent_prefix::PathCoherentPrefixCheck;
 pub(crate) use path_coherent_prefix::derive_prefix;
 pub use proven_coverage::ProvenCoverageCheck;
 pub use references::ReferenceCoherenceCheck;
+pub use reliance::RelianceCheck;
 pub use reverse_orphan::ReverseOrphanCheck;
 pub use schema::SchemaCheck;
 pub use spec_id_format::SpecIdFormatCheck;
@@ -86,6 +90,7 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         Box::new(DecisionsStructureCheck),
         Box::new(PathCoherentPrefixCheck),
         Box::new(MisplacedEarsCheck),
+        Box::new(RelianceCheck),
         Box::new(StalenessCheck),
         Box::new(EarsLintCheck),
         Box::new(CodeCoverageCheck),
@@ -127,6 +132,7 @@ pub enum CheckId {
     LostLinks,
     ProvenCoverage,
     Staleness,
+    Reliance,
 }
 
 impl CheckId {
@@ -155,6 +161,7 @@ impl CheckId {
             Self::LostLinks => "lost-links",
             Self::ProvenCoverage => "proven-coverage",
             Self::Staleness => "staleness",
+            Self::Reliance => "reliance",
         }
     }
 
@@ -198,6 +205,7 @@ impl std::str::FromStr for CheckId {
             Self::LostLinks,
             Self::ProvenCoverage,
             Self::Staleness,
+            Self::Reliance,
         ] {
             if id.as_str() == s {
                 return Ok(id);
@@ -490,6 +498,7 @@ mod tests {
             CheckId::LostLinks,
             CheckId::ProvenCoverage,
             CheckId::Staleness,
+            CheckId::Reliance,
         ] {
             let serde_form = serde_json::to_string(&id).unwrap();
             let serde_form = serde_form.trim_matches('"');
@@ -524,6 +533,7 @@ mod tests {
             CheckId::LostLinks,
             CheckId::ProvenCoverage,
             CheckId::Staleness,
+            CheckId::Reliance,
         ] {
             let back: CheckId = id.as_str().parse().unwrap();
             assert_eq!(back, id);

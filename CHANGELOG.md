@@ -29,6 +29,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- A new check, `reliance`, on by default, reads the `## Relies on` entries LID 1.5.0 adds to design docs. It warns when an
+  entry names a node, heading or spec ID that does not exist, says neither "pinned" nor "unpinned", or names a pinning
+  test that is not there. When the spec is defined under another node, the finding points at it.
 - A grouping node (a segment with `children`) may go without `detail` in `index.yaml`, as upstream LID 1.5.0 allows
   until its design doc is written, and as its `/map-codebase` leaves it. `lid_list_segments` and `lid_get_segment`
   leave `detail` out for such a segment.

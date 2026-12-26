@@ -20,11 +20,12 @@ pub struct Explanation {
 
 impl CheckId {
     /// Every check, in the order `docs/checks.md` lists them.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Schema,
         Self::Dag,
         Self::ReferenceCoherence,
         Self::ImplementingArtifacts,
+        Self::Reliance,
         Self::SpecIdFormat,
         Self::ReverseOrphan,
         Self::Coverage,
@@ -84,6 +85,21 @@ EARS path that discovery refuses is not checked here, so its existence is never 
 A trailing ` (note)` is ignored, `a, b` lists two files, and a path with `*` or `**` must match at least one file, \
 gitignored or not.\n\n\
 **Fix:** correct the path, or remove it from the list if the file is gone.",
+            ),
+            Self::Reliance => (
+                "warning",
+                "Every `## Relies on` entry names a node, headings, specs and a pinning test that exist",
+                "A design doc can say what it relies on from other nodes under `## Relies on` (LID 1.5.0), one bullet per entry: \
+``- Alerting reads the failure count (`logging` § Log record format; LOG-FMT-003). Pinned by `test_count` in \
+`tests/test_rules.py`.`` For each entry this check verifies that:\n\n\
+- the owner (`logging`) is a node in `index.yaml`, and its design doc has the heading;\n\
+- each spec ID is defined in the owner's spec file, or in that of a node below it;\n\
+- the entry says it is pinned by a test, or unpinned;\n\
+- the pinning test file is a visible file in the project and contains the test's name.\n\n\
+Whether the node still relies on the decision, and whether the test really pins it, needs a reader. A part of an \
+entry not written in [the shape the tools read](project-layout.md#relies-on) is skipped, not reported.\n\n\
+**Fix:** point the entry at the node, heading and spec that now state the decision; when the spec moved, the finding \
+says where to. Name the test that pins the reliance, or end the entry with \"Unpinned.\"",
             ),
             Self::SpecIdFormat => (
                 "error, warning",
