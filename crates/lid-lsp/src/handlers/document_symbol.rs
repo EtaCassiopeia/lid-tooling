@@ -1,7 +1,7 @@
 //! `textDocument/documentSymbol`: an outline of spec files and of
 //! `docs/arrows/index.yaml`.
 //!
-//! - A `*-specs.md` buffer: one symbol per spec line, named by ID with the
+//! - A spec file buffer: one symbol per spec line, named by ID with the
 //!   spec text as detail (the text would crowd breadcrumbs as a name). Spec
 //!   lines in fences and HTML comments are skipped, as in discovery.
 //! - The index: one symbol per segment, named by ID with its status as

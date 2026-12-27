@@ -9,15 +9,15 @@
 //! - In a `.json` buffer, each ID in a `spec_ids` array is a `type`, found
 //!   with `find_spec_ids_citations`. The `"spec_ids"` key itself gets no
 //!   token: it is an ordinary JSON key, which the editor already colours.
-//! - In `*-specs.md` buffers, each spec line's status marker is an
+//! - In spec file buffers, each spec line's status marker is an
 //!   `enumMember` and its ID a `type` + `declaration`, found with
 //!   `spec_line_matches` (so lines in fences and HTML comments are skipped).
 //!
 //! Every token carries the custom `lidSpec` modifier. Standard types mean
 //! any theme colours them; the modifier lets clients map them back to the
 //! LID colours (`semanticTokenScopes` in VS Code, a colours provider in
-//! `IntelliJ`). Tokens depend only on the text, so no repo is needed.
-//! Columns are UTF-16.
+//! `IntelliJ`). Tokens depend only on the text and on whether the file is a
+//! spec file, which the caller says. Columns are UTF-16.
 
 use std::path::Path;
 
@@ -68,7 +68,7 @@ struct RawToken {
 }
 
 /// Every token in `text`, sorted by position, without overlaps.
-/// `spec_buffer` adds the spec-line tokens of a `*-specs.md` file.
+/// `spec_buffer` adds the spec-line tokens of a spec file.
 fn tokens_for(path: &Path, text: &str, spec_buffer: bool) -> Vec<RawToken> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();

@@ -54,17 +54,17 @@ use lid_core::{DocStore, LidError, LidRepo};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::{
-    CodeActionKind, CodeActionOptions, CodeActionParams, CodeActionProviderCapability,
-    CodeActionResponse, CodeLens, CodeLensOptions, CodeLensParams, CompletionOptions,
-    CompletionParams, CompletionResponse, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentLink, DocumentLinkOptions,
-    DocumentLinkParams, DocumentSymbolParams, DocumentSymbolResponse, ExecuteCommandOptions,
-    ExecuteCommandParams, FileSystemWatcher, GlobPattern, GotoDefinitionParams,
-    GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability, InitializeParams,
-    InitializeResult, InitializedParams, Location, MessageType, OneOf, PrepareRenameResponse,
-    ReferenceParams, Registration, RelativePattern, RenameOptions, RenameParams,
-    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
+    ClientCapabilities, CodeActionKind, CodeActionOptions, CodeActionParams,
+    CodeActionProviderCapability, CodeActionResponse, CodeLens, CodeLensOptions, CodeLensParams,
+    CompletionOptions, CompletionParams, CompletionResponse, DidChangeTextDocumentParams,
+    DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentLink,
+    DocumentLinkOptions, DocumentLinkParams, DocumentSymbolParams, DocumentSymbolResponse,
+    ExecuteCommandOptions, ExecuteCommandParams, FileSystemWatcher, GlobPattern,
+    GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability,
+    InitializeParams, InitializeResult, InitializedParams, Location, MessageType, OneOf,
+    PrepareRenameResponse, ReferenceParams, Registration, RelativePattern, RenameOptions,
+    RenameParams, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
     SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult,
     SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, SymbolInformation,
     TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, Unregistration,
@@ -364,7 +364,7 @@ fn affects_staleness(repo: &LidRepo, path: &Path) -> bool {
         return false;
     };
     rel == Path::new(lid_core::stamp::STAMPS_PATH)
-        || repo.specs.iter().any(|f| repo.root.join(&f.path) == path)
+        || repo.is_spec_file(path)
         || lid_core::parse::source::PathClassifier::from_arrow_docs(&repo.arrow_docs).classify(rel)
             == lid_core::model::CitationKind::Test
 }
@@ -416,7 +416,7 @@ fn buffer_diagnostics(
     text: &str,
 ) -> Vec<tower_lsp::lsp_types::Diagnostic> {
     let path = canonical_path(uri).unwrap_or_else(|| PathBuf::from(uri.path()));
-    if is_spec_buffer(uri) {
+    if has_spec_file_name(uri) || repo.is_spec_file(&path) {
         handlers::diagnostics::diagnostics_for_spec_buffer(repo, &path, text)
     } else {
         handlers::diagnostics::diagnostics_for_buffer(repo, &path, text)
@@ -476,8 +476,26 @@ fn has_code_extension(path: &Path) -> bool {
         .is_some_and(|e| lid_core::parse::source::CODE_EXTENSIONS.contains(&e))
 }
 
-fn is_spec_buffer(uri: &Url) -> bool {
+/// Whether `uri` is named like a spec file. A schema-1 project may have
+/// others: see [`State::is_spec_buffer`].
+fn has_spec_file_name(uri: &Url) -> bool {
     uri.path().ends_with("-specs.md")
+}
+
+/// The spec files only a load of the project can tell: when they change, so
+/// does the highlighting of open files.
+fn spec_files_without_the_name(repo: Option<&LidRepo>) -> BTreeSet<PathBuf> {
+    let files = repo.into_iter().flat_map(|r| &r.specs);
+    files
+        .map(|f| f.path.clone())
+        .filter(|p| !p.to_string_lossy().ends_with("-specs.md"))
+        .collect()
+}
+
+fn is_markdown(uri: &Url) -> bool {
+    Path::new(uri.path())
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
 }
 
 /// `docs/arrows/index.yaml`. `IntelliJ` maps every `index.yaml` (and every
@@ -488,11 +506,7 @@ fn is_index_buffer(uri: &Url) -> bool {
 
 /// An arrow doc: a Markdown file under `docs/arrows/`.
 fn is_arrow_doc_buffer(uri: &Url) -> bool {
-    let path = uri.path();
-    std::path::Path::new(path)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        && path.contains("/docs/arrows/")
+    is_markdown(uri) && uri.path().contains("/docs/arrows/")
 }
 
 /// The files whose change on disk can change a finding, as watcher globs:
@@ -690,6 +704,9 @@ pub struct State {
     relative_pattern_support: AtomicBool,
     /// Whether the client accepts `workspace/codeLens/refresh`, from `initialize`.
     code_lens_refresh: AtomicBool,
+    /// Whether the client accepts `workspace/semanticTokens/refresh`, from
+    /// `initialize`.
+    semantic_tokens_refresh: AtomicBool,
     /// Whether the client asked for `lid/checkSummary`
     /// (`initializationOptions.checkSummary`), from `initialize`.
     check_summary: AtomicBool,
@@ -780,6 +797,7 @@ impl State {
             snippet_support: AtomicBool::new(false),
             relative_pattern_support: AtomicBool::new(false),
             code_lens_refresh: AtomicBool::new(false),
+            semantic_tokens_refresh: AtomicBool::new(false),
             check_summary: AtomicBool::new(false),
             last_summary: Mutex::new(None),
             live_staleness: RwLock::new(WorkspaceMap::new()),
@@ -881,6 +899,23 @@ impl State {
             tracing::warn!("{request}: {message}");
             invalid_request(message)
         })
+    }
+
+    /// Whether the buffer `uri` is a spec file: by its name, or because the
+    /// project loaded it as one. The name is checked first: it needs no
+    /// repo, so a `*-specs.md` file is recognised even when `index.yaml` is
+    /// broken. Only other Markdown files wait for a load.
+    async fn is_spec_buffer(&self, uri: &Url) -> bool {
+        if has_spec_file_name(uri) {
+            return true;
+        }
+        if !is_markdown(uri) {
+            return false;
+        }
+        let Some(repo) = self.get_repo(uri).await else {
+            return false;
+        };
+        canonical_path(uri).is_some_and(|path| repo.is_spec_file(&path))
     }
 
     /// Load the repo above `hint` on a blocking thread, store it and
@@ -1003,6 +1038,7 @@ impl State {
         if !current() {
             return Reload::Superseded;
         }
+        let before = spec_files_without_the_name(self.repo.read().await.as_deref());
         match loaded {
             Load::Loaded(repo, map, git) => {
                 tracing::info!(root = ?repo.root, "LID repo reloaded");
@@ -1033,8 +1069,12 @@ impl State {
                 self.send_graph_changed().await;
             }
         }
+        let after = spec_files_without_the_name(self.repo.read().await.as_deref());
         drop(publishing);
         self.refresh_code_lenses();
+        if before != after {
+            self.refresh_semantic_tokens();
+        }
         Reload::Applied
     }
 
@@ -1351,6 +1391,21 @@ impl State {
 }
 
 impl State {
+    /// Remember which refresh requests the client accepts.
+    fn store_refresh_support(&self, client: &ClientCapabilities) {
+        let workspace = client.workspace.as_ref();
+        let lenses = workspace
+            .and_then(|w| w.code_lens.as_ref())
+            .and_then(|c| c.refresh_support);
+        let tokens = workspace
+            .and_then(|w| w.semantic_tokens.as_ref())
+            .and_then(|t| t.refresh_support);
+        self.code_lens_refresh
+            .store(lenses.unwrap_or(false), Ordering::Relaxed);
+        self.semantic_tokens_refresh
+            .store(tokens.unwrap_or(false), Ordering::Relaxed);
+    }
+
     /// Ask the client to re-request code lenses after a reload: citation
     /// counts in an open spec file change when other files do. Spawned,
     /// because awaiting a server-to-client request inside a handler blocks
@@ -1363,6 +1418,20 @@ impl State {
         tokio::spawn(async move {
             if let Err(e) = client.code_lens_refresh().await {
                 tracing::warn!(error = %e, "code lens refresh failed");
+            }
+        });
+    }
+
+    /// Ask the client to re-request highlighting. Spawned, as in
+    /// [`Self::refresh_code_lenses`].
+    fn refresh_semantic_tokens(&self) {
+        if !self.semantic_tokens_refresh.load(Ordering::Relaxed) {
+            return;
+        }
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            if let Err(e) = client.semantic_tokens_refresh().await {
+                tracing::warn!(error = %e, "semantic tokens refresh failed");
             }
         });
     }
@@ -1388,6 +1457,7 @@ fn internal(message: String) -> Error {
 #[tower_lsp::async_trait]
 impl LanguageServer for LidServer {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
+        self.store_refresh_support(&params.capabilities);
         #[allow(deprecated)] // `root_uri` is the fallback for clients without folders
         let root = params
             .workspace_folders
@@ -1418,15 +1488,6 @@ impl LanguageServer for LidServer {
             .unwrap_or(false);
         self.relative_pattern_support
             .store(relative_patterns, Ordering::Relaxed);
-        let lens_refresh = params
-            .capabilities
-            .workspace
-            .as_ref()
-            .and_then(|w| w.code_lens.as_ref())
-            .and_then(|c| c.refresh_support)
-            .unwrap_or(false);
-        self.code_lens_refresh
-            .store(lens_refresh, Ordering::Relaxed);
         let summary = params
             .initialization_options
             .as_ref()
@@ -1699,8 +1760,9 @@ impl LanguageServer for LidServer {
         Ok(Some(actions))
     }
 
-    /// Tokens depend only on the text, so no repo is needed: highlighting
-    /// keeps working while `index.yaml` fails to parse.
+    /// Only a Markdown file not named `*-specs.md` needs the repo, to tell
+    /// whether it is a spec file: other highlighting keeps working while
+    /// `index.yaml` fails to parse.
     async fn semantic_tokens_full(
         &self,
         params: SemanticTokensParams,
@@ -1709,8 +1771,8 @@ impl LanguageServer for LidServer {
         let Some(doc) = self.store.get(uri.as_str()) else {
             return Ok(None);
         };
-        let tokens =
-            handlers::semantic_tokens::full(Path::new(uri.path()), &doc.text, is_spec_buffer(&uri));
+        let spec_buffer = self.is_spec_buffer(&uri).await;
+        let tokens = handlers::semantic_tokens::full(Path::new(uri.path()), &doc.text, spec_buffer);
         Ok(Some(SemanticTokensResult::Tokens(tokens)))
     }
 
@@ -1725,7 +1787,7 @@ impl LanguageServer for LidServer {
         let tokens = handlers::semantic_tokens::range(
             Path::new(uri.path()),
             &doc.text,
-            is_spec_buffer(&uri),
+            self.is_spec_buffer(&uri).await,
             params.range,
         );
         Ok(Some(SemanticTokensRangeResult::Tokens(tokens)))
@@ -1760,7 +1822,7 @@ impl LanguageServer for LidServer {
         let Some(doc) = self.store.get(uri.as_str()) else {
             return Ok(None);
         };
-        let symbols = if is_spec_buffer(&uri) {
+        let symbols = if self.is_spec_buffer(&uri).await {
             handlers::document_symbol::symbols_for_spec_buffer(&doc.text)
         } else if is_index_buffer(&uri) {
             handlers::document_symbol::symbols_for_index(&doc.text)
@@ -1772,7 +1834,7 @@ impl LanguageServer for LidServer {
 
     async fn code_lens(&self, params: CodeLensParams) -> Result<Option<Vec<CodeLens>>> {
         let uri = params.text_document.uri;
-        if !is_spec_buffer(&uri) {
+        if !self.is_spec_buffer(&uri).await {
             return Ok(None);
         }
         let Some(doc) = self.store.get(uri.as_str()) else {
