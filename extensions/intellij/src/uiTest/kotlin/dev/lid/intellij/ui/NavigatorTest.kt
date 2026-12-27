@@ -84,22 +84,24 @@ class NavigatorTest {
     private fun clickCss(css: String) {
         // Click only once the element is really what sits under the pointer,
         // as a user would wait for an overlay (e.g. the result banner) to go.
-        var covered = ""
+        var blocked = ""
         val xy = try {
             waitFor("$css to be clickable", Duration.ofSeconds(6)) {
                 val r = page.eval(
                     """(function(){ var e = document.querySelector('$css'); if (!e) return 'missing';
+                        if (!e.getClientRects().length) return 'hidden';
                         e.scrollIntoView({block:'center'}); var r = e.getBoundingClientRect();
                         var x = r.left + r.width / 2, y = r.top + r.height / 2;
                         var top = document.elementFromPoint(x, y);
                         if (top !== e && !e.contains(top)) return 'covered:' + (top ? (top.id || top.className || top.tagName) : 'nothing');
                         return x + ',' + y; })()""",
                 )
-                if (r.startsWith("covered:")) covered = r
-                r.takeIf { it != "missing" && !it.startsWith("covered:") }
+                val clickable = r != "missing" && r != "hidden" && !r.startsWith("covered:")
+                if (!clickable) blocked = r
+                r.takeIf { clickable }
             }
         } catch (e: AssertionError) {
-            throw AssertionError("$css not clickable${if (covered.isNotEmpty()) " ($covered)" else ""}", e)
+            throw AssertionError("$css not clickable${if (blocked.isNotEmpty()) " ($blocked)" else ""}", e)
         }
         val (x, y) = xy.split(',').map { it.toDouble() }
         page.click(x, y)
@@ -108,6 +110,16 @@ class NavigatorTest {
     private fun typeInto(css: String, text: String) {
         clickCss(css)
         page.type(text)
+    }
+
+    /**
+     * Wait until the graph on screen satisfies [js], an expression over auth's node data `d`.
+     *
+     * An edit comes back as a refresh that rebuilds the side panel. A test that edits must wait for it:
+     * left pending, it can land between the press and release of the next test's click.
+     */
+    private fun waitForAuth(what: String, js: String) = waitUntil("navigator shows $what") {
+        page.eval("(function(){ var d = cy.getElementById('auth').data('nodeData'); return !!d && ($js); })()") == "true"
     }
 
     private fun text(css: String) = page.eval("(document.querySelector('$css') || {}).innerText")
@@ -154,6 +166,7 @@ class NavigatorTest {
         // the way the browser does after a choice.
         page.eval("(function(){ var s = document.querySelector('#edit-status'); s.value = 'AUDITED'; s.dispatchEvent(new Event('change', {bubbles: true})); })()")
         waitUntil("index.yaml updated") { Regex("""auth:\n\s+status: AUDITED""").containsMatchIn(read("docs/arrows/index.yaml")) }
+        waitForAuth("auth as AUDITED", "d.status === 'AUDITED'")
     }
 
     @Test
@@ -162,6 +175,10 @@ class NavigatorTest {
         clickCss(".spec-toggle")
         clickCss(".si-toggle[data-id=\"AUTH-002\"]")
         waitUntil("AUTH-002 marker changed") { !read("docs/intent/auth/auth-specs.md").contains("- [ ] **AUTH-002**") }
+        waitForAuth(
+            "the new AUTH-002 marker",
+            "(d.specItems || []).some(function(i){ return i.id === 'AUTH-002' && i.marker !== 'open'; })",
+        )
     }
 
     @Test
@@ -174,6 +191,7 @@ class NavigatorTest {
         waitUntil("AUTH-005 written") {
             read("docs/intent/auth/auth-specs.md").contains("**AUTH-005**: The system shall log logins.")
         }
+        waitForAuth("AUTH-005", "(d.specItems || []).some(function(i){ return i.id === 'AUTH-005'; })")
     }
 
     @Test
@@ -191,6 +209,7 @@ class NavigatorTest {
             val y = read("docs/arrows/index.yaml")
             y.contains("Add MFA") && y.contains("Lockout not enforced")
         }
+        waitForAuth("next and drift", "d.next === 'Add MFA' && d.drift === 'Lockout not enforced'")
     }
 
     @Test

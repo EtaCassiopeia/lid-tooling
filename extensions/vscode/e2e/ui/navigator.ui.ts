@@ -85,9 +85,8 @@ interface RenderedNode {
  * The graph's data for a segment, as last rendered by the webview.
  *
  * A test that edits files must wait for this to show its edit before it returns.
- * The edit comes back as a debounced refresh that rebuilds the side panel: element
- * handles go stale, the add-spec form closes and typed text is lost. Left pending,
- * that refresh lands in the middle of the next test.
+ * The edit comes back as a debounced refresh that rebuilds the side panel, and element
+ * handles go stale. Left pending, that refresh lands in the middle of the next test.
  */
 async function nodeData(id: string): Promise<RenderedNode | null> {
     return driver.executeScript<RenderedNode | null>(
@@ -198,6 +197,36 @@ describe('Intent Navigator (UI)', function () {
         );
     });
 
+    it('a change from another tool keeps the open add-spec form and its text', async () => {
+        await driver.findElement(By.css('#btn-add-spec')).click();
+        await driver.findElement(By.css('#new-spec-id')).sendKeys('AUTH-0');
+        await driver.findElement(By.css('#edit-drift')).sendKeys('unsaved');
+
+        const y = read('docs/arrows/index.yaml');
+        const changed = y.replace(/(\n {2}auth:\n)/, '$1    next: from another tool\n');
+        assert.notStrictEqual(changed, y, 'auth is in index.yaml');
+        fs.writeFileSync(path.join(root, 'docs/arrows/index.yaml'), changed);
+        await waitUntil('navigator shows the new next', async () => (await nodeData('auth'))?.next === 'from another tool');
+
+        const id = await driver.findElement(By.css('#new-spec-id'));
+        assert.ok(await id.isDisplayed(), 'the add-spec form is still open');
+        assert.strictEqual(await id.getAttribute('value'), 'AUTH-0');
+        const drift = await driver.findElement(By.css('#edit-drift'));
+        assert.strictEqual(await drift.getAttribute('value'), 'unsaved');
+        const next = await driver.findElement(By.css('#edit-next'));
+        assert.strictEqual(await next.getAttribute('value'), 'from another tool', 'an untouched field follows the graph');
+
+        // Back to how the next tests expect auth.
+        await id.clear();
+        await drift.clear();
+        await driver.findElement(By.css('#btn-add-spec')).click();
+        fs.writeFileSync(path.join(root, 'docs/arrows/index.yaml'), y);
+        await waitUntil('navigator shows no next', async () => {
+            const auth = await nodeData('auth');
+            return auth !== null && !auth.next;
+        });
+    });
+
     it('"+ Add spec" appends a spec line to the spec file', async () => {
         await driver.findElement(By.css('#btn-add-spec')).click();
         await driver.findElement(By.css('#new-spec-id')).sendKeys('AUTH-005');
@@ -225,6 +254,13 @@ describe('Intent Navigator (UI)', function () {
             const auth = await nodeData('auth');
             return auth?.next === 'Add MFA' && auth?.drift === 'Lockout not enforced';
         });
+
+        // Once saved, the text is no longer a draft: the field follows the file again.
+        const y = read('docs/arrows/index.yaml');
+        fs.writeFileSync(path.join(root, 'docs/arrows/index.yaml'), y.replace('Add MFA', 'Add MFA and SSO'));
+        await waitUntil('the next field shows the change on disk', async () =>
+            (await driver.executeScript<string>(`return document.getElementById('edit-next')?.value;`)) === 'Add MFA and SSO',
+        );
     });
 
     it('"+ Segment" adds a segment and scaffolds its files with the inferred prefix', async () => {

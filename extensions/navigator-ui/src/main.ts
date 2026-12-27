@@ -11,6 +11,7 @@ import * as bridge from './bridge';
 import { commandBanner } from './command-result';
 import css from './navigator.css';
 import { PAGE_HTML } from './page.html';
+import { capture, markSaved, restore, toggleSpecList } from './panel-state';
 import type { CommandResult, Commands, ConnectionKind, Graph, GraphNode, SpecStatus } from './protocol';
 
 cytoscape.use(dagreLayout);
@@ -172,10 +173,15 @@ function render(payload: Graph): void {
             cy.fit();
             viewportChosen = false;
         }
-        // Refresh sidebar with updated node data if it's open
+        // Refresh the sidebar with the updated node data if it's open, keeping
+        // the form, list and text the user has open in it.
         if (currentPanelNode && sidePanel.classList.contains('open')) {
             const updated = payload.nodes.find(n => n.id === currentPanelNode!.id);
-            if (updated) openPanel(updated, editMode);
+            if (updated) {
+                const state = capture(panelBody);
+                openPanel(updated, editMode);
+                restore(panelBody, state);
+            }
         }
         return;
     }
@@ -607,13 +613,8 @@ panelBody.addEventListener('click', (e) => {
         return;
     }
 
-    const toggle = t.closest<HTMLButtonElement>('.spec-toggle');
-    if (toggle) {
-        const list = panelBody.querySelector<HTMLElement>('.spec-list');
-        if (!list) return;
-        const open = list.style.display === 'none';
-        list.style.display = open ? 'block' : 'none';
-        toggle.textContent = `${open ? '▴' : '▾'} ${toggle.dataset['count'] ?? ''} items`;
+    if (t.closest('.spec-toggle')) {
+        toggleSpecList(panelBody);
         return;
     }
 
@@ -660,12 +661,14 @@ panelBody.addEventListener('click', (e) => {
 
     // Edit-mode: save next/drift
     if ((t as HTMLElement).id === 'btn-save-meta' && editMode && currentPanelNode) {
-        const nextTA  = panelBody.querySelector<HTMLTextAreaElement>('#edit-next');
-        const driftTA = panelBody.querySelector<HTMLTextAreaElement>('#edit-drift');
-        void runCommand('lid.navigator.updateSegment', {
-            segmentId: currentPanelNode.id,
-            next:  nextTA?.value  ?? '',
-            drift: driftTA?.value ?? '',
+        const segmentId = currentPanelNode.id;
+        const next  = panelBody.querySelector<HTMLTextAreaElement>('#edit-next')?.value  ?? '';
+        const drift = panelBody.querySelector<HTMLTextAreaElement>('#edit-drift')?.value ?? '';
+        void runCommand('lid.navigator.updateSegment', { segmentId, next, drift }).then((error) => {
+            // The panel may have been rebuilt, or show another segment, by now.
+            if (error !== undefined || currentPanelNode?.id !== segmentId) return;
+            markSaved(panelBody, 'edit-next', next);
+            markSaved(panelBody, 'edit-drift', drift);
         });
         return;
     }

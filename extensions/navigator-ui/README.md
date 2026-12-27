@@ -82,7 +82,9 @@ bundle loads, and post the replies to `window`.
 
 ## Tests
 
-The page has no unit tests of its own; the Orca bridge is tested in
+`npm test` runs the unit tests: how a command's result reads in the banner, and
+what the side panel keeps when a refresh rebuilds it (`src/panel-state.ts`, on
+jsdom). The Orca bridge is tested in
 `extensions/orca/src/panel/bridge.test.ts`. The VS Code UI suite
 (`extensions/vscode/e2e/ui/navigator.ui.ts`) drives it in a real VS Code, and
 reads the Cytoscape core from `window.__lidCy`; the IntelliJ UI suite
