@@ -81,7 +81,8 @@ EARS path that discovery refuses is not checked here, so its existence is never 
             Self::ImplementingArtifacts => (
                 "error",
                 "Every path in a spec file's `**Implementing artifacts**:` list exists",
-                "A spec file can list the files that implement it under `**Implementing artifacts**:`. Each of those paths must exist. \
+                "A spec file can list the files that implement it under `**Implementing artifacts**:`, on the same line, in bullets, or \
+both. Each of those paths must exist. \
 A trailing ` (note)` is ignored, `a, b` lists two files, and a path with `*` or `**` must match at least one file, \
 gitignored or not.\n\n\
 **Fix:** correct the path, or remove it from the list if the file is gone.",

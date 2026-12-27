@@ -162,11 +162,12 @@ fn classify_near_miss(line: &str, prefixes: &[String]) -> Option<MalformedSpecRe
 static LLD_HEADER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\*\*LLD\*\*:\s+(.+?)\s*$").expect("LLD_HEADER_RE compiles"));
 
-/// Matches the `**Implementing artifacts**:` header line; the bullet list
-/// follows on subsequent lines.
+/// Matches the `**Implementing artifacts**:` header line and captures the
+/// text after the colon; a bullet list can follow on subsequent lines.
 #[allow(clippy::expect_used)]
 static IMPL_ARTIFACTS_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\*\*Implementing artifacts\*\*:\s*$").expect("IMPL_ARTIFACTS_HEADER_RE compiles")
+    Regex::new(r"^\*\*Implementing artifacts(?:\*\*:|:\*\*)\s*(.*?)\s*$")
+        .expect("IMPL_ARTIFACTS_HEADER_RE compiles")
 });
 
 /// Matches `- path/to/file` after stripping the marker.
@@ -174,9 +175,10 @@ static IMPL_ARTIFACTS_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static BULLET_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^- (.+?)\s*$").expect("BULLET_LINE_RE compiles"));
 
-/// The paths in an implementing-artifacts bullet, without its trailing note:
-/// each code span that looks like a path when it has spans, as in a labelled
-/// bullet listing several files, else the comma-separated paths of its text.
+/// The paths in an implementing-artifacts bullet, or in the text of its header
+/// line, without the trailing note: each code span that looks like a path when
+/// it has spans, as in a labelled bullet listing several files, else the
+/// comma-separated paths of its text.
 fn artifact_paths(item: &str) -> Vec<&str> {
     let mut text = strip_trailing_note(item);
     // In "CLI (`src/cli.rs`)" the text is a label and the paths are in the
@@ -195,6 +197,24 @@ fn artifact_paths(item: &str) -> Vec<&str> {
     }
     // Spans that are prose (`clubs.members.*`, `@spec X-001`) are not paths.
     spans.into_iter().filter(|s| looks_like_path(s)).collect()
+}
+
+/// The paths on an implementing-artifacts header line, where prose such as
+/// "none yet." or a comment is common: text with no code span, no `/` and no
+/// `.` inside a word has none.
+fn header_artifact_paths(text: &str) -> Vec<&str> {
+    let text = text.split("<!--").next().unwrap_or(text);
+    let text = text.trim_end().trim_end_matches('.');
+    let names_a_path = |word: &str| word.trim_end_matches(['.', ',']).contains(['/', '.']);
+    if text.contains('`')
+        || strip_trailing_note(text)
+            .split_whitespace()
+            .any(names_a_path)
+    {
+        artifact_paths(text)
+    } else {
+        Vec::new()
+    }
 }
 
 /// The text of each code span in `text`, trimmed, without empty ones.
@@ -776,7 +796,12 @@ pub fn parse_spec_file(content: &str, source_path: &Path) -> SpecFile {
             continue;
         }
 
-        if IMPL_ARTIFACTS_HEADER_RE.is_match(raw_line) {
+        if let Some(caps) = IMPL_ARTIFACTS_HEADER_RE.captures(raw_line) {
+            implementing_artifacts.extend(
+                header_artifact_paths(&caps[1])
+                    .into_iter()
+                    .map(PathBuf::from),
+            );
             in_artifacts_section = true;
             continue;
         }
@@ -1762,6 +1787,95 @@ Status markers: `[x]` implemented · `[ ]` active gap · `[D]` deferred
             f.implementing_artifacts
         );
         assert!(f.lld.is_none());
+    }
+
+    fn listed(content: &str) -> Vec<String> {
+        parse_spec_file(content, std::path::Path::new("s-specs.md"))
+            .implementing_artifacts
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect()
+    }
+
+    // @spec CORE-045
+    #[test]
+    fn artifacts_on_the_header_line_are_listed() {
+        for (content, want) in [
+            (
+                "**Implementing artifacts**: `src/auth.rs`, `tests/auth_test.rs`\n",
+                ["src/auth.rs", "tests/auth_test.rs"],
+            ),
+            (
+                "**Implementing artifacts**: src/a.rs, src/b.rs (note)\n",
+                ["src/a.rs", "src/b.rs"],
+            ),
+            (
+                "**Implementing artifacts**: src/a.rs, src/b.rs.\n",
+                ["src/a.rs", "src/b.rs"],
+            ),
+            (
+                "**Implementing artifacts**: CLI (`src/a.rs`, `src/b.rs`)\n",
+                ["src/a.rs", "src/b.rs"],
+            ),
+            (
+                "**Implementing artifacts:** `src/a.rs`, `src/b.rs`\r\n",
+                ["src/a.rs", "src/b.rs"],
+            ),
+            (
+                "**Implementing artifacts**: `src/a.rs`\n\n- src/b.rs\n",
+                ["src/a.rs", "src/b.rs"],
+            ),
+            (
+                "**Implementing artifacts:**\n- src/a.rs\n- src/b.rs\n",
+                ["src/a.rs", "src/b.rs"],
+            ),
+        ] {
+            assert_eq!(listed(content), want, "{content}");
+        }
+    }
+
+    // @spec CORE-045
+    #[test]
+    fn prose_on_the_header_line_is_not_an_artifact() {
+        for prose in [
+            "none yet",
+            "None yet.",
+            "(none yet)",
+            "TBD",
+            "see below",
+            "none (planned in docs/plan.md)",
+            "none (planned in docs/plan.md).",
+            "None yet. See below.",
+            "<!-- one path per line, e.g. src/x.rs -->",
+        ] {
+            let header = format!("**Implementing artifacts**: {prose}\n");
+            assert_eq!(listed(&header), [""; 0], "{prose}");
+            assert_eq!(
+                listed(&format!("{header}- src/a.rs\n")),
+                ["src/a.rs"],
+                "{prose}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_spec_line_after_an_inline_artifact_header_is_a_spec() {
+        let f = parse(
+            "**Implementing artifacts**: `src/a.rs`\n- [x] **AUTH-001**: text.\n- src/b.rs\n",
+        );
+        assert_eq!(f.implementing_artifacts, [PathBuf::from("src/a.rs")]);
+        assert_eq!(f.specs.len(), 1);
+        assert!(f.malformed.is_empty(), "{:?}", f.malformed);
+    }
+
+    #[test]
+    fn artifact_header_lookalikes_do_not_open_the_list() {
+        for line in [
+            "**Implementing artifacts** are listed in `docs/x.md`",
+            "The **Implementing artifacts**: `src/a.rs`",
+        ] {
+            assert_eq!(listed(&format!("{line}\n- src/b.rs\n")), [""; 0], "{line}");
+        }
     }
 
     #[test]

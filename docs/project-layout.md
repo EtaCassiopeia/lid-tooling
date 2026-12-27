@@ -342,11 +342,13 @@ The optional frontmatter `next: <n>` records the highest number issued so far pl
 ### LLD and implementing artifacts
 
 - `**LLD**: <path>` on its own line names the design doc the specs come from.
-- `**Implementing artifacts**:` on its own line starts a bullet list of files that implement the specs, relative to the project root. The list ends at the first line that is not a bullet or blank. `implementing-artifacts` reports paths that do not exist. A bullet can be written as:
+- `**Implementing artifacts**:` starts a list of files that implement the specs, relative to the project root: after the colon, in bullets below it, or both. The list ends at the first line that is not a bullet or blank. `implementing-artifacts` reports paths that do not exist. A bullet can be written as:
     - One path, or several separated by a comma and a space: `- site/a.njk, site/b.njk`.
     - Paths in code spans, with or without a label: ``- UI: `a.tsx`, `b.tsx` ``. Each span that looks like a path is one file, and the rest of the text is ignored.
     - A glob: `- site/src/**`. `*` matches within a folder and `**` across folders. It must match at least one file, not only folders; gitignored files count, but `.git` and `node_modules` are searched only when the glob names them. Other glob characters are literal, so `app/[slug]/page.tsx` is a plain path.
     - Any of these with a note at the end: `- AGENTS.md (with CLAUDE.md symlink)`. The note is ignored, with any path in it, unless the text before it is only a label: ``- CLI (`src/cli.rs`)`` lists `src/cli.rs`.
+
+    The text after the colon is read the same way: ``**Implementing artifacts**: `src/auth.rs`, `tests/auth_test.rs` ``. Only that one line is read, not text wrapped onto the next. Text there with no code span, no `/` and no `.` inside a word, such as `None yet.`, is ignored, and so is an HTML comment, so write a root file with no extension as `` `./Makefile` `` or in a bullet. `N/A` counts as a path: leave the header out instead.
 
     Write a path that contains ` (` or `, ` in a code span. In a code span, a file at the project root may need a leading `./` to look like a path (`` `./notes (v2).txt` ``). A path that exists as written is never read as a glob.
 

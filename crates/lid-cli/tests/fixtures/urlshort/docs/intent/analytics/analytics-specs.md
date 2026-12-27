@@ -4,8 +4,6 @@ prefix: ANALYTICS
 
 # EARS Specs: analytics
 
-**Implementing artifacts**: `src/analytics.rs`, `tests/analytics_test.rs`
-
 ## Event Capture
 
 - [ ] **ANALYTICS-001**: When GET /:alias returns 301, an analytics event `{ alias, timestamp, user_agent }` is emitted to the analytics channel without blocking the redirect response.

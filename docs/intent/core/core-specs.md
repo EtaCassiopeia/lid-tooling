@@ -34,6 +34,7 @@ prefix: CORE
 - [x] **CORE-042**: If a reliance entry says neither that it is pinned nor that it is unpinned, then the system shall report a reliance warning.
 - [x] **CORE-043**: If a reliance entry's pinning test file is not a visible file in the project, or does not contain a named test, then the system shall report a reliance warning, without reading a hidden file or one outside the project.
 - [x] **CORE-044**: When part of a `## Relies on` entry is not in the documented shape, the system shall skip that part and report nothing about it.
+- [x] **CORE-045**: When a spec file lists implementing artifacts on the `**Implementing artifacts**:` header line, in bullets below it, or both, the system shall report an implementing-artifacts error for each listed path that does not exist, and shall ignore header text that names no path.
 - [x] **CORE-016**: While a specs file records `next:`, editor completion shall not offer a spec ID below it.
 - [x] **CORE-017**: When a design doc's decisions table has only its header row, the system shall report an lld-decisions info, not a warning.
 - [x] **CORE-019**: If a settings entry in index.yaml names an unknown check, an invalid severity or a baseline path outside the project, then the system shall ignore it and report it as a schema finding.

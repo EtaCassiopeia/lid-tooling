@@ -4,8 +4,6 @@ prefix: AUTH
 
 # EARS Specs: auth
 
-**Implementing artifacts**: `src/auth.rs`, `tests/auth_test.rs`
-
 ## Valid Requests
 
 - [ ] **AUTH-001**: When a request carries a valid `Authorization: Bearer {key_id}:{hmac}` header, the middleware forwards the request to the next handler.

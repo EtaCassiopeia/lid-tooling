@@ -222,6 +222,40 @@ fn index_repair_is_reported_at_its_line_unless_only_leaves_schema_out() {
         .stdout(contains("BOGUS").not());
 }
 
+// @spec CORE-045
+#[test]
+fn a_missing_artifact_on_the_header_line_fails_check() {
+    use predicates::prelude::PredicateBooleanExt;
+    let dir = tempfile::tempdir().unwrap();
+    make_minimal_repo(dir.path(), "");
+    let check = |artifacts: &str| {
+        fs::write(
+            dir.path().join("docs/intent/auth/auth-specs.md"),
+            format!(
+                "# auth\n\n**Implementing artifacts**: {artifacts}\n\n- [x] **AUTH-001**: ok.\n"
+            ),
+        )
+        .unwrap();
+        Command::cargo_bin("lidc")
+            .unwrap()
+            .args(["check", "--root"])
+            .arg(dir.path())
+            .assert()
+    };
+
+    check("`tests/auth.test.ts`").code(0);
+    check("none yet").code(0);
+    check("`tests/auth.test.ts`, `src/auth.ts`\n- src/login.ts")
+        .code(1)
+        .stdout(
+            contains("implementing artifact `src/auth.ts` which does not exist")
+                .and(contains(
+                    "implementing artifact `src/login.ts` which does not exist",
+                ))
+                .and(contains("implementing artifact `tests/auth.test.ts`").not()),
+        );
+}
+
 // @spec CORE-036
 #[test]
 fn malformed_next_fails_check_and_next_id() {
