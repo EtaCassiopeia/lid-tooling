@@ -68,7 +68,7 @@ enum Cmd {
     Specs(query::SpecsArgs),
     /// Print the next free spec ID for a segment, without changing any file.
     NextId(query::NextIdArgs),
-    /// List the citations of spec IDs, with file, line and kind.
+    /// List the citations of spec IDs and the `## Relies on` entries that name them, with file and line.
     Refs(query::RefsArgs),
     /// Explain a check: what it guards, its severity and how to fix its findings.
     Explain(query::ExplainArgs),

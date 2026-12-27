@@ -141,9 +141,9 @@ pub fn reliance_mentions(content: &str) -> Vec<RelianceMention> {
         {
             out.extend(pointer.items.into_iter().map(|item| RelianceMention {
                 first: bullet.span(&item.first),
-                end: item.end.map(|end| bullet.span(&end)),
+                end: item.end.as_ref().map(|end| bullet.span(end)),
                 short: item.short,
-                spec_ref: item.spec_ref,
+                spec_ref: bullet.spec_ref(item),
             }));
         }
     }
@@ -177,6 +177,16 @@ impl Bullet {
         Span {
             line: of.line,
             bytes: byte(range.start)..byte(range.end),
+        }
+    }
+
+    fn spec_ref(&self, item: Item) -> SpecRef {
+        let end = item.end.as_ref().unwrap_or(&item.first).end;
+        SpecRef {
+            line: self.span(&item.first).line + 1,
+            written: self.text[item.first.start..end].to_owned(),
+            literal: item.literal,
+            ids: item.ids,
         }
     }
 }
@@ -280,27 +290,27 @@ fn headings(content: &str) -> BTreeMap<usize, Heading> {
 }
 
 fn entry(bullet: Bullet) -> Option<RelianceEntry> {
-    let text = bullet.text;
+    let text = &bullet.text;
     let mut pointers = Vec::new();
     // The entry's own words: a heading may be named "pinned".
     let mut prose = text.clone();
-    let groups = parentheticals(&text);
+    let groups = parentheticals(text);
     for group in &groups {
-        let found = group_pointers(&text, group.clone());
+        let found = group_pointers(text, group.clone());
         if !found.is_empty() {
             prose.replace_range(group.clone(), &take_headings(&text[group.clone()]).1);
         }
         pointers.extend(found.into_iter().map(|p| ReliancePointer {
             owner: p.owner,
             headings: p.headings,
-            spec_refs: p.items.into_iter().map(|i| i.spec_ref).collect(),
+            spec_refs: p.items.into_iter().map(|i| bullet.spec_ref(i)).collect(),
         }));
     }
-    if groups.is_empty() || (pointers.is_empty() && NONE.is_match(&text)) {
+    if groups.is_empty() || (pointers.is_empty() && NONE.is_match(text)) {
         return None;
     }
     let pins: Vec<Pin> = PINS
-        .captures_iter(&text)
+        .captures_iter(text)
         .flat_map(|all| {
             PIN.captures_iter(all.name("pins").map_or("", |m| m.as_str()))
                 .map(|pin| Pin {
@@ -317,7 +327,7 @@ fn entry(bullet: Bullet) -> Option<RelianceEntry> {
     let states_pin = !pins.is_empty() || STATES_PIN.is_match(&CODE_SPAN.replace_all(&prose, ""));
     Some(RelianceEntry {
         line: bullet.line + 1,
-        text,
+        text: bullet.text,
         pointers,
         pins,
         states_pin,
@@ -361,7 +371,9 @@ struct Pointer {
 
 /// One item of a pointer's spec ID list, with offsets into the entry's text.
 struct Item {
-    spec_ref: SpecRef,
+    /// As in [`SpecRef`].
+    literal: Option<SpecId>,
+    ids: Vec<SpecId>,
     first: Range<usize>,
     end: Option<Range<usize>>,
     short: bool,
@@ -494,10 +506,8 @@ fn items(text: &str, at: usize) -> Vec<Item> {
         let (end, end_at) = end.unzip();
         let ids = end.map_or_else(|| vec![first_id.clone()], |end| range(&first_id, &end));
         out.push(Item {
-            spec_ref: SpecRef {
-                literal: literal.and_then(|w| SpecId::parse(&w).ok()),
-                ids,
-            },
+            literal: literal.and_then(|w| SpecId::parse(&w).ok()),
+            ids,
             first: first_at,
             end: end_at,
             short: c.name("short").is_some(),
@@ -984,6 +994,33 @@ Prose (`e` § F).
         );
         let literal = &reliance_mentions(doc)[0].spec_ref.literal;
         assert_eq!(literal.as_ref().unwrap().as_str(), "SITE-10-12");
+    }
+
+    #[test]
+    fn a_spec_ref_keeps_its_line_and_text() {
+        let doc = "\u{feff}# é
+
+## Relies on
+
+- é (`a`; `AUTH-001`, -020,
+  AUTH-030–032; `AUTH-040-042` (see AUTH-9), AUTH-050 –
+  052 and AUTH-060–AUTH-062). Unpinned.
+";
+        let want = [
+            (5, "AUTH-001"),
+            (5, "-020"),
+            (6, "AUTH-030–032"),
+            (6, "AUTH-040-042"),
+            (6, "AUTH-050 – 052"),
+            (7, "AUTH-060–AUTH-062"),
+        ]
+        .map(|(line, text)| (line, text.to_owned()));
+        let place = |r: &SpecRef| (r.line, r.written.clone());
+        let mentions = reliance_mentions(doc);
+        let in_mentions: Vec<_> = mentions.iter().map(|m| place(&m.spec_ref)).collect();
+        assert_eq!(in_mentions, want);
+        let refs = &entries(doc)[0].pointers[0].spec_refs;
+        assert_eq!(refs.iter().map(place).collect::<Vec<_>>(), want);
     }
 
     #[test]

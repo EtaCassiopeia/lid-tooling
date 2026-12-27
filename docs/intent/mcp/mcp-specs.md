@@ -61,3 +61,4 @@ prefix: MCP
 - [x] **MCP-074**: If lid_list_specs is filtered by a registered segment that has no specs file, then the server shall return an error result saying so, not an empty list.
 - [x] **MCP-075**: If lid_fix with apply true cannot write a fix, then the server shall return an error result naming that fix and every fix written before it, and saying when the project no longer loads after them.
 - [x] **MCP-076**: The lid_append_to_design_doc tool shall append its content at the end of the design doc, so content that does not start with its own ## heading belongs to the doc's last section.
+- [x] **MCP-077**: The lid_find_spec_references tool shall list every `## Relies on` entry that names the spec ID, itself or within a range, apart from the citations.

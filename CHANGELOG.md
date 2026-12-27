@@ -31,6 +31,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 - lid-lsp: hover, go to definition, find references and rename cover the spec IDs in the `## Relies on` entries of design
   docs, short forms (`-020`) and ranges included. A rename leaves ranges as written.
+- `lidc refs` and `lid_find_spec_references` list the `## Relies on` entries that name a spec, short forms and ranges
+  included, so that you see which nodes rely on it before you change or retire it. In JSON they are in `relied_on_by`,
+  apart from `citations`.
 - A new check, `reliance`, on by default, reads the `## Relies on` entries LID 1.5.0 adds to design docs. It warns when an
   entry names a node, heading or spec ID that does not exist, says neither "pinned" nor "unpinned", or names a pinning
   test that is not there. When the spec is defined under another node, the finding points at it.
@@ -128,7 +131,7 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   is read as decision rows.
 - `lidc init` reports a kept `AGENTS.md` that already has the LID block (a `## LID` or `## Linked-Intent Development`
   heading, as an earlier init wrote it) as "already has the LID block", not "LID block not added".
-- **Breaking for JSON consumers:** `lidc refs --json` prints one `{id, defined, citations}` object per ID, and
+- **Breaking for JSON consumers:** `lidc refs --json` prints one `{id, defined, citations, relied_on_by}` object per ID, and
   `lid_find_spec_references` returns that object for its ID, so an undefined ID and a defined one nothing cites no
   longer both answer `[]`. `lidc specs --segment` and `lid_list_specs` with `segment_id` fail for a registered segment
   with no specs file, as `lidc next-id` does, instead of listing nothing; MCP reports it as `segment 'x' has no specs

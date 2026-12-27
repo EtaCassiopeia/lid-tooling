@@ -96,6 +96,67 @@ fn refs_groups_by_id_and_validates_ids() {
     lidc(&["refs", "AUTH-001", "--kind", "bogus"]).code(2);
 }
 
+// @spec CLI-033
+#[test]
+fn refs_prints_reliance_entries_after_the_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    for (rel, text) in [
+        (
+            "docs/arrows/index.yaml",
+            "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+        ),
+        (
+            "docs/intent/auth/auth-specs.md",
+            "- [ ] **AUTH-001**: a.\n- [ ] **AUTH-002**: b.\n",
+        ),
+        (
+            "docs/intent/billing/billing-design.md",
+            "## Relies on\n\n- One (`auth`; AUTH-001, -002). Unpinned.\n- Gone (`auth`; AUTH-009). Unpinned.\n",
+        ),
+        ("src/a.rs", "// @spec AUTH-001\n"),
+    ] {
+        let path = dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let out = Command::cargo_bin("lidc")
+            .unwrap()
+            .arg("--root")
+            .arg(dir.path())
+            .args(args)
+            .assert()
+            .success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    };
+
+    assert_eq!(
+        run(&["refs", "AUTH-001", "AUTH-002", "AUTH-009"]),
+        "AUTH-001
+  code   src/a.rs:1
+  relies docs/intent/billing/billing-design.md:3  AUTH-001
+AUTH-002
+  no citations
+  relies docs/intent/billing/billing-design.md:3  -002
+AUTH-009  (not defined in any spec file)
+  no citations
+  relies docs/intent/billing/billing-design.md:4  AUTH-009
+"
+    );
+    // `--kind` filters citations, never the entries.
+    assert_eq!(
+        run(&["refs", "AUTH-001", "--kind", "test"]),
+        "AUTH-001
+  no citations
+  relies docs/intent/billing/billing-design.md:3  AUTH-001
+"
+    );
+    let v: Value =
+        serde_json::from_str(&run(&["--json", "refs", "AUTH-001", "--kind", "test"])).unwrap();
+    assert_eq!(v[0]["citations"], serde_json::json!([]));
+    assert_eq!(v[0]["relied_on_by"][0]["written"], "AUTH-001");
+}
+
 #[test]
 fn explain_lists_and_explains_without_a_project() {
     Command::cargo_bin("lidc")
