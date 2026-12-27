@@ -13,6 +13,7 @@
     "cytoscape-dagre": "^3.0.0",
     "dagre": "^0.8.5",
     "esbuild": "^0.28.0",
+    "jsdom": "^31.3.0",
     "typescript": "^5.4.0"
   }
 }

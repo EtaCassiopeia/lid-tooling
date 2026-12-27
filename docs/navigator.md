@@ -82,8 +82,9 @@ sequenceDiagram
 ```
 
 The graph redraws whenever `lid-lsp` reloads the project: after an edit in the Navigator, when you save a file, and
-when another tool changes a watched file, such as an agent working through `lid-mcp`. [Architecture](architecture.md)
-describes the protocol.
+when another tool changes a watched file, such as an agent working through `lid-mcp`. The open side panel redraws too,
+but keeps an open "Add spec" form, the expanded spec list and any text you have not saved. If the project stops loading,
+the panel closes and that text is lost. [Architecture](architecture.md) describes the protocol.
 
 ## When the graph does not appear
 
