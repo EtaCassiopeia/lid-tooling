@@ -167,6 +167,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- `implementing-artifacts` checks paths written on the header line (``**Implementing artifacts**: `src/a.rs` ``), and
+  bullets below a header with text after its colon or with the colon inside the bold. All of these were ignored, so a
+  project with stale ones will start to see errors.
 - `implementing-artifacts` no longer reports files that exist as missing when a bullet is written the way upstream LID
   writes them: with a trailing note (`- AGENTS.md (with CLAUDE.md symlink)`), as a comma list (`- a.njk, b.njk`) or as a
   glob (`- site/src/**`), which must match at least one file.

@@ -245,7 +245,13 @@ mod tests {
 
     /// The messages reported for a spec file with these artifact bullets.
     fn messages_in(root: &Path, bullets: &str) -> Vec<String> {
-        let content = format!("# s\n\n**Implementing artifacts**:\n{bullets}\n");
+        messages_for(root, &format!("\n{bullets}"))
+    }
+
+    /// The messages reported for a spec file whose artifacts header goes on
+    /// with `rest`.
+    fn messages_for(root: &Path, rest: &str) -> Vec<String> {
+        let content = format!("# s\n\n**Implementing artifacts**:{rest}\n");
         let spec_file = crate::parse::markdown::parse_spec_file(&content, &root.join("s-specs.md"));
         let findings =
             ImplementingArtifactsCheck.run(&make_repo(root.to_path_buf(), vec![spec_file]));
@@ -285,6 +291,26 @@ mod tests {
         );
         assert_eq!(messages(&["site/a/b/c.njk"], "- site/**"), [""; 0]);
         assert_eq!(messages(&["other/c.njk"], "- site/**").len(), 1);
+    }
+
+    // @spec CORE-045
+    #[test]
+    fn artifacts_on_the_header_line_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/a.rs"), "").unwrap();
+        assert_eq!(messages_for(dir.path(), " `src/a.rs`, `src/*.rs`"), [""; 0]);
+        assert_eq!(
+            messages_for(
+                dir.path(),
+                " `src/a.rs`, `src/gone.rs`, `t/*.rs`\n- src/b.rs"
+            ),
+            [
+                "`s-specs.md` declares implementing artifact `src/gone.rs` which does not exist",
+                "`s-specs.md` declares implementing artifact `t/*.rs` but no file matches it",
+                "`s-specs.md` declares implementing artifact `src/b.rs` which does not exist",
+            ]
+        );
     }
 
     #[test]

@@ -4,8 +4,6 @@ prefix: STORAGE-REDIS-STORE
 
 # EARS Specs: redis-store
 
-**Implementing artifacts**: `src/redis_store.rs`, `tests/redis_store_test.rs`
-
 ## Behaviour
 
 - [ ] **STORAGE-REDIS-STORE-001**: `RedisStore::new(config)` establishes a connection pool; `get` and `put` fail fast if the pool is exhausted.
