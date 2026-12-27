@@ -34,9 +34,9 @@ export const DOCUMENT_SELECTOR: readonly FileFilter[] = [
     { scheme: 'file', pattern: '**/evals/**/*.{yaml,yml}' },
     // JSON eval files cite specs through `"spec_ids"` arrays.
     { scheme: 'file', language: 'json' },
-    // LID artifact files.
-    { scheme: 'file', pattern: '**/docs/intent/**/*.md' },
-    { scheme: 'file', pattern: '**/docs/arrows/**/*.md' },
+    // Every Markdown file: in a schema 1 project an arrow doc may list a
+    // spec file or design doc anywhere, which no narrower glob can follow.
+    // The server gives lenses and an outline only for the ones that are.
+    { scheme: 'file', pattern: '**/*.md' },
     { scheme: 'file', pattern: '**/docs/arrows/index.yaml' },
-    { scheme: 'file', pattern: '**/docs/high-level-design.md' },
 ];

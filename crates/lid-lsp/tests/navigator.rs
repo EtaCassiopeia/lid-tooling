@@ -461,6 +461,30 @@ fn code_lens_refresh_is_requested_after_reload_when_supported() {
     s.answer_server_request(LENS_REFRESH, seen);
 }
 
+const TOKENS_REFRESH: &str = "workspace/semanticTokens/refresh";
+
+#[test]
+fn highlighting_is_refreshed_when_a_load_finds_a_new_schema_1_spec_file() {
+    let (_dir, root) = flat_project(1, &["docs/specs/auth.md"]);
+    let mut s = Session::start_with(
+        &root,
+        &json!({"workspace": {"semanticTokens": {"refreshSupport": true}}}),
+    );
+    // A reload that finds the same spec files asks for nothing.
+    let seen = s.graph_changed_count();
+    let arrow = root.join("docs/arrows/auth.md");
+    fs::write(&arrow, "# auth\n").unwrap();
+    s.watched(&arrow);
+    s.wait_graph_changed(seen);
+    s.graph();
+    assert_eq!(s.server_request_count(TOKENS_REFRESH), 0);
+
+    let new = root.join("docs/specs/new.md");
+    fs::write(&new, "- [ ] **NEW-001**: a.\n").unwrap();
+    s.watched(&new);
+    s.answer_server_request(TOKENS_REFRESH, 0);
+}
+
 #[test]
 fn code_lens_refresh_is_not_requested_without_client_support() {
     let p = Project::new();
@@ -788,4 +812,167 @@ fn document_symbols_for_other_markdown_are_null_not_empty() {
     );
     assert!(resp["error"].is_null(), "{resp}");
     assert!(resp["result"].is_null(), "{resp}");
+}
+
+/// The spec files of [`flat_project`], the last one known only from an arrow
+/// doc's `### EARS` list, each with its next free ID.
+const FLAT_SPEC_FILES: [(&str, &str); 3] = [
+    ("docs/specs/auth.md", "AUTH-002"),
+    ("docs/specs/ctl-specs.md", "CTL-002"),
+    ("docs/other/extra.md", "EXTRA-002"),
+];
+
+const FLAT_RELIES: &str = "# auth\n\n## Relies on\n\n- a (`auth`; EXTRA-001). Unpinned.\n";
+
+/// A project with one spec line in each of `files`. In schema 1 its arrow
+/// doc lists `docs/other/extra.md`.
+fn flat_project(schema: u8, files: &[&str]) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "docs/arrows/index.yaml",
+        &format!(
+            "schema_version: {schema}\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n"
+        ),
+    );
+    write(
+        "docs/arrows/auth.md",
+        "# auth\n\n## References\n\n### EARS\n- docs/other/extra.md\n",
+    );
+    write("docs/llds/auth.md", FLAT_RELIES);
+    for rel in files {
+        write(rel, &spec_line(rel));
+    }
+    (dir, root)
+}
+
+/// `- [x] **AUTH-001**: a.` for `docs/specs/auth.md`.
+fn spec_line(rel: &str) -> String {
+    let stem = Path::new(rel).file_stem().unwrap().to_str().unwrap();
+    let prefix = stem.trim_end_matches("-specs").to_uppercase();
+    format!("- [x] **{prefix}-001**: a.\n")
+}
+
+fn has_tokens(response: &Value) -> bool {
+    let data = response["result"]["data"].as_array();
+    data.is_some_and(|d| !d.is_empty())
+}
+
+// @spec CORE-051
+#[test]
+fn every_spec_file_of_a_schema_1_project_gets_the_spec_file_features() {
+    let files = FLAT_SPEC_FILES.map(|(rel, _)| rel);
+    let (_dir, root) = flat_project(1, &files);
+    let mut s = Session::start(&root);
+    for (rel, next) in FLAT_SPEC_FILES {
+        let path = root.join(rel);
+        let doc = json!({"textDocument": {"uri": uri(&path)}});
+        open(
+            &mut s,
+            &path,
+            "markdown",
+            &format!("{}- [ ] **\n", spec_line(rel)),
+        );
+        let lenses = s.request("textDocument/codeLens", &doc);
+        assert_eq!(
+            lenses["result"].as_array().map(Vec::len),
+            Some(1),
+            "{rel}: {lenses}"
+        );
+        let outline = s.request("textDocument/documentSymbol", &doc);
+        assert_eq!(
+            outline["result"].as_array().map(Vec::len),
+            Some(1),
+            "{rel}: {outline}"
+        );
+        let full = s.request("textDocument/semanticTokens/full", &doc);
+        assert!(has_tokens(&full), "{rel}: {full}");
+        let mut lines = doc.clone();
+        lines["range"] =
+            json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 9}});
+        let range = s.request("textDocument/semanticTokens/range", &lines);
+        assert!(has_tokens(&range), "{rel}: {range}");
+        let mut at = doc.clone();
+        at["position"] = json!({"line": 1, "character": 8});
+        let completion = s.request("textDocument/completion", &at);
+        let items = completion["result"].to_string();
+        assert!(items.contains(next), "{rel}: {items}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_schema_1_spec_file_opened_through_a_symlink_is_a_spec_file() {
+    let rel = "docs/specs/auth.md";
+    let (dir, root) = flat_project(1, &[rel]);
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let mut s = Session::start(&alias);
+    let path = alias.join(rel);
+    open(&mut s, &path, "markdown", &spec_line(rel));
+    let lenses = s.request(
+        "textDocument/codeLens",
+        &json!({"textDocument": {"uri": uri(&path)}}),
+    );
+    assert_eq!(
+        lenses["result"].as_array().map(Vec::len),
+        Some(1),
+        "{lenses}"
+    );
+}
+
+#[test]
+fn a_spec_id_a_schema_1_design_doc_relies_on_has_a_hover() {
+    let (_dir, root) = flat_project(1, &["docs/other/extra.md"]);
+    let mut s = Session::start(&root);
+    let lld = root.join("docs/llds/auth.md");
+    open(&mut s, &lld, "markdown", FLAT_RELIES);
+    let hover = s.request(
+        "textDocument/hover",
+        &json!({"textDocument": {"uri": uri(&lld)}, "position": {"line": 4, "character": 14}}),
+    );
+    assert!(hover["result"].to_string().contains("EXTRA-001"), "{hover}");
+}
+
+// @spec CORE-051
+#[test]
+fn markdown_the_project_does_not_load_as_specs_gets_no_spec_features() {
+    for (schema, rel) in [
+        (1, "docs/specs/README.md"),
+        (1, "docs/specs/_draft.md"),
+        (1, "docs/notes.md"),
+        (2, "docs/specs/auth.md"),
+    ] {
+        let (_dir, root) = flat_project(schema, &[rel]);
+        let mut s = Session::start(&root);
+        // The project loads: a failed load would give no lenses either.
+        assert_eq!(status_of(&s.graph(), "auth"), "MAPPED");
+        let path = root.join(rel);
+        open(&mut s, &path, "markdown", "- [x] **AUTH-001**: a.\n");
+        for method in ["textDocument/codeLens", "textDocument/documentSymbol"] {
+            let resp = s.request(method, &json!({"textDocument": {"uri": uri(&path)}}));
+            assert!(resp["error"].is_null(), "{rel} {method}: {resp}");
+            assert!(resp["result"].is_null(), "{rel} {method}: {resp}");
+        }
+    }
+}
+
+#[test]
+fn a_file_named_as_specs_is_highlighted_while_the_index_does_not_load() {
+    let rel = "docs/specs/ctl-specs.md";
+    let (_dir, root) = flat_project(1, &[rel]);
+    fs::write(root.join("docs/arrows/index.yaml"), "arrows: [\n").unwrap();
+    let mut s = Session::start_at(Some(&root));
+    let path = root.join(rel);
+    open(&mut s, &path, "markdown", &spec_line(rel));
+    let tokens = s.request(
+        "textDocument/semanticTokens/full",
+        &json!({"textDocument": {"uri": uri(&path)}}),
+    );
+    assert!(has_tokens(&tokens), "{tokens}");
 }

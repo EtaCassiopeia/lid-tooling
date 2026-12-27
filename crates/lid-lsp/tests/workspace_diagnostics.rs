@@ -1125,3 +1125,74 @@ fn the_settings_baseline_file_is_watched() {
         "a baseline rewritten by `lidc check --write-baseline` is not watched: {globs:?}"
     );
 }
+
+// @spec CORE-052
+#[test]
+fn an_open_schema_1_spec_file_keeps_its_findings_whatever_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    for (rel, text) in [
+        (
+            "docs/arrows/index.yaml",
+            "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+        ),
+        (
+            "docs/arrows/auth.md",
+            "# auth\n\n## References\n\n### EARS\n- docs/specs/auth.md\n- docs/other/extra.md\n",
+        ),
+        ("docs/specs/auth.md", "- [x] **AUTH-001**: a.\n"),
+        ("docs/other/extra.md", "- [x] **EXTRA-001**: a.\n"),
+        ("src/a.rs", "// @spec AUTH-001, EXTRA-001\n"),
+    ] {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    // The buffer's finding covers the ID; the full check's the whole line.
+    let on_the_id = |code: &'static str| {
+        move |diags: &[Value]| {
+            diags
+                .iter()
+                .any(|d| d["code"] == code && d["range"]["start"]["character"] == 8)
+        }
+    };
+    for (rel, id) in [
+        ("docs/specs/auth.md", "AUTH-001"),
+        ("docs/other/extra.md", "EXTRA-001"),
+    ] {
+        let path = root.join(rel);
+        let mut s = Session::start(&root);
+        s.wait_publish(&path, "the full check's finding", has("coverage"));
+        s.notify(
+            "textDocument/didOpen",
+            &json!({"textDocument": {"uri": uri(&path), "languageId": "markdown", "version": 1,
+                "text": format!("- [x] **{id}**: a.\n")}}),
+        );
+        let diags = s.wait_publish(&path, "the buffer's finding", on_the_id("coverage"));
+        assert_eq!(codes(&diags), ["coverage"], "{diags:?}");
+        s.notify(
+            "textDocument/didChange",
+            &json!({"textDocument": {"uri": uri(&path), "version": 2},
+                "contentChanges": [{"text": format!("- [ ] **{id}**: a.\n")}]}),
+        );
+        let diags = s.wait_publish(
+            &path,
+            "the cited open spec",
+            on_the_id("spec-status-counts"),
+        );
+        assert_eq!(codes(&diags), ["spec-status-counts"], "{diags:?}");
+    }
+}
+
+#[test]
+fn a_new_file_named_as_specs_is_checked_before_it_is_saved() {
+    let (_dir, root) = repo_with_problems();
+    let path = root.join("docs/intent/new/new-specs.md");
+    let mut s = Session::start(&root);
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {"uri": uri(&path), "languageId": "markdown", "version": 1,
+            "text": "- [x] **NEW-001**: a.\n"}}),
+    );
+    s.wait_publish(&path, "the uncovered spec", has("coverage"));
+}

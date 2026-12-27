@@ -150,6 +150,14 @@ impl LidRepo {
             .any(|f| f.specs.iter().any(|s| s.id == *id))
     }
 
+    /// Whether the project loaded the file at the absolute `path` as a spec
+    /// file. In a schema-1 project the name alone does not tell: it loads the
+    /// Markdown files under `docs/specs/` and those an arrow doc lists.
+    #[must_use]
+    pub fn is_spec_file(&self, path: &Path) -> bool {
+        self.specs.iter().any(|f| self.absolute(&f.path) == path)
+    }
+
     /// The spec lines `query` selects, in file order.
     ///
     /// # Errors

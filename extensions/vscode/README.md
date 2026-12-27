@@ -25,7 +25,7 @@ The language server (`lid-lsp`) is bundled inside the extension — nothing else
 | **Find References** | `Shift+F12` on a spec definition — list every citation |
 | **Rename** | `F2` on a spec ID — atomically renames across the spec file and all `@spec` citations |
 | **Workspace symbols** | `Cmd+T` / `Ctrl+T` — find any spec by ID |
-| **Completion** | Type `@spec ` — autocomplete from all known spec IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix, honouring its `next:` high-water mark. In an arrow doc, a `### ` heading under `## References` offers `HLD`, `LLD`, `EARS`, `Tests` and `Code` |
+| **Completion** | Type `@spec ` — autocomplete from all known spec IDs. In a spec file, type `- [ ] **` — offers the next free spec ID for the file's prefix, honouring its `next:` high-water mark. In an arrow doc, a `### ` heading under `## References` offers `HLD`, `LLD`, `EARS`, `Tests` and `Code` |
 | **Eval files** | Hover, go to definition, find references and rename also work on the IDs in a JSON eval file's `spec_ids` list |
 | **Design docs** | The same four work on the IDs in a design doc's `## Relies on` entries. Rename leaves ranges as written |
 | **Diagnostics** | Every `lidc check` finding, on its file whether open or not, so the problem list matches `lidc check`: index typos and cycles, broken arrow-doc references, orphans, ID and prefix problems, decision-doc problems. Open files are checked as you type for unknown `@spec` references, uncovered specs and status drift. A file that stops the repo loading (say, `index.yaml` no longer parses) shows one `load` error |

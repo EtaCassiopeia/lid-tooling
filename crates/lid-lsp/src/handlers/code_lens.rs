@@ -1,6 +1,6 @@
 //! `textDocument/codeLens`: citation counts above each spec line.
 //!
-//! Each spec line in a `*-specs.md` buffer gets a lens on its ID such as
+//! Each spec line in a spec file buffer gets a lens on its ID such as
 //! `3 citations · 1 test`, or `no citations`. Only code and test citations
 //! count, as in `lidc check` coverage, so a spec mentioned only in prose
 //! reads as uncovered. Clicking the lens opens exactly those citations

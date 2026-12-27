@@ -11,6 +11,11 @@ describe('DOCUMENT_SELECTOR', () => {
         expect(DOCUMENT_SELECTOR).toContainEqual({ scheme: 'file', language: 'json' });
     });
 
+    // An arrow doc may list a spec file or design doc anywhere.
+    test('sends every Markdown file to the server', () => {
+        expect(DOCUMENT_SELECTOR).toContainEqual({ scheme: 'file', pattern: '**/*.md' });
+    });
+
     // lid-lsp counts YAML under an `evals` directory as tests.
     test('sends YAML eval cases to the server', () => {
         expect(DOCUMENT_SELECTOR).toContainEqual({

@@ -9,7 +9,7 @@
 //!   read as one (`find_dropped_citations`): an `@spec` hidden by a stray
 //!   backtick, a `spec_ids` entry that is not a valid ID or not a string.
 //!
-//! * `diagnostics_for_spec_buffer` — `*-specs.md` files. Flags coverage
+//! * `diagnostics_for_spec_buffer` — spec files. Flags coverage
 //!   gaps (`[x]` spec with no citation in a test) and status
 //!   mismatches (`[ ]`/`[D]` spec that already has citations).
 //!
@@ -129,8 +129,7 @@ pub fn diagnostics_for_buffer(repo: &LidRepo, path: &Path, text: &str) -> Vec<Di
     diagnostics
 }
 
-/// Compute diagnostics for the buffer `text` of the spec file (`*-specs.md`)
-/// at `path`.
+/// Compute diagnostics for the buffer `text` of the spec file at `path`.
 ///
 /// Scans for spec lines (`- [x] **ID**: …`) and flags two mismatches, as
 /// `lid-core`'s checks do:

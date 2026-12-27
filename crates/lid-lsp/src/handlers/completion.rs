@@ -12,10 +12,10 @@
 //!    `Tests`, `Code`). Client-side prefix filtering applies.
 //!
 //! 3. **New spec line** — triggers after `- [ ] **` (or `[x]`, `[D]`) in a
-//!    `docs/intent/**/*-specs.md` file with nothing but `**` or `**:` after
-//!    the cursor; offers the next free ID for the file's prefix, numbered
-//!    over the whole project and the unsaved buffer, as
-//!    `ID**: The system shall `.
+//!    spec file, loaded or a new `docs/intent/**/*-specs.md`, with nothing
+//!    but `**` or `**:` after the cursor; offers the next free ID for the
+//!    file's prefix, numbered over the whole project and the unsaved
+//!    buffer, as `ID**: The system shall `.
 //!
 //! Outside these contexts the handler returns `None` so the editor falls
 //! back to its default completion source.
@@ -128,18 +128,19 @@ fn at_spec_prefix(prefix_line: &str) -> Option<&str> {
     Some(trailing)
 }
 
-/// The path of `uri` when it is a spec file: `<root>/docs/intent/**/*-specs.md`.
+/// The path of `uri` when it is a spec file: one the project loaded, or
+/// `<root>/docs/intent/**/*-specs.md`, which may be too new for that.
 fn specs_file_path(repo: &LidRepo, uri: &str) -> Option<std::path::PathBuf> {
     let path = Url::parse(uri).ok()?.to_file_path().ok()?;
     // `repo.root` is canonical; the client may spell the path through a
     // symlink (`/tmp` vs `/private/tmp` on macOS).
     let path = std::fs::canonicalize(&path).unwrap_or(path);
-    let is_specs = path.starts_with(repo.root.join("docs").join("intent"))
+    let named_as_specs = path.starts_with(repo.root.join("docs").join("intent"))
         && path
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.ends_with("-specs.md"));
-    is_specs.then_some(path)
+    (named_as_specs || repo.is_spec_file(&path)).then_some(path)
 }
 
 /// When the cursor sits where a new spec line's ID goes, the byte offset

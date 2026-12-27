@@ -175,6 +175,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - `implementing-artifacts` checks paths written on the header line (``**Implementing artifacts**: `src/a.rs` ``), and
   bullets below a header with text after its colon or with the colon inside the bold. All of these were ignored, so a
   project with stale ones will start to see errors.
+- Editors: the spec files of a schema 1 project that are not named `*-specs.md` get their citation counts, outline,
+  highlighting and next-ID completion, and keep their `coverage` and `spec-status-counts` warnings while open. The
+  warnings used to disappear when you opened such a file. VS Code now sends every Markdown file to `lid-lsp`, as IntelliJ
+  does, so `docs/specs/` and `docs/llds/` are covered.
 - Intent Navigator: a refresh no longer closes the open "Add spec" form, collapses the spec list or discards unsaved text
   in the side panel, in VS Code, IntelliJ and Orca. Any change to the project redrew the panel from scratch, even one made
   by another tool while you were typing.
