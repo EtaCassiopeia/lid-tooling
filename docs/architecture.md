@@ -92,7 +92,8 @@ so they do not hold up the async workers serving other requests.
 
 **Language features.** Hover, go-to-definition, find references, rename, completion, workspace symbols, code lenses
 with citation counts, quick fixes, document links, outline symbols and semantic highlighting all work on spec IDs, in
-specs, in `@spec` comments and in JSON `spec_ids`.
+specs, in `@spec` comments and in JSON `spec_ids`. The first four also cover the IDs in the `## Relies on` entries of
+design docs, which are not citations: they count neither as code nor as tests of a spec.
 
 **The Navigator protocol.** On top of LSP, `lid-lsp` serves the Intent Navigator. A server that supports it
 advertises `capabilities.experimental.lidNavigator.version = 1`.

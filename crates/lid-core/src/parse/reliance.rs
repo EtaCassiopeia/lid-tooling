@@ -9,12 +9,16 @@
 //!
 //! Only what matches that shape is read. Anything else is left out rather
 //! than guessed at, so that a loosely written entry is never misreported.
+//!
+//! Text that is not part of a list is blanked, never cut out, so that every
+//! offset into an entry leads back to its place in the file.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use regex::Regex;
+use regex::{Captures, Match, Regex};
 
 use super::markdown::hidden_lines;
 use crate::model::{Pin, RelianceEntry, ReliancePointer, SpecId, SpecRef};
@@ -97,21 +101,92 @@ static STATES_PIN: LazyLock<Regex> =
 #[allow(clippy::expect_used)] // constant pattern; compilation is infallible
 static NONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\W*None\b").expect("none regex"));
 
+/// A spec ID, or a range of them, written in the spec ID list of a
+/// `## Relies on` pointer, and its place in the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelianceMention {
+    pub spec_ref: SpecRef,
+    /// The first ID as written, without backticks.
+    pub first: Span,
+    /// The end of a range, which may be only a number.
+    pub end: Option<Span>,
+    /// Whether the first ID is only a number, `-020`, that takes its prefix
+    /// from the mention before it.
+    pub short: bool,
+}
+
+/// A place within one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    /// 0-based.
+    pub line: usize,
+    pub bytes: Range<usize>,
+}
+
 /// The entries of every `## Relies on` section in `content`: its top-level
 /// bullets that name something in parentheses, each with its continuation
 /// lines. Other bullets, such as `- None.`, state no reliance.
 pub(super) fn entries(content: &str) -> Vec<RelianceEntry> {
-    bullets(content)
-        .into_iter()
-        .filter_map(|(line, text)| entry(line, text))
-        .collect()
+    bullets(content).into_iter().filter_map(entry).collect()
 }
 
-/// Each top-level bullet of the section as its 1-based line and joined text.
-fn bullets(content: &str) -> Vec<(usize, String)> {
+/// Every spec ID and range in the pointers of [`entries`], in source order.
+#[must_use]
+pub fn reliance_mentions(content: &str) -> Vec<RelianceMention> {
+    let mut out = Vec::new();
+    for bullet in bullets(content) {
+        for pointer in parentheticals(&bullet.text)
+            .into_iter()
+            .flat_map(|group| group_pointers(&bullet.text, group))
+        {
+            out.extend(pointer.items.into_iter().map(|item| RelianceMention {
+                first: bullet.span(&item.first),
+                end: item.end.map(|end| bullet.span(&end)),
+                short: item.short,
+                spec_ref: item.spec_ref,
+            }));
+        }
+    }
+    out
+}
+
+/// A top-level bullet with its continuation lines.
+struct Bullet {
+    /// 0-based.
+    line: usize,
+    /// Its lines, trimmed and joined with spaces.
+    text: String,
+    lines: Vec<JoinedLine>,
+}
+
+/// Where a line of a [`Bullet`] is in its text and in the file.
+struct JoinedLine {
+    at: usize,
+    line: usize,
+    /// The bytes trimmed from the line's start.
+    indent: usize,
+}
+
+impl Bullet {
+    /// The place in the file of `range` of the text, which must not cross
+    /// lines.
+    fn span(&self, range: &Range<usize>) -> Span {
+        let after = self.lines.partition_point(|l| l.at <= range.start);
+        let of = &self.lines[after.saturating_sub(1)];
+        let byte = |offset: usize| offset - of.at + of.indent;
+        Span {
+            line: of.line,
+            bytes: byte(range.start)..byte(range.end),
+        }
+    }
+}
+
+/// Each top-level bullet of the section.
+fn bullets(content: &str) -> Vec<Bullet> {
+    let content = super::strip_bom(content);
     let hidden = hidden_lines(content);
     let headings = headings(content);
-    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut out: Vec<Bullet> = Vec::new();
     let mut in_section = false;
     // The indent of the bullet being read.
     let mut bullet: Option<usize> = None;
@@ -142,12 +217,25 @@ fn bullets(content: &str) -> Vec<(usize, String)> {
         let top_level = bullet.map_or(indent <= 3, |of| indent < of + 2);
         let item = ["- ", "* ", "+ "].iter().find_map(|m| text.strip_prefix(m));
         if let (true, Some(item)) = (top_level, item) {
-            out.push((idx + 1, item.trim().to_owned()));
+            out.push(Bullet {
+                line: idx,
+                text: item.trim().to_owned(),
+                lines: vec![JoinedLine {
+                    at: 0,
+                    line: idx,
+                    indent: line.len() - item.trim_start().len(),
+                }],
+            });
             bullet = Some(indent);
         } else if bullet.is_some() && (line.starts_with([' ', '\t']) || !after_blank) {
-            if let Some((_, joined)) = out.last_mut() {
-                joined.push(' ');
-                joined.push_str(line.trim());
+            if let Some(joined) = out.last_mut() {
+                joined.text.push(' ');
+                joined.lines.push(JoinedLine {
+                    at: joined.text.len(),
+                    line: idx,
+                    indent: line.len() - line.trim_start().len(),
+                });
+                joined.text.push_str(line.trim());
             }
         } else {
             bullet = None;
@@ -191,17 +279,22 @@ fn headings(content: &str) -> BTreeMap<usize, Heading> {
     out
 }
 
-fn entry(line: usize, text: String) -> Option<RelianceEntry> {
+fn entry(bullet: Bullet) -> Option<RelianceEntry> {
+    let text = bullet.text;
     let mut pointers = Vec::new();
     // The entry's own words: a heading may be named "pinned".
     let mut prose = text.clone();
     let groups = parentheticals(&text);
     for group in &groups {
-        let found = group_pointers(group);
+        let found = group_pointers(&text, group.clone());
         if !found.is_empty() {
-            prose = prose.replacen(group, &take_headings(group).1, 1);
+            prose.replace_range(group.clone(), &take_headings(&text[group.clone()]).1);
         }
-        pointers.extend(found);
+        pointers.extend(found.into_iter().map(|p| ReliancePointer {
+            owner: p.owner,
+            headings: p.headings,
+            spec_refs: p.items.into_iter().map(|i| i.spec_ref).collect(),
+        }));
     }
     if groups.is_empty() || (pointers.is_empty() && NONE.is_match(&text)) {
         return None;
@@ -223,7 +316,7 @@ fn entry(line: usize, text: String) -> Option<RelianceEntry> {
         .collect();
     let states_pin = !pins.is_empty() || STATES_PIN.is_match(&CODE_SPAN.replace_all(&prose, ""));
     Some(RelianceEntry {
-        line,
+        line: bullet.line + 1,
         text,
         pointers,
         pins,
@@ -233,7 +326,7 @@ fn entry(line: usize, text: String) -> Option<RelianceEntry> {
 
 /// The inside of each outermost balanced `(…)` in `text`. Parentheses in
 /// code spans and link targets do not count.
-fn parentheticals(text: &str) -> Vec<&str> {
+fn parentheticals(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut in_code = false;
     let mut depth = 0_usize;
@@ -250,7 +343,7 @@ fn parentheticals(text: &str) -> Vec<&str> {
             ')' if !in_code && depth > 0 => {
                 depth -= 1;
                 if depth == 0 && !text[..start - 1].ends_with(']') {
-                    out.push(&text[start..i]);
+                    out.push(start..i);
                 }
             }
             _ => {}
@@ -259,52 +352,70 @@ fn parentheticals(text: &str) -> Vec<&str> {
     out
 }
 
-/// The pointers in one parenthetical, usually a single one.
-fn group_pointers(inner: &str) -> Vec<ReliancePointer> {
+/// A [`ReliancePointer`] whose spec IDs still have their place.
+struct Pointer {
+    owner: String,
+    headings: Vec<String>,
+    items: Vec<Item>,
+}
+
+/// One item of a pointer's spec ID list, with offsets into the entry's text.
+struct Item {
+    spec_ref: SpecRef,
+    first: Range<usize>,
+    end: Option<Range<usize>>,
+    short: bool,
+}
+
+/// The pointers in one parenthetical of `text`, usually a single one.
+fn group_pointers(text: &str, group: Range<usize>) -> Vec<Pointer> {
     let mut out = Vec::new();
-    let mut start = 0;
+    let mut start = group.start;
     for next in NEXT_OWNER
-        .captures_iter(inner)
+        .captures_iter(&text[group.clone()])
         .filter_map(|c| c.name("comma").or_else(|| c.name("semicolon")))
     {
-        let one = inner[start..next.start()].trim_end();
-        out.extend(pointer(one.trim_end_matches([',', ';'])));
-        start = next.start();
+        let next = group.start + next.start();
+        let one = text[start..next].trim_end();
+        out.extend(pointer(one.trim_end_matches([',', ';']), start));
+        start = next;
     }
-    out.extend(pointer(&inner[start..]));
+    out.extend(pointer(&text[start..group.end], start));
     out
 }
 
-/// Read `` `owner` § Heading; ABC-001 ``. `None` when the text does not
-/// start with a code span that a heading or a spec ID follows: it names an
-/// owner outside the project, or is an aside.
-fn pointer(inner: &str) -> Option<ReliancePointer> {
+/// Read `` `owner` § Heading; ABC-001 ``, found at offset `at`. `None` when
+/// the text does not start with a code span that a heading or a spec ID
+/// follows: it names an owner outside the project, or is an aside.
+fn pointer(inner: &str, at: usize) -> Option<Pointer> {
     let (owner, rest) = inner.trim_start().strip_prefix('`')?.split_once('`')?;
     let rest = rest.trim_start();
     if !rest.starts_with(['§', ',', ';']) {
         return None;
     }
     let (headings, others) = take_headings(rest);
-    let spec_refs = spec_refs(&others);
-    if headings.is_empty() && spec_refs.is_empty() {
+    let items = items(&others, at + inner.len() - rest.len());
+    if headings.is_empty() && items.is_empty() {
         return None;
     }
-    Some(ReliancePointer {
+    Some(Pointer {
         owner: owner.trim().to_owned(),
         headings,
-        spec_refs,
+        items,
     })
 }
 
-/// The headings `text` names after `§`, and what is left without them.
+/// The headings `text` names after `§`, and what is left with each of them
+/// blanked to a separator of the same length.
 fn take_headings(text: &str) -> (Vec<String>, String) {
     let mut headings = Vec::new();
     let mut others = String::new();
     let mut tail = text;
     while let Some((before, after)) = tail.split_once('§') {
         others.push_str(before);
-        others.push(';');
         let end = HEADING_END.find(after).map_or(after.len(), |m| m.start());
+        others.push(';');
+        blank(&mut others, '§'.len_utf8() - 1 + end);
         let mut heading = after[..end].trim();
         // Emphasis around the whole heading; the doc's text has none.
         while let Some(inner) = heading.strip_prefix('*').and_then(|h| h.strip_suffix('*')) {
@@ -325,38 +436,83 @@ pub(super) fn heading_key(text: &str) -> String {
     text.replace('`', "").trim().to_owned()
 }
 
-/// The items of the list `text` that are spec IDs or ranges of them.
-fn spec_refs(text: &str) -> Vec<SpecRef> {
+/// Append `len` spaces to `out`.
+fn blank(out: &mut String, len: usize) {
+    out.extend(std::iter::repeat_n(' ', len));
+}
+
+/// The items of the list `text`, found at offset `at`, that are spec IDs or
+/// ranges of them.
+fn items(text: &str, at: usize) -> Vec<Item> {
+    let list = ASIDE.replace_all(text, |c: &Captures| " ".repeat(c[0].len()));
     let mut out = Vec::new();
     let mut last_prefix: Option<String> = None;
-    for item in LIST_SEPARATOR.split(&ASIDE.replace_all(text, "")) {
-        let Some(c) = SPEC_REF.captures(item.trim()) else {
+    let mut next_start = 0;
+    let separators = LIST_SEPARATOR
+        .find_iter(&list)
+        .map(|m| m.range())
+        .chain(std::iter::once(list.len()..list.len()));
+    for separator in separators {
+        let item = list[next_start..separator.start].trim_start();
+        let item_at = at + separator.start - item.len();
+        next_start = separator.end;
+        let Some(c) = SPEC_REF.captures(item.trim_end()) else {
             continue;
         };
-        let first = if let Some(id) = c.name("id") {
-            id.as_str().to_owned()
+        let place = |m: Match| item_at + m.start()..item_at + m.end();
+        let (first, written_at) = if let Some(id) = c.name("id") {
+            (id.as_str().to_owned(), place(id))
         } else if let (Some(prefix), Some(short)) = (&last_prefix, c.name("short")) {
-            format!("{prefix}-{}", short.as_str())
+            let number = place(short);
+            // The `-` before the number is part of the short form.
+            (
+                format!("{prefix}-{}", short.as_str()),
+                number.start - 1..number.end,
+            )
         } else {
             continue;
         };
-        // The ID pattern takes `A-001-003` whole; it may be a range.
-        let (written, first, end) = match (c.name("end"), split_hyphen_range(&first)) {
-            (Some(end), _) => (None, first, Some(end.as_str().to_owned())),
-            (None, Some((start, end))) => (Some(first), start, Some(end)),
+        // The ID pattern takes `A-001-003` whole; it may be a range. A short
+        // form is one number, so it is one ID even after `A-10-5`.
+        let whole = c.name("id").and_then(|_| split_hyphen_range(&first));
+        let (literal, first, end) = match (c.name("end"), whole) {
+            (Some(end), _) => (None, first, Some((end.as_str().to_owned(), place(end)))),
+            (None, Some((start, end))) => {
+                let end_at = written_at.end - end.len()..written_at.end;
+                (Some(first), start, Some((end, end_at)))
+            }
             (None, None) => (None, first, None),
+        };
+        let first_at = match (&literal, &end) {
+            (Some(_), Some((_, end_at))) => written_at.start..end_at.start - 1,
+            _ => written_at,
         };
         let Ok(first_id) = SpecId::parse(&first) else {
             continue;
         };
         last_prefix = first_id.prefix().map(str::to_owned);
+        let (end, end_at) = end.unzip();
         let ids = end.map_or_else(|| vec![first_id.clone()], |end| range(&first_id, &end));
-        out.push(SpecRef {
-            literal: written.and_then(|w| SpecId::parse(&w).ok()),
-            ids,
+        out.push(Item {
+            spec_ref: SpecRef {
+                literal: literal.and_then(|w| SpecId::parse(&w).ok()),
+                ids,
+            },
+            first: first_at,
+            end: end_at,
+            short: c.name("short").is_some(),
         });
     }
     out
+}
+
+/// The prefix a short form written after `id` takes. `A-001-003` is read as a
+/// range there, so it hands on `A`.
+#[must_use]
+pub fn short_form_prefix(id: &SpecId) -> Option<String> {
+    let range = split_hyphen_range(id.as_str());
+    let first = range.map_or_else(|| Some(id.clone()), |(first, _)| SpecId::parse(&first).ok())?;
+    first.prefix().map(str::to_owned)
 }
 
 /// `A-001-003` as `A-001` and `003`, when its last two groups are numbers of
@@ -742,6 +898,127 @@ Prose (`e` § F).
                 expected("billing", &["B"], &["BILL-001"]),
             ]
         );
+    }
+
+    /// What each mention's spans cover in `content`, and the IDs it names.
+    fn mentioned(content: &str) -> Vec<(String, Option<String>, Vec<String>)> {
+        let lines: Vec<&str> = content.lines().collect();
+        let text = |span: &Span| lines[span.line][span.bytes.clone()].to_owned();
+        reliance_mentions(content)
+            .iter()
+            .map(|m| {
+                let ids = m.spec_ref.ids.iter().map(ToString::to_string).collect();
+                (text(&m.first), m.end.as_ref().map(text), ids)
+            })
+            .collect()
+    }
+
+    fn mention(
+        first: &str,
+        end: Option<&str>,
+        ids: &[&str],
+    ) -> (String, Option<String>, Vec<String>) {
+        (
+            first.to_owned(),
+            end.map(str::to_owned),
+            ids.iter().map(|s| (*s).to_owned()).collect(),
+        )
+    }
+
+    // @spec CORE-046
+    #[test]
+    fn every_mention_leads_back_to_its_text_in_the_file() {
+        let doc = "# é
+
+## Relies on
+
+- Ünicode (`a` § Sessions – café, *Aside AUTH-900*; AUTH-001 (see ISO-8601), `AUTH-002`,
+  -020, and AUTH-030–032;
+\tAUTH-040–AUTH-042 or -050-052). Unpinned.
+* two (`b`, B-1; `c` § D, C-2), more (`d` § E; D-3 –
+  5).
+";
+        let want = [
+            mention("AUTH-001", None, &["AUTH-001"]),
+            mention("AUTH-002", None, &["AUTH-002"]),
+            mention("-020", None, &["AUTH-020"]),
+            mention(
+                "AUTH-030",
+                Some("032"),
+                &["AUTH-030", "AUTH-031", "AUTH-032"],
+            ),
+            mention(
+                "AUTH-040",
+                Some("AUTH-042"),
+                &["AUTH-040", "AUTH-041", "AUTH-042"],
+            ),
+            mention("-050", Some("052"), &["AUTH-050", "AUTH-051", "AUTH-052"]),
+            mention("B-1", None, &["B-1"]),
+            mention("C-2", None, &["C-2"]),
+            mention("D-3", Some("5"), &["D-3", "D-4", "D-5"]),
+        ];
+        assert_eq!(mentioned(doc), want);
+        assert_eq!(mentioned(&doc.replace('\n', "\r\n")), want);
+
+        let mentions = reliance_mentions(doc);
+        let lines: Vec<usize> = mentions.iter().map(|m| m.first.line).collect();
+        assert_eq!(lines, [4, 4, 5, 5, 6, 6, 7, 7, 7]);
+        assert_eq!(mentions[8].end.as_ref().unwrap().line, 8);
+        let short: Vec<bool> = mentions.iter().map(|m| m.short).collect();
+        assert_eq!(
+            short,
+            [false, false, true, false, false, true, false, false, false]
+        );
+    }
+
+    #[test]
+    fn a_hyphenated_mention_keeps_both_readings() {
+        let doc = "## Relies on\n\n- a (`a`; SITE-10-12). Unpinned.\n";
+        assert_eq!(
+            mentioned(doc),
+            [mention(
+                "SITE-10",
+                Some("12"),
+                &["SITE-10", "SITE-11", "SITE-12"]
+            )]
+        );
+        let literal = &reliance_mentions(doc)[0].spec_ref.literal;
+        assert_eq!(literal.as_ref().unwrap().as_str(), "SITE-10-12");
+    }
+
+    #[test]
+    fn a_short_form_after_a_numbered_prefix_is_one_id() {
+        let doc = "## Relies on\n\n- a (`a`; A-10-5, -12, -13). Unpinned.\n";
+        assert_eq!(
+            mentioned(doc),
+            [
+                mention("A-10-5", None, &["A-10-5"]),
+                mention("-12", None, &["A-10-12"]),
+                mention("-13", None, &["A-10-13"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_moves_no_mention() {
+        let doc = "\u{feff}## Relies on\n- a (`a`; AUTH-001). Unpinned.\n";
+        assert_eq!(mentioned(doc), [mention("AUTH-001", None, &["AUTH-001"])]);
+        assert_eq!(entries(doc).len(), 1);
+    }
+
+    // @spec CORE-050
+    #[test]
+    fn an_id_outside_a_pointers_list_is_not_a_mention() {
+        for text in [
+            "## Design\n\n- a (`a`; AUTH-001).\n",
+            "## Relies on\n\nProse (`a`; AUTH-001).\n",
+            "## Relies on\n\n- The AUTH-001 rule (AUTH-001). Unpinned: see AUTH-001.\n",
+            "## Relies on\n\n- a (`a` § The AUTH-001 rule, *AUTH-001*; see AUTH-001).\n",
+            "## Relies on\n\n```\n- a (`a`; AUTH-001).\n```\n",
+            "## Relies on\n\n<!--\n- a (`a`; AUTH-001).\n-->\n",
+        ] {
+            assert_eq!(reliance_mentions(text), [], "{text}");
+        }
     }
 
     #[test]

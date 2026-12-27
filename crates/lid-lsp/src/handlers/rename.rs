@@ -1,12 +1,16 @@
 //! `textDocument/prepareRename` and `textDocument/rename` for spec IDs.
 //!
 //! Renaming a spec ID is a workspace-wide operation: the
-//! `**SPEC-ID**` token in the spec file *and* every `@spec` citation
-//! in source/tests update together so traceability stays intact.
+//! `**SPEC-ID**` token in the spec file, every `@spec` citation in
+//! source/tests *and* every `## Relies on` entry of a design doc update
+//! together so traceability stays intact. A range of IDs in an entry is
+//! the exception: it is left as written, and the `reliance` check reports
+//! the ID it then misses.
 //!
 //! The handler:
 //!
-//! 1. resolves the spec ID at the cursor (citation or definition),
+//! 1. resolves the spec ID at the cursor (citation, definition or
+//!    reliance entry),
 //! 2. validates the new name (`SpecId::parse`) and rejects collisions
 //!    with an existing spec,
 //! 3. reads every affected file (preferring the editor buffer in
@@ -31,6 +35,7 @@ use thiserror::Error;
 use tower_lsp::lsp_types::{Position, PrepareRenameResponse, TextEdit, Url, WorkspaceEdit};
 
 use super::references::spec_id_at_cursor;
+use super::reliance;
 
 /// Errors a rename can produce that should surface to the user.
 #[derive(Debug, Error)]
@@ -68,7 +73,11 @@ pub fn prepare_rename_at_position(
             &m.id_byte_range,
         )));
     }
-    None
+    let (id, range) = reliance::prepare_rename_at(path, text, position)?;
+    Some(PrepareRenameResponse::RangeWithPlaceholder {
+        range,
+        placeholder: id.to_string(),
+    })
 }
 
 /// Compute the workspace edit for renaming the spec ID at the cursor.
@@ -87,7 +96,9 @@ pub fn rename_at_position(
     position: Position,
     new_name: &str,
 ) -> Result<WorkspaceEdit, RenameError> {
-    let old_id = spec_id_at_cursor(path, text, position).ok_or(RenameError::NotOnSpec)?;
+    let old_id = spec_id_at_cursor(path, text, position)
+        .or_else(|| reliance::renamable_id_at(repo, path, text, position))
+        .ok_or(RenameError::NotOnSpec)?;
     let new_id = SpecId::parse(new_name).map_err(|_| RenameError::InvalidNewName {
         value: new_name.to_owned(),
     })?;
@@ -176,6 +187,16 @@ pub fn rename_at_position(
         }
     }
 
+    for (uri, edits) in reliance::rename_edits(repo, store, &old_id, &new_id) {
+        let known = changes.entry(uri).or_default();
+        for edit in edits {
+            // The ID may be in an `@spec` list too.
+            if !known.contains(&edit) {
+                known.push(edit);
+            }
+        }
+    }
+
     Ok(WorkspaceEdit {
         changes: Some(changes),
         document_changes: None,
@@ -192,7 +213,9 @@ pub(crate) fn read_path(store: &DocStore, path: &Path) -> Option<(Url, String)> 
     if let Some(doc) = store.get(uri.as_str()) {
         return Some((uri, (*doc.text).clone()));
     }
-    let content = fs::read_to_string(path).ok()?;
+    let content = fs::read_to_string(path)
+        .inspect_err(|e| tracing::warn!(path = %path.display(), "left out, not readable: {e}"))
+        .ok()?;
     Some((uri, content))
 }
 
