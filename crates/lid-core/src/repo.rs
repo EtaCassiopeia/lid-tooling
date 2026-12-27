@@ -690,6 +690,17 @@ impl LidRepo {
             .collect()
     }
 
+    /// The root high-level design, then every other design doc. A schema-1
+    /// arrow doc may list the root design among its LLDs; it comes once.
+    pub(crate) fn design_docs(&self) -> impl Iterator<Item = &LldDoc> {
+        let root = self.root_hld.as_ref();
+        let others = self
+            .llds
+            .iter()
+            .filter(move |d| root.is_none_or(|r| r.path != d.path));
+        root.into_iter().chain(others)
+    }
+
     /// The design docs of segment `segment`: every LLD named
     /// `<segment>-design.md`, wherever it sits under `docs/intent/`. Matching
     /// by file name, as `segment_spec_file` does, keeps `auth` from matching

@@ -179,7 +179,7 @@ impl LidMcpServer {
     }
 
     #[tool(
-        description = "Find all source-code locations that cite a spec ID via `@spec SPEC-ID` or a `spec_ids` entry in a JSON file. Returns `{id, defined, citations}`; `defined` is false when no spec file defines the ID, so a typo is not mistaken for a spec nothing cites."
+        description = "Find all source-code locations that cite a spec ID via `@spec SPEC-ID` or a `spec_ids` entry in a JSON file, and the `## Relies on` entries of design docs that name it. Returns `{id, defined, citations, relied_on_by}`; `defined` is false when no spec file defines the ID, so a typo is not mistaken for a spec nothing cites. `relied_on_by` says which nodes to look at before changing or retiring the spec."
     )]
     async fn lid_find_spec_references(
         &self,

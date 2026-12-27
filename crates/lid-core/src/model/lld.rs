@@ -64,6 +64,11 @@ pub struct SpecRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal: Option<SpecId>,
     pub ids: Vec<SpecId>,
+    /// 1-based line it starts on, which may be a continuation line of the
+    /// entry.
+    pub line: usize,
+    /// As the entry's text has it, without backticks: `-002` for a short form.
+    pub written: String,
 }
 
 /// `` Pinned by `test` in `path` ``.

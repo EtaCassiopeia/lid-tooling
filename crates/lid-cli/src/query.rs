@@ -43,10 +43,10 @@ pub struct NextIdArgs {
 
 #[derive(Args)]
 pub struct RefsArgs {
-    /// The spec IDs whose citations to list (case-insensitive).
+    /// The spec IDs to look up (case-insensitive).
     #[arg(required = true)]
     pub ids: Vec<String>,
-    /// Only citations of this kind: code, test, spec or other.
+    /// Only citations of this kind: code, test, spec or other. `## Relies on` entries are listed whatever it is.
     #[arg(long)]
     pub kind: Option<String>,
 }
@@ -183,6 +183,7 @@ pub fn cmd_refs(root: Option<&Path>, as_json: bool, args: &RefsArgs) -> Result<E
     for id in &ids {
         let defined = repo.is_defined(id);
         let refs = repo.references(std::slice::from_ref(id));
+        let relied_on_by = repo.relied_on_by(id);
         let refs: Vec<_> = refs
             .into_iter()
             .filter(|c| args.kind.as_deref().is_none_or(|k| c.kind.as_str() == k))
@@ -192,7 +193,12 @@ pub fn cmd_refs(root: Option<&Path>, as_json: bool, args: &RefsArgs) -> Result<E
                 .iter()
                 .map(|c| json!({"file": rel(&repo, &c.file), "line": c.line, "kind": c.kind.as_str()}))
                 .collect();
-            entries.push(json!({"id": id.as_str(), "defined": defined, "citations": citations}));
+            entries.push(json!({
+                "id": id.as_str(),
+                "defined": defined,
+                "citations": citations,
+                "relied_on_by": relied_on_by,
+            }));
             continue;
         }
         let note = if defined {
@@ -211,6 +217,9 @@ pub fn cmd_refs(root: Option<&Path>, as_json: bool, args: &RefsArgs) -> Result<E
                 rel(&repo, &c.file),
                 c.line
             );
+        }
+        for r in relied_on_by {
+            println!("  {:<6} {}:{}  {}", "relies", r.file, r.line, r.written);
         }
     }
     if as_json {

@@ -149,12 +149,8 @@ fn single_id<'m>(repo: &LidRepo, mention: &'m RelianceMention) -> Option<(&'m Sp
     if mention.end.is_none() {
         return Some((mention.spec_ref.ids.first()?, mention.first.clone()));
     }
-    let literal = mention.spec_ref.literal.as_ref()?;
-    repo.specs
-        .iter()
-        .flat_map(|f| &f.specs)
-        .any(|s| &s.id == literal)
-        .then(|| (literal, whole(mention)))
+    let literal = repo.defined_literal(&mention.spec_ref)?;
+    Some((literal, whole(mention)))
 }
 
 /// From the first ID to the end of the range, on the first ID's line. Only

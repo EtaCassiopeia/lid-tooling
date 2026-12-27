@@ -338,7 +338,16 @@ Prints the ID `lid_add_spec` would assign next in the segment, for example `TASK
 lidc refs <ID>… [--kind code|test|spec|other]
 ```
 
-Lists every citation of the given spec IDs: `@spec` comments and JSON `spec_ids` entries, with the same exclusions as `lidc check` (string literals, nested LID projects, ignored files). IDs are case-insensitive. Text output groups the citations by ID as `kind  file:line`. `--json` prints an array with one `{id, defined, citations}` object per ID given, each citation `{file, line, kind}`; it is the result of the `lid_find_spec_references` MCP tool for that ID. `defined` is `false` for an ID that no spec file defines; those of its citations with kind `code` or `test` are exactly what `reverse-orphan` reports. An undefined ID and a defined one nothing cites (`citations: []`) are told apart. A string that is not a valid spec ID is an error.
+Lists every citation of the given spec IDs (`@spec` comments and JSON `spec_ids` entries, with the same exclusions as `lidc check`: string literals, nested LID projects, ignored files) and every [`## Relies on`](project-layout.md#relies-on) entry that names them. IDs are case-insensitive. Text output groups them by ID, citations as `kind  file:line` and then entries as `relies  file:line  text`. `--json` prints an array with one `{id, defined, citations, relied_on_by}` object per ID given, each citation `{file, line, kind}`; it is the result of the `lid_find_spec_references` MCP tool for that ID. `defined` is `false` for an ID that no spec file defines; those of its citations with kind `code` or `test` are exactly what `reverse-orphan` reports. An undefined ID and a defined one nothing cites (`citations: []`) are told apart. A string that is not a valid spec ID is an error.
+
+An entry counts when it names the ID itself, in short form (`-002`) or within a range. It is not a citation: `--kind` does not filter it, and with entries alone the text still says `no citations`. In JSON, `relied_on_by` has one `{segments, file, line, written}` object for each place that names the ID, and is `[]` when there is none: `segments` are the segments the design doc belongs to (none for `docs/high-level-design.md`, unless a schema 1 arrow doc lists it), `line` is the line of the ID itself, and `written` is the ID or range as the entry has it. Look here before changing or retiring a spec:
+
+```text
+AUTH-002
+  code   src/session.rs:14
+  relies docs/intent/billing/billing-design.md:5  -002
+  relies docs/intent/billing/billing-design.md:7  AUTH-001–003
+```
 
 ## lidc explain
 

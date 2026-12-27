@@ -32,13 +32,7 @@ impl Check for RelianceCheck {
             test_files: BTreeMap::new(),
             findings: Vec::new(),
         };
-        // A schema-1 arrow doc may list the root design among its LLDs.
-        let root = repo.root_hld.as_ref();
-        let others = repo
-            .llds
-            .iter()
-            .filter(|d| root.is_none_or(|r| r.path != d.path));
-        for doc in root.into_iter().chain(others) {
+        for doc in repo.design_docs() {
             for entry in &doc.relies_on {
                 run.entry(doc, entry);
             }

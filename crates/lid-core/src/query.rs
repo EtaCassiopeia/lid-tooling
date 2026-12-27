@@ -9,7 +9,7 @@ use crate::LidRepo;
 use serde::Serialize;
 
 use crate::model::spec::{SpecFile, SpecLine, SpecStatus};
-use crate::model::{SegmentId, SpecCitation, SpecId};
+use crate::model::{LldDoc, SegmentId, SpecCitation, SpecId, SpecRef};
 
 /// Why a query was refused. Every variant is bad input, not a broken project.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -45,6 +45,21 @@ pub struct SpecQuery {
 pub struct SpecHit<'r> {
     pub file: &'r SpecFile,
     pub spec: &'r SpecLine,
+}
+
+/// One place where a `## Relies on` entry names a spec. Serializes to the
+/// shape `lidc --json refs` and `lid_find_spec_references` share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reliance {
+    /// The segments the design doc belongs to. Empty for the root design,
+    /// unless a schema-1 arrow doc lists it.
+    pub segments: BTreeSet<SegmentId>,
+    /// The design doc, as [`LidRepo::display_path`] gives it.
+    pub file: String,
+    /// 1-based line of the ID itself.
+    pub line: usize,
+    /// The ID, short form or range as the entry has it.
+    pub written: String,
 }
 
 /// What a set of changed files touches. Serializes to the shape
@@ -181,6 +196,40 @@ impl LidRepo {
             .collect()
     }
 
+    /// Every place where a `## Relies on` entry names `id`, itself or within
+    /// a range, by file, then in source order. These are not citations:
+    /// relying on a spec neither implements nor tests it.
+    #[must_use]
+    pub fn relied_on_by(&self, id: &SpecId) -> Vec<Reliance> {
+        let mut out = Vec::new();
+        for doc in self.design_docs() {
+            let pointers = doc.relies_on.iter().flat_map(|e| &e.pointers);
+            for spec_ref in pointers.flat_map(|p| &p.spec_refs) {
+                let names_id = match self.defined_literal(spec_ref) {
+                    Some(literal) => literal == id,
+                    None => spec_ref.ids.contains(id),
+                };
+                if names_id {
+                    out.push(Reliance {
+                        segments: self.segments_of_design_doc(doc),
+                        file: self.display_path(&doc.path),
+                        line: spec_ref.line,
+                        written: spec_ref.written.clone(),
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.file.cmp(&b.file));
+        out
+    }
+
+    /// `spec_ref` read as one ID, when it could be a range too and some spec
+    /// file defines that ID: `A-10-12` is then not `A-10` to `A-12`.
+    #[must_use]
+    pub fn defined_literal<'s>(&self, spec_ref: &'s SpecRef) -> Option<&'s SpecId> {
+        spec_ref.literal.as_ref().filter(|id| self.is_defined(id))
+    }
+
     /// The next ID for `segment` and the specs file it belongs in, as
     /// `lid_add_spec` would assign it. Reads only.
     ///
@@ -229,6 +278,14 @@ impl LidRepo {
             .filter(|id| id.as_ref() == stem)
             .cloned()
             .collect()
+    }
+
+    fn segments_of_design_doc(&self, doc: &LldDoc) -> BTreeSet<SegmentId> {
+        // `high-level-design.md` is not named after a segment `high-level`.
+        if self.root_hld.as_ref().is_some_and(|r| r.path == doc.path) {
+            return self.segments_listing(&doc.path);
+        }
+        self.segments_of_intent_file(&doc.path, "-design.md")
     }
 
     /// In a schema-1 project, every segment whose arrow doc lists `path`

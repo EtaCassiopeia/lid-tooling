@@ -3,6 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use lid_core::SpecId;
+use lid_core::query::Reliance;
 
 use crate::error::McpToolError;
 use crate::registry::RepoRegistry;
@@ -14,13 +15,15 @@ pub struct FindRefsInput {
     pub spec_id: String,
 }
 
-/// The spec's citations, and whether any spec file defines it, so an
-/// undefined ID is not mistaken for one nothing cites.
+/// The spec's citations, the `## Relies on` entries that name it, and whether
+/// any spec file defines it, so an undefined ID is not mistaken for one
+/// nothing cites.
 #[derive(Debug, Serialize)]
 struct References {
     id: String,
     defined: bool,
     citations: Vec<CitationEntry>,
+    relied_on_by: Vec<Reliance>,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,6 +56,7 @@ pub async fn lid_find_spec_references(
 
     let out = References {
         defined: repo.is_defined(&id),
+        relied_on_by: repo.relied_on_by(&id),
         id: id.to_string(),
         citations,
     };

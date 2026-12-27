@@ -595,3 +595,150 @@ fn impact_follows_blocked_by_edges() {
     let deps: Vec<&str> = all.dependents.iter().map(AsRef::as_ref).collect();
     assert_eq!(deps, ["audit", "ledger"]);
 }
+
+/// Who relies on `spec`: segments, `file:line` and the text as written.
+fn relied_on_by(repo: &LidRepo, spec: &str) -> Vec<(Vec<String>, String, String)> {
+    repo.relied_on_by(&id(spec))
+        .into_iter()
+        .map(|r| {
+            (
+                r.segments.iter().map(ToString::to_string).collect(),
+                format!("{}:{}", r.file, r.line),
+                r.written,
+            )
+        })
+        .collect()
+}
+
+fn reliance(segments: &[&str], at: &str, written: &str) -> (Vec<String>, String, String) {
+    (
+        segments.iter().map(|s| (*s).to_owned()).collect(),
+        at.to_owned(),
+        written.to_owned(),
+    )
+}
+
+// @spec CORE-047
+#[test]
+fn relied_on_by_gives_the_line_and_text_of_each_mention() {
+    let (dir, before) = project();
+    let r = dir.path();
+    write(
+        r,
+        "docs/intent/report/report-design.md",
+        "# report\n\n## Relies on\n\n- Tasks (`task` § Open TASK-002, *TASK-002*;\n  TASK-001, `TASK-002`; TASK-001–004), and more (`archive`; ARC-001). Unpinned, see TASK-002.\n",
+    );
+    write(
+        r,
+        "docs/high-level-design.md",
+        "## Relies on\n\n- a (`task`; TASK-002). Unpinned.\n",
+    );
+    let repo = LidRepo::discover(r).unwrap();
+
+    let report = "docs/intent/report/report-design.md:6";
+    assert_eq!(
+        relied_on_by(&repo, "TASK-002"),
+        [
+            reliance(&[], "docs/high-level-design.md:3", "TASK-002"),
+            reliance(&["report"], report, "TASK-002"),
+            reliance(&["report"], report, "TASK-001–004"),
+        ]
+    );
+    // Within the range, though no spec file defines it.
+    assert_eq!(
+        relied_on_by(&repo, "TASK-003"),
+        [reliance(&["report"], report, "TASK-001–004")]
+    );
+    assert_eq!(relied_on_by(&repo, "TASK-005"), []);
+    assert_eq!(
+        relied_on_by(&repo, "ARC-001"),
+        [reliance(&["report"], report, "ARC-001")]
+    );
+    // Entries are not citations.
+    let ids = [id("TASK-001"), id("TASK-002")];
+    assert_eq!(repo.references(&ids), before.references(&ids));
+}
+
+/// The root design's file name ends in `-design.md` too.
+#[test]
+fn relied_on_by_gives_the_root_design_no_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    write(
+        r,
+        "docs/arrows/index.yaml",
+        "schema_version: 2\narrows:\n  high-level:\n    status: MAPPED\n    detail: high-level.md\n",
+    );
+    write(
+        r,
+        "docs/high-level-design.md",
+        "## Relies on\n\n- a (`task`; TASK-001). Unpinned.\n",
+    );
+    let repo = LidRepo::discover(r).unwrap();
+    assert_eq!(
+        relied_on_by(&repo, "TASK-001"),
+        [reliance(&[], "docs/high-level-design.md:3", "TASK-001")]
+    );
+}
+
+#[test]
+fn relied_on_by_reads_a_hyphenated_item_as_one_id_when_a_spec_has_it() {
+    let (dir, _) = project();
+    let r = dir.path();
+    write(
+        r,
+        "docs/intent/report/report-design.md",
+        "## Relies on\n\n- a (`task`; TASK-10-12). Unpinned.\n",
+    );
+    let entry = [reliance(
+        &["report"],
+        "docs/intent/report/report-design.md:3",
+        "TASK-10-12",
+    )];
+    let repo = LidRepo::discover(r).unwrap();
+    assert_eq!(relied_on_by(&repo, "TASK-11"), entry);
+    assert_eq!(relied_on_by(&repo, "TASK-10-12"), []);
+
+    write(
+        r,
+        "docs/intent/task/task-specs.md",
+        "- [ ] **TASK-10-12**: one ID.\n",
+    );
+    let repo = LidRepo::discover(r).unwrap();
+    assert_eq!(relied_on_by(&repo, "TASK-11"), []);
+    assert_eq!(relied_on_by(&repo, "TASK-10-12"), entry);
+}
+
+#[test]
+fn relied_on_by_in_a_schema_1_project_names_every_segment_that_lists_the_doc() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    write(
+        r,
+        "docs/arrows/index.yaml",
+        "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n  billing:\n    status: MAPPED\n    detail: billing.md\n",
+    );
+    write(
+        r,
+        "docs/arrows/auth.md",
+        "# auth\n\n## References\n\n### LLD\n- docs/llds/shared.md\n- docs/high-level-design.md\n",
+    );
+    write(
+        r,
+        "docs/arrows/billing.md",
+        "# billing\n\n## References\n\n### LLD\n- docs/llds/shared.md\n- docs/billing.md\n",
+    );
+    let entry = "## Relies on\n\n- a (`auth`; AUTH-001). Unpinned.\n";
+    write(r, "docs/llds/shared.md", entry);
+    write(r, "docs/billing.md", entry);
+    write(r, "docs/high-level-design.md", entry);
+    let repo = LidRepo::discover(r).unwrap();
+    assert_eq!(
+        relied_on_by(&repo, "AUTH-001"),
+        [
+            reliance(&["billing"], "docs/billing.md:3", "AUTH-001"),
+            reliance(&["auth"], "docs/high-level-design.md:3", "AUTH-001"),
+            reliance(&["auth", "billing"], "docs/llds/shared.md:3", "AUTH-001"),
+        ]
+    );
+}

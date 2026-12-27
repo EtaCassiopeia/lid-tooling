@@ -997,6 +997,7 @@ fn cli_refs_reports_kinds_and_skips_false_citations() {
             "id": "TASK-001",
             "defined": true,
             "citations": [{"file": "tests/t.rs", "line": 1, "kind": "test"}],
+            "relied_on_by": [],
         }])
     );
     assert_eq!(
@@ -1018,8 +1019,8 @@ fn refs_tell_an_undefined_id_from_an_uncited_one() {
     assert_eq!(
         cli_v,
         json!([
-            {"id": "TASK-001", "defined": true, "citations": []},
-            {"id": "TASK-404", "defined": false, "citations": []},
+            {"id": "TASK-001", "defined": true, "citations": [], "relied_on_by": []},
+            {"id": "TASK-404", "defined": false, "citations": [], "relied_on_by": []},
         ])
     );
     let mut m = Mcp::start();
@@ -1029,6 +1030,68 @@ fn refs_tell_an_undefined_id_from_an_uncited_one() {
             &json!({"project_root": root, "spec_id": id}),
         );
         assert_eq!(r.json(), cli_v[i], "{id}");
+    }
+}
+
+// @spec CLI-033
+// @spec MCP-077
+// @spec XS-007
+// @spec CORE-047
+#[test]
+fn refs_list_the_reliance_entries_that_name_the_spec() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    write(
+        r,
+        "docs/arrows/index.yaml",
+        "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n  billing:\n    status: MAPPED\n    detail: billing.md\n",
+    );
+    write(r, "docs/arrows/auth.md", "# auth\n");
+    write(r, "docs/arrows/billing.md", "# billing\n");
+    write(
+        r,
+        "docs/intent/auth/auth-specs.md",
+        "- [ ] **AUTH-001**: a.\n- [ ] **AUTH-002**: b.\n- [ ] **AUTH-003**: c.\n",
+    );
+    write(
+        r,
+        "docs/intent/billing/billing-design.md",
+        "# Billing\n\n## Relies on\n\n- Sessions last a day (`auth`; `AUTH-001`, -002).\n  Unpinned.\n- Tokens (`auth`; AUTH-001–003). Unpinned.\n- Gone (`auth`; AUTH-009). Unpinned.\n",
+    );
+    write(r, "src/a.rs", "// @spec AUTH-003\n");
+    let entry = |line: usize, written: &str| {
+        json!({
+            "segments": ["billing"],
+            "file": "docs/intent/billing/billing-design.md",
+            "line": line,
+            "written": written,
+        })
+    };
+    let range = entry(7, "AUTH-001–003");
+    let want = [
+        json!({"id": "AUTH-001", "defined": true, "citations": [],
+               "relied_on_by": [entry(5, "AUTH-001"), range]}),
+        json!({"id": "AUTH-002", "defined": true, "citations": [],
+               "relied_on_by": [entry(5, "-002"), range]}),
+        json!({"id": "AUTH-003", "defined": true,
+               "citations": [{"file": "src/a.rs", "line": 1, "kind": "code"}],
+               "relied_on_by": [range]}),
+        json!({"id": "AUTH-009", "defined": false, "citations": [],
+               "relied_on_by": [entry(8, "AUTH-009")]}),
+    ];
+    let root = r.to_str().unwrap();
+    let mut m = Mcp::start();
+    for want in want {
+        let id = want["id"].as_str().unwrap();
+        let out = cli::run(&["--root", root, "--json", "refs", id]);
+        assert!(out.status.success(), "{id}");
+        let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(got, json!([want]));
+        let r = m.call(
+            "lid_find_spec_references",
+            &json!({"project_root": root, "spec_id": id}),
+        );
+        assert_eq!(r.json(), want);
     }
 }
 
