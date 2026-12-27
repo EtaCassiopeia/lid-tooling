@@ -1,23 +1,26 @@
 //! `textDocument/hover` for LID artifacts.
 //!
-//! Two hover sites:
+//! Three hover sites:
 //!
 //! * **Citation hover.** Cursor on `@spec SPEC-ID` in source — show
 //!   the spec text, status, and where it's defined.
+//! * **Reliance hover.** Cursor on a spec ID in a `## Relies on` entry
+//!   of a design doc — the same.
 //! * **Definition hover.** Cursor on `**SPEC-ID**` in a spec file
 //!   line — show the spec text and every place the source scanner
 //!   has cited it.
 //!
-//! Both share `hover_at_position`, which tries each variant in turn.
+//! They share `hover_at_position`, which tries each variant in turn.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
+use super::reliance::mention_at;
 use lid_core::model::SpecStatus;
 use lid_core::parse::markdown::{SpecLineMatch, spec_line_match_at};
 use lid_core::{LidRepo, SpecId};
-use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
+use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Range};
 
 /// Compute the hover response for the cursor position in `text`.
 ///
@@ -29,20 +32,33 @@ pub fn hover_at_position(
     text: &str,
     position: Position,
 ) -> Option<Hover> {
-    citation_hover(repo, path, text, position).or_else(|| definition_hover(repo, text, position))
+    citation_hover(repo, path, text, position)
+        .or_else(|| reliance_hover(repo, path, text, position))
+        .or_else(|| definition_hover(repo, text, position))
 }
 
 /// Hover when the cursor sits on `@spec SPEC-ID` in source.
 fn citation_hover(repo: &LidRepo, path: &Path, text: &str, position: Position) -> Option<Hover> {
     let (line, citation) = citation_at(path, text, position)?;
+    let range = byte_range_to_lsp_range(position.line, line, &citation.byte_range);
+    spec_hover(repo, &citation.id, range)
+}
 
+/// Hover when the cursor sits on a spec ID in a `## Relies on` entry.
+fn reliance_hover(repo: &LidRepo, path: &Path, text: &str, position: Position) -> Option<Hover> {
+    let (id, range) = mention_at(repo, path, text, position)?;
+    spec_hover(repo, &id, range)
+}
+
+/// The spec `id` names, shown at `range`.
+fn spec_hover(repo: &LidRepo, id: &SpecId, range: Range) -> Option<Hover> {
     let (spec_file, spec_line) = repo
         .specs
         .iter()
-        .find_map(|f| f.specs.iter().find(|s| s.id == citation.id).map(|s| (f, s)))?;
+        .find_map(|f| f.specs.iter().find(|s| &s.id == id).map(|s| (f, s)))?;
 
-    let body = render_citation_markdown(repo, &citation.id, spec_line, &spec_file.path);
-    Some(make_hover(body, position.line, line, &citation.byte_range))
+    let body = render_citation_markdown(repo, id, spec_line, &spec_file.path);
+    Some(make_hover(body, range))
 }
 
 /// Hover when the cursor sits on `**SPEC-ID**` in a spec file line.
@@ -57,16 +73,17 @@ fn definition_hover(repo: &LidRepo, text: &str, position: Position) -> Option<Ho
     let citations: Vec<_> = repo.citations.iter().filter(|c| c.id == m.id).collect();
 
     let body = render_definition_markdown(repo, &m, &citations);
-    Some(make_hover(body, position.line, line, &m.id_byte_range))
+    let range = byte_range_to_lsp_range(position.line, line, &m.id_byte_range);
+    Some(make_hover(body, range))
 }
 
-fn make_hover(body: String, line_idx: u32, line: &str, bytes: &std::ops::Range<usize>) -> Hover {
+fn make_hover(body: String, range: Range) -> Hover {
     Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
             value: body,
         }),
-        range: Some(byte_range_to_lsp_range(line_idx, line, bytes)),
+        range: Some(range),
     }
 }
 

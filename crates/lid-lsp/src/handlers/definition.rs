@@ -1,6 +1,7 @@
-//! `textDocument/definition` for `@spec SPEC-ID` citations.
+//! `textDocument/definition` for `@spec SPEC-ID` citations and for spec IDs
+//! in the `## Relies on` entries of design docs.
 //!
-//! When the cursor sits inside an `@spec` reference, return a
+//! When the cursor sits inside such a reference, return a
 //! [`Location`] pointing at the line in the spec file that defines
 //! that spec. The range covers the entire line (column 0 to end of
 //! line) so editors that highlight the destination select the whole
@@ -9,13 +10,14 @@
 use std::path::Path;
 
 use super::position::citation_at;
+use super::reliance::mention_at;
 use lid_core::LidRepo;
 use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position, Range, Url};
 
 /// Compute the go-to-definition response for the given cursor position.
 ///
 /// Returns `None` when:
-/// * the cursor is past EOF or outside any `@spec` citation,
+/// * the cursor is past EOF or outside any citation or reliance entry,
 /// * the cited spec ID isn't defined in the repository, or
 /// * the spec file path can't be encoded as a `file://` URL (only
 ///   happens for non-absolute paths, which shouldn't occur for paths
@@ -26,12 +28,14 @@ pub fn definition_at_position(
     text: &str,
     position: Position,
 ) -> Option<GotoDefinitionResponse> {
-    let (_, citation) = citation_at(path, text, position)?;
+    let id = citation_at(path, text, position)
+        .map(|(_, citation)| citation.id)
+        .or_else(|| mention_at(repo, path, text, position).map(|(id, _)| id))?;
 
     let (spec_file, spec_line) = repo
         .specs
         .iter()
-        .find_map(|f| f.specs.iter().find(|s| s.id == citation.id).map(|s| (f, s)))?;
+        .find_map(|f| f.specs.iter().find(|s| s.id == id).map(|s| (f, s)))?;
 
     let uri = Url::from_file_path(&spec_file.path).ok()?;
     // `SpecLine.line` is 1-based to match editor row numbers; LSP

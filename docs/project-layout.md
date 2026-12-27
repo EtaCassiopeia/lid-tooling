@@ -561,6 +561,8 @@ A design doc can list, under `## Relies on`, the decisions of other nodes that i
 - **Spec IDs** are listed one by one, as a range (`SITE-125–132`, with an en dash or a hyphen) or in short form (`-020`, with the prefix of the ID before it), separated by commas, semicolons, `and` or `or`, each with an optional note in parentheses. An ID inside other words is not read. A range that ends in a whole ID needs an en dash (`SITE-125–SITE-132`). Every ID in a range must exist. With a hyphen, both ends need the same number of digits, and `SITE-10-12` is a single ID when a spec has that ID.
 - **The pin** is ``pinned by `test` in `path` ``, with several tests joined by commas or `and`, in backticks or double quotes. For a qualified name such as `auth::test_ttl`, the last part is enough. The path is relative to the project root. An entry that no test pins says "unpinned".
 
+In an editor, hover, go to definition, find references and rename cover the spec IDs of a pointer. Renaming a spec writes its whole new ID, also in place of a short form, but leaves a range as it is, because its ends say which specs it names. Change the range yourself; until then `reliance` reports the ID it misses.
+
 A bullet with nothing in parentheses, such as `- None.`, is not an entry, and neither is `- None (…)`.
 
 ## Decision docs

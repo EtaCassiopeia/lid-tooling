@@ -29,6 +29,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- lid-lsp: hover, go to definition, find references and rename cover the spec IDs in the `## Relies on` entries of design
+  docs, short forms (`-020`) and ranges included. A rename leaves ranges as written.
 - A new check, `reliance`, on by default, reads the `## Relies on` entries LID 1.5.0 adds to design docs. It warns when an
   entry names a node, heading or spec ID that does not exist, says neither "pinned" nor "unpinned", or names a pinning
   test that is not there. When the spec is defined under another node, the finding points at it.

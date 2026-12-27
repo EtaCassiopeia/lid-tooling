@@ -1,9 +1,10 @@
 //! `textDocument/references` for spec IDs.
 //!
 //! When the cursor sits inside a spec ID — a citation in source (`@spec`,
-//! or a `spec_ids` entry in JSON) or a `**SPEC-ID**` line in a spec file
-//! — return every known location of that spec across the workspace: the
-//! definition (when `include_declaration` is set) plus every cited site.
+//! or a `spec_ids` entry in JSON), a `**SPEC-ID**` line in a spec file or a
+//! `## Relies on` entry of a design doc — return every known location of
+//! that spec across the workspace: the definition (when
+//! `include_declaration` is set), every cited site and every reliance entry.
 //!
 //! Each location covers the spec ID itself, read from the editor's
 //! buffer when the file is open and from disk otherwise. All references
@@ -11,11 +12,14 @@
 //! drops a usage whose range strictly contains another usage's range,
 //! and it compares offsets without checking that both are in the same
 //! file. A line that no longer holds the ID falls back to the whole line.
+//! A reliance entry's short form (`-020`) is shorter than the ID, so there
+//! LSP4IJ may still drop another usage at the same offsets.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
+use super::reliance;
 use super::rename::read_path;
 use lid_core::LidRepo;
 use lid_core::SpecId;
@@ -35,7 +39,8 @@ pub fn references_at_position(
     position: Position,
     include_declaration: bool,
 ) -> Option<Vec<Location>> {
-    let id = spec_id_at_cursor(path, text, position)?;
+    let id = spec_id_at_cursor(path, text, position)
+        .or_else(|| reliance::mention_at(repo, path, text, position).map(|(id, _)| id))?;
 
     let mut files = FileCache::new(store);
     let mut locations = Vec::new();
@@ -55,6 +60,13 @@ pub fn references_at_position(
             && let Some(loc) = files.id_location(&citation.file, citation.line, &id)
         {
             locations.push(loc);
+        }
+    }
+    for (uri, range) in reliance::mentions_of(repo, store, &id) {
+        let location = Location { uri, range };
+        // The ID may be in an `@spec` list too.
+        if !locations.contains(&location) {
+            locations.push(location);
         }
     }
     Some(locations)

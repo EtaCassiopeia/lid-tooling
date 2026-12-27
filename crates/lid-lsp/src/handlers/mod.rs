@@ -24,6 +24,7 @@ pub mod hover;
 mod json_citations;
 pub mod position;
 pub mod references;
+mod reliance;
 pub mod rename;
 pub mod segment;
 pub mod semantic_tokens;

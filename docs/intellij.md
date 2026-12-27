@@ -15,10 +15,10 @@ The plugin activates for files in a project whose base directory contains `docs/
 
 | Feature | How to use it |
 |---------|---------------|
-| **Hover** | Point at a spec ID in `@spec ID` or in a JSON `"spec_ids"` list. Shows the spec's text and status. |
-| **Go to Definition** | `Ctrl+B` / `Cmd+B` (or Ctrl/Cmd+click) on a cited spec ID. Jumps to the spec line. |
-| **Find Usages** | `Alt+F7` on a spec ID. Lists every citation, `@spec` and JSON `spec_ids` alike. |
-| **Rename** | `Shift+F6` on a spec ID. Renames it in the spec file and in every citation, including JSON `spec_ids` entries. |
+| **Hover** | Point at a spec ID in `@spec ID`, in a JSON `"spec_ids"` list or in a design doc's [`## Relies on`](project-layout.md#relies-on) entry. Shows the spec's text and status. |
+| **Go to Definition** | `Ctrl+B` / `Cmd+B` (or Ctrl/Cmd+click) on a cited spec ID or one in a `## Relies on` entry. Jumps to the spec line. |
+| **Find Usages** | `Alt+F7` on a spec ID. Lists every citation, `@spec` and JSON `spec_ids` alike, and every `## Relies on` entry that names the spec, itself or within a range. |
+| **Rename** | `Shift+F6` on a spec ID. Renames it in the spec file, in every citation, including JSON `spec_ids` entries, and in `## Relies on` entries. Ranges there stay as written. |
 | **Go to Symbol** | Search spec IDs across the project from **Navigate → Symbol**. Case-insensitive substring match. |
 | **Completion** | After `@spec `: all known spec IDs. In a `*-specs.md` file, after `- [ ] **`: the next free ID for the file's prefix, never below the file's `next:` high-water mark. In an arrow doc, on a `### ` heading under `## References`: `HLD`, `LLD`, `EARS`, `Tests`, `Code`. |
 | **Diagnostics** | Every `lidc check` finding, on its file whether the file is open or not, so the problems match `lidc check`. Open files are also checked as you type: code and test files for unknown `@spec` IDs, spec files for uncovered specs and status drift. A `dropped-citation` hint marks text that looks like a citation but is not read as one: an `@spec` hidden in a code span by a stray backtick, or a `spec_ids` entry that is not a valid ID or not a string. While a stamped spec or a test block citing it is edited, the spec's [staleness](checks.md#staleness) warning shows on the spec file, open or not. A finding about a duplicated spec ID links to the first definition as related information. A file that stops the project loading (say, `index.yaml` no longer parses) shows one `load` error. See [Checks](checks.md) for the full list. |

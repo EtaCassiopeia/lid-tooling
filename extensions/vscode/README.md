@@ -27,6 +27,7 @@ The language server (`lid-lsp`) is bundled inside the extension — nothing else
 | **Workspace symbols** | `Cmd+T` / `Ctrl+T` — find any spec by ID |
 | **Completion** | Type `@spec ` — autocomplete from all known spec IDs. In a `*-specs.md` file, type `- [ ] **` — offers the next free spec ID for the file's prefix, honouring its `next:` high-water mark. In an arrow doc, a `### ` heading under `## References` offers `HLD`, `LLD`, `EARS`, `Tests` and `Code` |
 | **Eval files** | Hover, go to definition, find references and rename also work on the IDs in a JSON eval file's `spec_ids` list |
+| **Design docs** | The same four work on the IDs in a design doc's `## Relies on` entries. Rename leaves ranges as written |
 | **Diagnostics** | Every `lidc check` finding, on its file whether open or not, so the problem list matches `lidc check`: index typos and cycles, broken arrow-doc references, orphans, ID and prefix problems, decision-doc problems. Open files are checked as you type for unknown `@spec` references, uncovered specs and status drift. A file that stops the repo loading (say, `index.yaml` no longer parses) shows one `load` error |
 | **Citation counts** | A lens above each spec line, e.g. `3 citations · 1 test` or `no citations`, counting code and test citations; click it to list them |
 | **Quick fixes** | From the lightbulb: add an unknown `@spec` ID to the spec file whose prefix owns it; mark a cited open spec implemented, or an uncited implemented one open |

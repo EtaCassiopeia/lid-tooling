@@ -35,6 +35,11 @@ prefix: CORE
 - [x] **CORE-043**: If a reliance entry's pinning test file is not a visible file in the project, or does not contain a named test, then the system shall report a reliance warning, without reading a hidden file or one outside the project.
 - [x] **CORE-044**: When part of a `## Relies on` entry is not in the documented shape, the system shall skip that part and report nothing about it.
 - [x] **CORE-045**: When a spec file lists implementing artifacts on the `**Implementing artifacts**:` header line, in bullets below it, or both, the system shall report an implementing-artifacts error for each listed path that does not exist, and shall ignore header text that names no path.
+- [x] **CORE-046**: When a position is on a spec ID in the ID list of a `## Relies on` pointer, a short form or an end of a range included, editor hover and go to definition shall resolve the ID it stands for.
+- [x] **CORE-047**: When references to a spec ID are requested, the system shall list every `## Relies on` entry of a design doc that names the ID, itself or within a range, along with its citations.
+- [x] **CORE-048**: When a spec ID is renamed, the system shall write the whole new ID in every `## Relies on` entry that names it, short forms included, and leave ranges as they are written, but for CORE-049.
+- [x] **CORE-049**: If a rename changes the prefix that a following short form in a `## Relies on` entry takes, then the system shall write out that short form's old prefix, with an en dash if it starts a range.
+- [x] **CORE-050**: The system shall not treat a spec ID in a design doc outside the ID list of a `## Relies on` pointer as a mention of the spec.
 - [x] **CORE-016**: While a specs file records `next:`, editor completion shall not offer a spec ID below it.
 - [x] **CORE-017**: When a design doc's decisions table has only its header row, the system shall report an lld-decisions info, not a warning.
 - [x] **CORE-019**: If a settings entry in index.yaml names an unknown check, an invalid severity or a baseline path outside the project, then the system shall ignore it and report it as a schema finding.
