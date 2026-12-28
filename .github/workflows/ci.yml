@@ -70,7 +70,8 @@ jobs:
         # Not yet run green on Windows: failures there are reported, not
         # blocking. Make it blocking once a Windows run passes.
         continue-on-error: ${{ runner.os == 'Windows' }}
-        run: cargo test --workspace
+        # Every test, so that one failure does not hide the rest.
+        run: cargo test --workspace --no-fail-fast
 
   scripts:
     name: Scripts
