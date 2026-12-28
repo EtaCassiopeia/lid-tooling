@@ -20,6 +20,7 @@
 //! Outside these contexts the handler returns `None` so the editor falls
 //! back to its default completion source.
 
+use super::files::{resolved, under_root};
 use super::position::{byte_range_to_lsp_range, line_and_cursor};
 use lid_core::LidRepo;
 use lid_core::model::{SpecId, SpecLine, SpecStatus};
@@ -129,15 +130,17 @@ fn at_spec_prefix(prefix_line: &str) -> Option<&str> {
 }
 
 /// The path of the file behind `uri` under `repo.root`: the one the project
-/// loaded it under, or for a file it has not loaded, the resolved one.
-/// `repo.root` is canonical, while the client may spell the path through a
-/// symlink (`/tmp` vs `/private/tmp` on macOS).
+/// loaded it under, or for a file it has not loaded, the resolved one. A
+/// file not yet saved gets the path the project will load it under, which
+/// keeps the links below the root. `repo.root` is canonical, while the client
+/// may spell the path through a symlink (`/tmp` vs `/private/tmp` on macOS).
 fn file_path(repo: &LidRepo, uri: &str) -> Option<std::path::PathBuf> {
     let path = Url::parse(uri).ok()?.to_file_path().ok()?;
     let known = repo
         .loaded_path(&path)
-        .or_else(|| std::fs::canonicalize(&path).ok());
-    Some(known.unwrap_or(path))
+        .or_else(|| std::fs::canonicalize(&path).ok())
+        .or_else(|| under_root(&repo.root, &path));
+    Some(known.unwrap_or_else(|| resolved(&path)))
 }
 
 /// The path of `uri` when it is a spec file: one the project loaded, or
@@ -754,6 +757,93 @@ ok
         let uri = Url::from_file_path(alias.join("docs/arrows/auth.md")).unwrap();
         let resp = complete(&repo, uri.as_str(), ARROW_TEXT, position(8, 4)).unwrap();
         assert_eq!(labels(&resp).len(), 5);
+    }
+
+    /// A project folder and a symlink to it, both under a temp folder.
+    #[cfg(unix)]
+    fn aliased_root() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
+        std::fs::create_dir_all(real.join("docs/intent")).unwrap();
+        let alias = real.with_file_name("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        (dir, real, alias)
+    }
+
+    /// The ID offered in a new, empty file at `path` of the project at `root`.
+    #[cfg(unix)]
+    fn id_in_new_file(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
+        let mut repo = repo_with_specs(&[]);
+        repo.root = root.to_path_buf();
+        let uri = Url::from_file_path(path).unwrap();
+        next_id(&repo, uri.as_str(), "- [ ] **", true).map(|item| item.label)
+    }
+
+    // @spec CORE-054
+    #[cfg(unix)]
+    #[test]
+    fn an_unsaved_spec_file_gets_an_id_through_a_symlinked_root() {
+        let (_dir, real, alias) = aliased_root();
+        std::fs::create_dir_all(real.join("docs/intent/x")).unwrap();
+        for (file, id) in [
+            ("x/x-specs.md", "X-001"),
+            ("new/new-specs.md", "NEW-001"),
+            ("a/b/b-specs.md", "A-B-001"),
+        ] {
+            let path = alias.join("docs/intent").join(file);
+            assert_eq!(id_in_new_file(&real, &path).as_deref(), Some(id), "{file}");
+        }
+    }
+
+    // @spec CORE-054
+    #[cfg(unix)]
+    #[test]
+    fn an_unsaved_spec_file_in_a_linked_folder_is_named_by_the_link() {
+        let (_dir, real, alias) = aliased_root();
+        std::fs::create_dir_all(real.join("docs/shared")).unwrap();
+        std::os::unix::fs::symlink("../shared", real.join("docs/intent/linked")).unwrap();
+        for root in [&real, &alias] {
+            let path = root.join("docs/intent/linked/linked-specs.md");
+            assert_eq!(
+                id_in_new_file(&real, &path).as_deref(),
+                Some("LINKED-001"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+
+    // @spec CORE-054
+    #[cfg(unix)]
+    #[test]
+    fn an_unsaved_spec_file_gets_an_id_through_other_links_into_the_project() {
+        let (_dir, real, alias) = aliased_root();
+        std::os::unix::fs::symlink(&real, real.join("loop")).unwrap();
+        let docs = alias.with_file_name("docs-alias");
+        std::os::unix::fs::symlink(real.join("docs"), &docs).unwrap();
+        for path in [
+            real.join("loop/docs/intent/x/x-specs.md"),
+            docs.join("intent/x/x-specs.md"),
+        ] {
+            assert_eq!(
+                id_in_new_file(&real, &path).as_deref(),
+                Some("X-001"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+
+    // @spec CORE-054
+    #[cfg(unix)]
+    #[test]
+    fn section_completions_in_an_unsaved_arrow_doc_through_a_symlinked_root() {
+        let (_dir, real, alias) = aliased_root();
+        let mut repo = repo_with_specs(&[]);
+        repo.root = real;
+        let uri = Url::from_file_path(alias.join("docs/arrows/new.md")).unwrap();
+        let resp = complete(&repo, uri.as_str(), ARROW_TEXT, position(8, 4)).unwrap();
+        assert_eq!(labels(&resp), ["HLD", "LLD", "EARS", "Tests", "Code"]);
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod definition;
 pub mod diagnostics;
 pub mod document_link;
 pub mod document_symbol;
+pub(crate) mod files;
 pub mod hover;
 #[cfg(test)]
 mod json_citations;

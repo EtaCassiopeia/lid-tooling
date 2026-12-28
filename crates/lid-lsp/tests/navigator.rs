@@ -1046,3 +1046,26 @@ fn a_file_named_as_specs_is_highlighted_while_the_index_does_not_load() {
     );
     assert!(has_tokens(&tokens), "{tokens}");
 }
+
+// @spec CORE-054
+#[cfg(unix)]
+#[test]
+fn an_unsaved_spec_file_gets_the_next_id_through_a_symlinked_root() {
+    let p = Project::new();
+    let links = tempfile::tempdir().unwrap();
+    let alias = links.path().join("alias");
+    std::os::unix::fs::symlink(&p.root, &alias).unwrap();
+    let mut s = Session::start(&alias);
+    let doc = uri(&alias.join("docs/intent/new/new-specs.md"));
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {
+            "uri": doc, "languageId": "markdown", "version": 1, "text": "- [ ] **",
+        }}),
+    );
+    let completion = s.request(
+        "textDocument/completion",
+        &json!({"textDocument": {"uri": doc}, "position": {"line": 0, "character": 8}}),
+    );
+    assert_eq!(completion["result"][0]["label"], "NEW-001", "{completion}");
+}
