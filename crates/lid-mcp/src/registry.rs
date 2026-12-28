@@ -1,6 +1,8 @@
 use std::path::{Component, Path, PathBuf};
 
+use lid_core::lock::LockedRepo;
 use lid_core::{LidError, LidRepo};
+use rmcp::model::ErrorData;
 
 use crate::error::McpToolError;
 
@@ -26,14 +28,23 @@ impl RepoRegistry {
         tokio::task::spawn_blocking(move || LidRepo::discover(&canonical))
             .await
             .map_err(|e| McpToolError::NotALidRepo(e.to_string()))?
-            .map_err(|e| match e {
-                LidError::NotALidRepo { .. } => McpToolError::NotALidRepo(path.to_owned()),
-                LidError::UnsupportedSchemaVersion { found, supported } => {
-                    McpToolError::UnsupportedSchemaVersion { found, supported }
-                }
-                // The index was found, so the root is right: the files are not.
-                other => McpToolError::InvalidIndex(other.to_string()),
-            })
+            .map_err(|e| load_error(path, e))
+    }
+
+    /// Lock the project containing `path`, load it as it is on disk now, and
+    /// run `edit` on it. The lock is released before this returns, so the
+    /// caller can check that the project still loads.
+    pub async fn with_locked<T, F>(&self, path: &str, edit: F) -> Result<T, ErrorData>
+    where
+        T: Send + 'static,
+        F: FnOnce(&LockedRepo) -> T + Send + 'static,
+    {
+        let start =
+            std::fs::canonicalize(path).map_err(|_| McpToolError::NotALidRepo(path.to_owned()))?;
+        tokio::task::spawn_blocking(move || LockedRepo::open(&start).map(|repo| edit(&repo)))
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+            .map_err(|e| load_error(path, e).into())
     }
 
     /// Resolve `path`, relative to the root of the project containing
@@ -113,6 +124,21 @@ impl RepoRegistry {
     }
 }
 
+/// The tool error for a project at or above `path` that did not load.
+fn load_error(path: &str, e: LidError) -> McpToolError {
+    match e {
+        LidError::NotALidRepo { .. } => McpToolError::NotALidRepo(path.to_owned()),
+        LidError::UnsupportedSchemaVersion { found, supported } => {
+            McpToolError::UnsupportedSchemaVersion { found, supported }
+        }
+        e @ (LidError::Busy { .. } | LidError::Lock { .. }) => {
+            McpToolError::NotLocked(e.to_string())
+        }
+        // The index was found, so the root is right: the files are not.
+        other => McpToolError::InvalidIndex(other.to_string()),
+    }
+}
+
 fn is_hidden(c: &Component<'_>) -> bool {
     matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.'))
 }
@@ -136,4 +162,35 @@ fn check_relative(path: &str) -> Result<(), McpToolError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @spec CORE-058
+    #[test]
+    fn a_busy_project_is_not_reported_as_an_invalid_index() {
+        let busy = LidError::Busy {
+            root: PathBuf::from("/p"),
+            waited: std::time::Duration::from_secs(30),
+        };
+        let shown = load_error("/p", busy).to_string();
+        assert!(
+            shown.starts_with("another edit of the project at /p is still running"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_failed_lock_is_not_reported_as_an_invalid_index() {
+        let failed = LidError::Lock {
+            path: PathBuf::from("/tmp/lid-1.lock"),
+            source: std::io::Error::other("disk full"),
+        };
+        assert_eq!(
+            load_error("/p", failed).to_string(),
+            "could not lock /tmp/lid-1.lock to edit the project: disk full; nothing was written"
+        );
+    }
 }

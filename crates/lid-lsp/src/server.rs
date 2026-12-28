@@ -48,6 +48,7 @@ use std::time::Duration;
 
 use lid_core::checks::{CheckId, Finding, Severity};
 use lid_core::git::GitDirs;
+use lid_core::lock::LockedRepo;
 use lid_core::lost_links::BaseCache;
 use lid_core::settings::EvidenceError;
 use lid_core::{DocStore, LidError, LidRepo};
@@ -1138,7 +1139,7 @@ impl State {
             .cloned()
             .ok_or_else(|| Error::invalid_params("no project root".to_owned()))?;
         let message = tokio::task::spawn_blocking(move || {
-            let repo = LidRepo::discover(&hint).map_err(|e| navigator::load_error(&e))?;
+            let repo = LockedRepo::open(&hint).map_err(|e| navigator::load_error(&e))?;
             command.run(&repo).map_err(|e| navigator::edit_error(&e))
         })
         .await
@@ -3276,7 +3277,9 @@ mod tests {
         let cited = "// @spec AUTH-001\n#[test]\nfn a() {}\n";
         w("tests/a.rs", cited);
         let repo = Arc::new(LidRepo::discover(&root).unwrap());
-        lid_core::stamp::stamp(&repo, None, "ok").unwrap();
+        let locked = LockedRepo::open(&repo.root).unwrap();
+        lid_core::stamp::stamp(&locked, None, "ok").unwrap();
+        drop(locked);
         // The cited test file becomes a pipe: reading it waits for a writer.
         let test = root.join("tests/a.rs");
         std::fs::remove_file(&test).unwrap();

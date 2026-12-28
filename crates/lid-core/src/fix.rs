@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use crate::LidRepo;
 use crate::checks::{CheckId, Finding};
 use crate::edit::{self, EditError};
+use crate::lock::LockedRepo;
 use crate::model::{SpecId, SpecStatus};
 
 /// One spec-marker change that resolves a finding.
@@ -171,7 +172,7 @@ impl std::error::Error for ApplyError {
 /// # Errors
 /// An [`ApplyError`] for the first fix that could not be written, naming the
 /// fixes before it, which stay written.
-pub fn apply(repo: &LidRepo, fixes: &[Fix]) -> Result<(), Box<ApplyError>> {
+pub fn apply(repo: &LockedRepo, fixes: &[Fix]) -> Result<(), Box<ApplyError>> {
     for (i, fix) in fixes.iter().enumerate() {
         if let Err(source) = edit::set_spec_status(repo, &fix.spec, fix.to) {
             return Err(Box::new(ApplyError {
@@ -208,7 +209,7 @@ mod tests {
     }
     use crate::checks::default_checks;
 
-    fn repo(dir: &std::path::Path) -> LidRepo {
+    fn repo(dir: &std::path::Path) -> LockedRepo {
         let w = |rel: &str, text: &str| {
             let p = dir.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -227,7 +228,7 @@ mod tests {
         // AUTH-003 implemented, cited from code only; AUTH-004 deferred, cited.
         w("tests/a.rs", "// @spec AUTH-001\n");
         w("src/b.rs", "// @spec AUTH-003, AUTH-004\n");
-        LidRepo::discover(dir).unwrap()
+        LockedRepo::unlocked(LidRepo::discover(dir).unwrap())
     }
 
     fn all_findings(repo: &LidRepo) -> Vec<Finding> {

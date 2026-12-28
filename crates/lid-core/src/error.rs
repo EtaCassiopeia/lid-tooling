@@ -6,6 +6,7 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -85,6 +86,21 @@ pub enum LidError {
     UnsupportedSchemaVersion {
         found: u32,
         supported: &'static [u32],
+    },
+
+    /// The project's lock stayed taken for as long as an edit waits.
+    #[error(
+        "another edit of the project at {root} is still running after {} seconds; nothing was written, try again",
+        waited.as_secs()
+    )]
+    Busy { root: PathBuf, waited: Duration },
+
+    /// Nothing could be locked, so an edit would not be safe.
+    #[error("could not lock {path} to edit the project: {source}; nothing was written")]
+    Lock {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
     },
 }
 

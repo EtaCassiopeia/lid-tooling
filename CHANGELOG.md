@@ -91,6 +91,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Changed
 
+- The minimum supported Rust version is 1.89, for file locks in the standard library. Only building from source is
+  affected.
+- lid-core: the functions that edit a project (in `edit`, `fix::apply` and `stamp::stamp`) take a `lock::LockedRepo`
+  instead of a `LidRepo`. `LockedRepo::open` takes the project's lock and loads it.
 - `lidc init` and `lid_init` scaffold the LID 1.5.0 instruction file: the *Arrow segment* line describes cascade
   following reliance, and the workflow-doc link points at the 1.5.0 release.
 - A segment with neither `detail` nor `children` no longer stops the index from loading. The project loads and
@@ -177,6 +181,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   escaped differently (`%40` for `@`). They read the file on disk instead, so with unsaved changes a rename could edit the
   wrong line, and "Add spec" could add an ID twice. A file the project loads under two paths is now edited and listed
   once; the repeated edit could corrupt the file.
+- Two edits of a project at the same time no longer lose one of them. Two agents using `lid-mcp`, one agent sending two
+  calls at once, or an agent and the Intent Navigator could each be told their edit was saved when only one was, and
+  `lid_add_spec` could add the same ID twice. Edits now wait for each other, for up to 30 seconds. The same goes for
+  `lidc fix --apply`, `lidc stamp`, and two `init` runs in one directory, where the second is now refused.
 - Editors: closing or saving a `docs/arrows/index.yaml` that does not load no longer clears its error when the file, or
   its folder, is a symlink.
 - Editors: a new spec file or arrow doc gets next-ID and section-name completion before you save it when the project is

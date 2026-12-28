@@ -238,7 +238,8 @@ fn project_index(root: &Path, settings: &str) -> LidRepo {
 fn the_staleness_check_reports_a_changed_stamped_spec() {
     let dir = tempfile::tempdir().unwrap();
     let repo = project(dir.path(), "");
-    lid_core::stamp::stamp(&repo, None, "ok").unwrap();
+    let locked = lid_core::lock::LockedRepo::open(dir.path()).unwrap();
+    lid_core::stamp::stamp(&locked, None, "ok").unwrap();
     let check = lid_core::checks::staleness::StalenessCheck;
     assert_eq!(check.run(&repo), [] as [lid_core::Finding; 0]);
     write(

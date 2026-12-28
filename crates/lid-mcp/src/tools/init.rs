@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use lid_core::lock::ProjectLock;
 use lid_core::scaffold;
 use rmcp::model::ErrorData;
 use schemars::JsonSchema;
@@ -84,6 +85,9 @@ fn init_blocking(
             std::fs::canonicalize(path)
         })
         .map_err(McpToolError::Io)?;
+
+    // Before the test for an index: another init may be about to write one.
+    let _lock = ProjectLock::acquire(&root).map_err(|e| McpToolError::NotLocked(e.to_string()))?;
 
     let index_path = root.join("docs").join("arrows").join("index.yaml");
     if index_path.exists() {

@@ -69,6 +69,23 @@ graph TB
   core --> files
 ```
 
+### Edits at the same time
+
+An edit locks the project, loads it, checks the change against what it loaded, and writes. The next edit waits until the
+lock is released, for up to 30 seconds, and then fails without writing. This holds between threads and between
+processes: two agents on `lid-mcp`, the Navigator, `lidc fix --apply`, `lidc stamp` and `init`. Reading takes no lock.
+
+In code, the functions in `edit`, `fix` and `stamp` that write take a `LockedRepo` instead of a `LidRepo`, and opening one
+takes the lock. It is an operating system lock on the project's root directory. Nothing is added to the project, and a
+process that dies leaves no lock behind. Where a directory cannot be locked (Windows, some network file systems), a file
+named `lid-<hash>.lock` in the system's temporary directory is locked instead.
+
+It does not cover:
+
+- programs that do not take the lock, such as a text editor, `git checkout`, or VS Code's *Initialize Project*;
+- two machines that edit one network share;
+- two processes with different temporary directories, where the temporary file is used.
+
 ## lid-lsp
 
 `lid-lsp` loads the project as soon as the client sends `initialized`, before any file is opened. From then on it keeps

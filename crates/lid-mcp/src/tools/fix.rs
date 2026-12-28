@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use lid_core::CheckId;
 use lid_core::fix;
+use lid_core::{CheckId, LidRepo};
 use rmcp::model::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -50,22 +50,28 @@ pub async fn lid_fix(registry: &RepoRegistry, input: FixInput) -> Result<String,
         })?;
         filter.insert(id);
     }
-    let repo = registry
-        .load(&input.project_root)
-        .await
-        .map_err(ErrorData::from)?;
+    let requested = (!filter.is_empty()).then_some(filter);
+    let plan = move |repo: &LidRepo| {
+        let findings = lid_core::settings::run_checks(repo, requested.as_ref());
+        fix::fixes(repo, &findings)
+    };
     let apply = input.apply;
-    let planned = tokio::task::spawn_blocking(move || {
-        let requested = (!filter.is_empty()).then_some(filter);
-        let findings = lid_core::settings::run_checks(&repo, requested.as_ref());
-        let planned = fix::fixes(&repo, &findings);
-        if apply {
-            fix::apply(&repo, &planned)?;
-        }
-        Ok::<_, Box<fix::ApplyError>>(planned)
-    })
-    .await
-    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+    let planned = if apply {
+        registry
+            .with_locked(&input.project_root, move |repo| {
+                let planned = plan(repo);
+                fix::apply(repo, &planned).map(|()| planned)
+            })
+            .await?
+    } else {
+        let repo = registry
+            .load(&input.project_root)
+            .await
+            .map_err(ErrorData::from)?;
+        Ok(tokio::task::spawn_blocking(move || plan(&repo))
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?)
+    };
     let planned = match planned {
         Ok(planned) => planned,
         // Some fixes may be written: say which, and whether the project

@@ -24,7 +24,7 @@ This page is for people working on lid-tooling itself: how the repository is lai
 
 ## Prerequisites
 
-- Rust stable, 1.88 or later (via [rustup](https://rustup.rs/)).
+- Rust stable, 1.89 or later (via [rustup](https://rustup.rs/)).
 - Node.js and npm for the extensions and the Navigator page. CI uses Node 24.
 - JDK 21 for the IntelliJ plugin.
 - Python 3 for the docs site.

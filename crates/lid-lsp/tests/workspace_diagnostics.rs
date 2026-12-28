@@ -953,7 +953,7 @@ fn stamped_project() -> (tempfile::TempDir, PathBuf) {
         "tests/a.rs",
         "// @spec AUTH-001\n#[test]\nfn a() {\n    assert!(true);\n}\n",
     );
-    let repo = lid_core::LidRepo::discover(&root).unwrap();
+    let repo = lid_core::lock::LockedRepo::open(&root).unwrap();
     lid_core::stamp::stamp(&repo, None, "ok").unwrap();
     (dir, root)
 }

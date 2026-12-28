@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use crate::LidRepo;
+use crate::lock::LockedRepo;
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -21,7 +22,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// A tempdir copy of `extensions/test-fixtures/lid-project` with a comment
 /// line added to `index.yaml`, loaded as a repo.
 #[allow(clippy::unwrap_used)]
-pub(crate) fn fixture_repo() -> (tempfile::TempDir, LidRepo) {
+pub(crate) fn fixture_repo() -> (tempfile::TempDir, LockedRepo) {
     let src =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/test-fixtures/lid-project");
     let dir = tempfile::tempdir().unwrap();
@@ -31,5 +32,5 @@ pub(crate) fn fixture_repo() -> (tempfile::TempDir, LidRepo) {
     let raw = raw.replacen("arrows:\n", "# keep me\narrows:\n", 1);
     std::fs::write(&index, raw).unwrap();
     let repo = LidRepo::discover(dir.path()).unwrap();
-    (dir, repo)
+    (dir, LockedRepo::unlocked(repo))
 }
