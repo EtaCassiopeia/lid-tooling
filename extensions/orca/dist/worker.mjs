@@ -688,10 +688,14 @@ async function startServer(root, command = "lid-lsp", args = []) {
     return { kind: "failed", message: reason(error) };
   }
 }
+var PROJECT_FOLDERS = /* @__PURE__ */ new Set(["arrows", "intent", "specs", "llds", "decisions"]);
+function affectsProject(file) {
+  if (file === null) return true;
+  return PROJECT_FOLDERS.has(file.split(path2.sep)[0] ?? "") || file.endsWith(".md");
+}
 function watch2(root, onChange, onLost) {
   const watcher = fs.watch(path2.join(root, "docs"), { recursive: true }, (_event, file) => {
-    const top = file === null ? void 0 : file.toString().split(path2.sep)[0];
-    if (top === void 0 || top === "arrows" || top === "intent") onChange();
+    if (affectsProject(file)) onChange();
   });
   watcher.on("error", () => onLost());
   return { dispose: () => watcher.close() };
@@ -713,8 +717,10 @@ function deactivate() {
   stop = void 0;
 }
 export {
+  affectsProject,
   deactivate,
   activate as default,
   exitReason,
-  startServer
+  startServer,
+  watch2 as watch
 };

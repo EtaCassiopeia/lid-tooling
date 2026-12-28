@@ -28,8 +28,8 @@ export type Deps = {
   realpath(file: string): string
   /** Starts lid-lsp for `root` and runs the initialize handshake. */
   startServer(root: string): Promise<StartResult>
-  /** Calls `onChange` when anything under docs/arrows/ or docs/intent/ changes, and `onLost` once
-   *  if it can no longer watch (the folder went away). Throws when it cannot start. */
+  /** Calls `onChange` when a file under docs/ that the project is read from changes, and `onLost`
+   *  once if it can no longer watch (the folder went away). Throws when it cannot start. */
   watch(root: string, onChange: () => void, onLost: () => void): { dispose(): void }
 }
 

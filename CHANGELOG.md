@@ -172,6 +172,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Orca: the Intent Navigator graph and the status item follow changes made outside Orca to `docs/specs/`, `docs/llds/`,
+  `docs/decisions/` and any other Markdown file under `docs/`. Only `docs/arrows/` and `docs/intent/` were watched, so a
+  schema 1 project kept its old spec counts, and no project picked up an edited high-level design.
 - `implementing-artifacts` checks paths written on the header line (``**Implementing artifacts**: `src/a.rs` ``), and
   bullets below a header with text after its colon or with the colon inside the bold. All of these were ignored, so a
   project with stale ones will start to see errors.

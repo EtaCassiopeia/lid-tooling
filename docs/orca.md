@@ -55,13 +55,13 @@ The Navigator and the status item need code, so the plugin runs a worker: a Node
 | `terminal:send` | Opening a terminal that runs `lidc check`, and closing the one it opened before |
 | `agent:read` | Re-running the check when an agent finishes a turn or stops to ask for input |
 
-The worker runs `lid-lsp` in the workspace folder and watches everything under `docs/arrows/` and `docs/intent/`. Edits made in the Navigator are carried out by `lid-lsp`, which writes `index.yaml` and spec files directly, as it does for VS Code and IntelliJ. The capabilities above do not cover those writes: a `trusted-worker` plugin already has your user account's file access.
+The worker runs `lid-lsp` in the workspace folder and watches `docs/` for changes to LID files. Edits made in the Navigator are carried out by `lid-lsp`, which writes `index.yaml` and spec files directly, as it does for VS Code and IntelliJ. The capabilities above do not cover those writes: a `trusted-worker` plugin already has your user account's file access.
 
 ## Intent Navigator
 
 Open the **Intent Navigator** panel in a workspace that has `docs/arrows/index.yaml`. It is the same page as in VS Code and IntelliJ, with the same editing; [Intent Navigator](navigator.md) describes it. Clicking a document or a spec opens the file in Orca's editor.
 
-The graph follows the focused workspace and redraws when anything under `docs/arrows/` or `docs/intent/` changes.
+The graph follows the focused workspace. It redraws when anything under `docs/arrows/`, `docs/intent/`, `docs/specs/`, `docs/llds/` or `docs/decisions/` changes, or any other Markdown file under `docs/`. A change made outside Orca to a file elsewhere, such as source code or a spec file an arrow doc lists outside `docs/`, shows the next time the check re-runs; see [Check status](#check-status).
 
 If `lid-lsp` is missing, is too old to serve the Navigator ("…; update lid-tooling."), or exits, the panel says so instead of drawing a graph. Reopening the panel starts it again.
 
@@ -87,10 +87,10 @@ The check re-runs (the plugin tells `lid-lsp` to reload) when:
 - a file is saved in Orca's editor;
 - an agent in a terminal finishes a tool call;
 - any agent, terminal or chat, finishes a turn or stops to ask for input, in any workspace: an agent in another worktree of the same repository can change files this one shares;
-- a watched LID file changes;
+- a file under `docs/` that redraws the graph changes, wherever it was edited;
 - you switch workspace.
 
-Changes made outside Orca, in another editor or by `git checkout`, show up at the next of these, or when you press the item. Saves are never held up or altered by it. The item is hidden in workspaces that are not LID projects, and after you switch to another LID workspace until that workspace's check has run.
+Other changes made outside Orca, in another editor or by `git checkout`, show up at the next of these, or when you press the item. Saves are never held up or altered by it. The item is hidden in workspaces that are not LID projects, and after you switch to another LID workspace until that workspace's check has run.
 
 Pressing the item, or running **LID: Run lidc check** from the command palette, opens a terminal running `lidc check`, which lists the findings, and focuses it. Doing it again in the same workspace closes the `lidc check` terminal the plugin opened there before, so there is one such tab per workspace. A terminal you opened yourself is never closed. After Orca restarts the plugin, the next press opens a new tab without closing the old one.
 
