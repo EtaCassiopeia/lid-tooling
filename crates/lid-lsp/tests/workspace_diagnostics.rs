@@ -1355,6 +1355,151 @@ mod linked {
         }
     }
 
+    const INDEX: &str = "docs/arrows/index.yaml";
+    const BROKEN: &str = "schema_version: 2\narrows: [a\n";
+
+    /// The codes of each publish on `path`, in order, until none comes for a
+    /// second.
+    fn publishes(s: &Session, path: &Path) -> Vec<Vec<String>> {
+        let target = uri(path);
+        let mut out = Vec::new();
+        while let Ok(msg) = s.rx.recv_timeout(Duration::from_millis(1000)) {
+            if let Some(diags) = s.record(&msg)
+                && msg["params"]["uri"] == target.as_str()
+            {
+                out.push(codes(&diags).into_iter().map(str::to_owned).collect());
+            }
+        }
+        out
+    }
+
+    /// Asserts that something is published on `path`, and only its one load
+    /// error each time.
+    fn assert_only_load(s: &Session, path: &Path, when: &str) {
+        let first = s.wait_publish(path, when, |_| true);
+        assert_eq!(codes(&first), ["load"], "{when}");
+        let rest = publishes(s, path);
+        assert!(rest.iter().all(|c| c == &["load"]), "{when}: {rest:?}");
+    }
+
+    /// Opens, saves and closes the index at `path`, whose load error was
+    /// already published.
+    fn assert_load_error_stays(s: &mut Session, path: &Path, what: &str) {
+        open(s, path, BROKEN);
+        // Opening need not publish: the error is there already.
+        let opened = publishes(s, path);
+        assert!(opened.iter().all(|c| c == &["load"]), "{what}: {opened:?}");
+        s.save(path);
+        assert_only_load(s, path, &format!("{what}, saved"));
+        close(s, path);
+        assert_only_load(s, path, &format!("{what}, closed"));
+    }
+
+    // @spec CORE-056
+    #[test]
+    fn an_index_that_does_not_load_keeps_its_error_saved_and_closed() {
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = fs::canonicalize(outside.path()).unwrap().join("index.yaml");
+        fs::write(&elsewhere, SCHEMA_2).unwrap();
+        for (what, file, links) in [
+            ("not a link", INDEX, vec![]),
+            (
+                "a link",
+                "docs/shared/index.yaml",
+                vec![(INDEX, "../shared/index.yaml")],
+            ),
+            (
+                "in a linked folder",
+                "docs/shared/index.yaml",
+                vec![("docs/arrows", "shared")],
+            ),
+            (
+                "a link out of the project",
+                "docs/notes.md",
+                vec![(INDEX, elsewhere.to_str().unwrap())],
+            ),
+        ] {
+            let (_dir, root) = project(&[(file, BROKEN)], &links);
+            let index = root.join(INDEX);
+            let mut s = Session::start(&root);
+            s.wait_publish(&index, "the startup error", has("load"));
+            assert_load_error_stays(&mut s, &index, what);
+        }
+    }
+
+    /// A project whose index is a link to a file that does not parse.
+    fn broken_link() -> (tempfile::TempDir, PathBuf) {
+        project(
+            &[("docs/shared/index.yaml", BROKEN)],
+            &[(INDEX, "../shared/index.yaml")],
+        )
+    }
+
+    // @spec CORE-056
+    #[test]
+    fn a_linked_index_opened_through_another_link_to_the_root_keeps_its_error() {
+        let (_dir, root) = broken_link();
+        let links = tempfile::tempdir().unwrap();
+        let alias = links.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let mut s = Session::start(&root);
+        s.wait_publish(&root.join(INDEX), "the startup error", has("load"));
+        assert_load_error_stays(&mut s, &alias.join(INDEX), "through the alias");
+    }
+
+    // @spec CORE-056
+    #[test]
+    fn a_linked_index_restored_after_its_deletion_keeps_its_error() {
+        let (_dir, root) = broken_link();
+        let index = root.join(INDEX);
+        let mut s = Session::start(&root);
+        s.wait_publish(&index, "the startup error", has("load"));
+        fs::remove_file(&index).unwrap();
+        s.save(&index);
+        s.wait_state(&index, "no error without an index", <[Value]>::is_empty);
+        std::os::unix::fs::symlink("../shared/index.yaml", &index).unwrap();
+        s.save(&index);
+        s.wait_publish(&index, "the error is back", has("load"));
+        assert_load_error_stays(&mut s, &index, "restored");
+    }
+
+    // @spec CORE-056
+    #[test]
+    fn a_linked_index_that_appears_while_its_buffer_is_open_keeps_its_error() {
+        let (_dir, root) = project(&[("docs/shared/index.yaml", BROKEN)], &[]);
+        let index = root.join(INDEX);
+        fs::create_dir_all(root.join("docs/arrows")).unwrap();
+        let mut s = Session::start(&root);
+        open(&mut s, &index, BROKEN);
+        s.drain(Duration::from_millis(500));
+        std::os::unix::fs::symlink("../shared/index.yaml", &index).unwrap();
+        s.save(&index);
+        assert_only_load(&s, &index, "saved");
+        close(&mut s, &index);
+        assert_only_load(&s, &index, "closed");
+    }
+
+    // @spec CORE-056
+    #[test]
+    fn a_linked_index_that_breaks_after_a_load_keeps_its_error() {
+        for schema in [SCHEMA_1, SCHEMA_2] {
+            let (_dir, root) = project(
+                &[
+                    ("docs/shared/index.yaml", schema),
+                    ("docs/shared/auth.md", "# auth\n"),
+                ],
+                &[("docs/arrows", "shared")],
+            );
+            let index = root.join(INDEX);
+            let mut s = Session::start_with(&root, &opt_in());
+            s.wait_summary(0, "a good load", |v| v["status"] == "checked");
+            fs::write(&index, BROKEN).unwrap();
+            s.save(&index);
+            s.wait_publish(&index, "the error", has("load"));
+            assert_load_error_stays(&mut s, &index, schema);
+        }
+    }
+
     // @spec CORE-053
     #[test]
     fn a_reload_publishes_from_the_open_buffer() {
