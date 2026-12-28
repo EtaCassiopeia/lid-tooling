@@ -1,0 +1,507 @@
+//! End-to-end: rename, references and the "Add spec" quick fix read the
+//! buffer of an open file, and answer with its URI, however the client spells
+//! the path.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tower_lsp::lsp_types::Url;
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+const SPECS: &str = "- [ ] **AUTH-001**: log in.\n";
+const SOURCE: &str = "// @spec AUTH-001\n";
+const DESIGN: &str = "## Relies on\n\n- a (`auth`; AUTH-001). Unpinned.\n";
+
+const SPECS_PATH: &str = "docs/intent/auth/auth-specs.md";
+const SOURCE_PATH: &str = "src/a.rs";
+const DESIGN_PATH: &str = "docs/intent/page/page-design.md";
+
+fn uri(path: &Path) -> String {
+    Url::from_file_path(path).unwrap().to_string()
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// A project at `root` with one spec, cited in a source file and relied on by
+/// a design doc.
+fn project(root: &Path) {
+    write(
+        root,
+        "docs/arrows/index.yaml",
+        "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+    );
+    write(root, "docs/arrows/auth.md", "# auth\n");
+    write(root, SPECS_PATH, SPECS);
+    write(root, SOURCE_PATH, SOURCE);
+    write(root, DESIGN_PATH, DESIGN);
+}
+
+fn temp() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fs::canonicalize(dir.path()).unwrap();
+    (dir, path)
+}
+
+/// A temp folder with a project in it, and a symlink to the project's root.
+#[cfg(unix)]
+fn aliased_project() -> (tempfile::TempDir, PathBuf) {
+    let (dir, top) = temp();
+    let (real, alias) = (top.join("real"), top.join("alias"));
+    project(&real);
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    (dir, alias)
+}
+
+/// Makes `link` of the project at `root` a symlink to its file `target`.
+#[cfg(unix)]
+fn link(root: &Path, target: &str, link: &str) {
+    let link = root.join(link);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(root.join(target), link).unwrap();
+}
+
+/// `text` as a buffer with an unsaved line above it.
+fn unsaved(text: &str) -> String {
+    format!("\n{text}")
+}
+
+fn read_message(reader: &mut impl BufRead) -> Option<Value> {
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("Content-Length:") {
+            length = value.trim().parse().ok()?;
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+/// One edit: line, start and end column, new text.
+type Edit = (u64, u64, u64, String);
+
+struct Session {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+    next_id: u64,
+}
+
+impl Session {
+    /// A server on the workspace at `root`, as the client spells it.
+    fn start(root: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lid-lsp"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn lid-lsp");
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(msg) = read_message(&mut stdout) {
+                if tx.send(msg).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut s = Self {
+            child,
+            stdin,
+            rx,
+            next_id: 0,
+        };
+        s.request(
+            "initialize",
+            &json!({"capabilities": {}, "rootUri": uri(root)}),
+        );
+        s.send(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+        s
+    }
+
+    fn send(&mut self, msg: &Value) {
+        let body = msg.to_string();
+        write!(self.stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// The result of `method`.
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let msg = self.rx.recv_timeout(left).expect(method);
+            if msg["id"] == id && msg.get("method").is_none() {
+                assert!(msg.get("error").is_none(), "{method}: {msg}");
+                return msg["result"].clone();
+            }
+        }
+    }
+
+    fn open(&mut self, uri: &str, text: &str) {
+        self.send(
+            &json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument":
+            {"uri": uri, "languageId": "x", "version": 1, "text": text}}}),
+        );
+    }
+
+    /// The edits that rename the ID at `(line, 12)` of `uri` to `new`.
+    fn rename(&mut self, uri: &str, line: u32, new: &str) -> BTreeMap<String, Vec<Edit>> {
+        let result = self.request(
+            "textDocument/rename",
+            &json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 12},
+                "newName": new}),
+        );
+        let edit = |e: &Value| {
+            let (start, end) = (&e["range"]["start"], &e["range"]["end"]);
+            assert_eq!(start["line"], end["line"]);
+            (
+                start["line"].as_u64().unwrap(),
+                start["character"].as_u64().unwrap(),
+                end["character"].as_u64().unwrap(),
+                e["newText"].as_str().unwrap().to_owned(),
+            )
+        };
+        result["changes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(uri, edits)| {
+                let edits = edits.as_array().unwrap().iter().map(edit).collect();
+                (uri.clone(), edits)
+            })
+            .collect()
+    }
+
+    /// The URI and line of each reference to the ID at `(line, 12)`, sorted.
+    fn references(&mut self, uri: &str, line: u32) -> Vec<(String, u64)> {
+        let result = self.request(
+            "textDocument/references",
+            &json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 12},
+                "context": {"includeDeclaration": true}}),
+        );
+        let mut found: Vec<_> = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                (
+                    l["uri"].as_str().unwrap().to_owned(),
+                    l["range"]["start"]["line"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// The quick fixes for the undefined AUTH-009 cited on line 0 of `uri`:
+    /// title, edited URIs and whether it is the preferred one.
+    fn add_spec_fixes(&mut self, uri: &str) -> Vec<(String, Vec<String>, bool)> {
+        let range = json!({"start": {"line": 0, "character": 9},
+            "end": {"line": 0, "character": 17}});
+        let result = self.request(
+            "textDocument/codeAction",
+            &json!({"textDocument": {"uri": uri}, "range": range, "context": {"diagnostics": [
+                {"range": range, "source": "lid-lsp", "code": "reverse-orphan", "message": ""}
+            ]}}),
+        );
+        result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                let changes = a["edit"]["changes"].as_object().unwrap();
+                (
+                    a["title"].as_str().unwrap().to_owned(),
+                    changes.keys().cloned().collect(),
+                    a["isPreferred"] == true,
+                )
+            })
+            .collect()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The rename to AUTH-101 of the eight-column ID at column `start` of `line`.
+fn renamed(line: u64, start: u64) -> Vec<Edit> {
+    vec![(line, start, start + 8, "AUTH-101".to_owned())]
+}
+
+/// Applies `changes` to the files on disk, one URI after the other.
+#[cfg(unix)]
+fn apply_to_disk(changes: &BTreeMap<String, Vec<Edit>>) {
+    for (uri, edits) in changes {
+        let path = Url::parse(uri).unwrap().to_file_path().unwrap();
+        let mut lines: Vec<String> = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        for (line, start, end, text) in edits {
+            let index = |n: &u64| usize::try_from(*n).unwrap();
+            lines[index(line)].replace_range(index(start)..index(end), text);
+        }
+        fs::write(path, lines.join("\n") + "\n").unwrap();
+    }
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn rename_through_a_symlinked_root_edits_the_open_buffers() {
+    let (_dir, alias) = aliased_project();
+    let at = |rel: &str| uri(&alias.join(rel));
+    let mut s = Session::start(&alias);
+    s.open(&at(SPECS_PATH), &unsaved(SPECS));
+    s.open(&at(SOURCE_PATH), &unsaved(SOURCE));
+    let expected = BTreeMap::from([
+        (at(SPECS_PATH), renamed(1, 8)),
+        (at(SOURCE_PATH), renamed(1, 9)),
+        // Closed, so read from disk.
+        (at(DESIGN_PATH), renamed(2, 13)),
+    ]);
+    assert_eq!(s.rename(&at(SPECS_PATH), 1, "AUTH-101"), expected);
+    assert_eq!(s.rename(&at(SOURCE_PATH), 1, "AUTH-101"), expected);
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn rename_edits_the_buffer_of_a_linked_file_under_the_path_it_was_opened_by() {
+    let (_dir, root) = temp();
+    project(&root);
+    write(&root, "docs/shared/auth.md", SPECS);
+    link(&root, "docs/shared/auth.md", SPECS_PATH);
+    for opened in ["docs/shared/auth.md", SPECS_PATH] {
+        let mut s = Session::start(&root);
+        let opened = uri(&root.join(opened));
+        s.open(&opened, &unsaved(SPECS));
+        let edits = s.rename(&opened, 1, "AUTH-101");
+        assert_eq!(
+            edits,
+            BTreeMap::from([
+                (opened, renamed(1, 8)),
+                (uri(&root.join(SOURCE_PATH)), renamed(0, 9)),
+                (uri(&root.join(DESIGN_PATH)), renamed(2, 13)),
+            ])
+        );
+    }
+}
+
+// @spec CORE-055
+#[test]
+fn rename_keeps_the_escaping_of_the_clients_uri() {
+    let (_dir, top) = temp();
+    let root = top.join("@scope");
+    project(&root);
+    let mut s = Session::start(&root);
+    let escaped = uri(&root.join(SPECS_PATH)).replace('@', "%40");
+    assert!(escaped.contains("%40scope"), "{escaped}");
+    s.open(&escaped, &unsaved(SPECS));
+    let edits = s.rename(&escaped, 1, "AUTH-101");
+    assert_eq!(edits.get(&escaped), Some(&renamed(1, 8)), "{edits:?}");
+    assert_eq!(edits.len(), 3, "{edits:?}");
+}
+
+/// A project that loads its spec file and its design doc under two paths.
+#[cfg(unix)]
+fn project_with_both_loaded() -> (tempfile::TempDir, PathBuf) {
+    let (dir, root) = temp();
+    project(&root);
+    link(&root, SPECS_PATH, "docs/intent/login/login-specs.md");
+    link(&root, DESIGN_PATH, "docs/intent/copy/copy-design.md");
+    (dir, root)
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn a_file_loaded_under_two_paths_is_edited_and_listed_once() {
+    let (_dir, root) = project_with_both_loaded();
+    let source = uri(&root.join(SOURCE_PATH));
+    let mut s = Session::start(&root);
+    s.open(&source, SOURCE);
+
+    let found = s.references(&source, 0);
+    assert_eq!(found.len(), 3, "{found:?}");
+
+    let changes = s.rename(&source, 0, "AUTHENTICATION-001");
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    apply_to_disk(&changes);
+    for (rel, before) in [
+        (SPECS_PATH, SPECS),
+        (SOURCE_PATH, SOURCE),
+        (DESIGN_PATH, DESIGN),
+    ] {
+        assert_eq!(
+            fs::read_to_string(root.join(rel)).unwrap(),
+            before.replace("AUTH-001", "AUTHENTICATION-001"),
+            "{rel}"
+        );
+    }
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn of_two_buffers_of_one_file_the_one_asked_from_is_edited() {
+    let (_dir, root) = project_with_both_loaded();
+    let paths = [SPECS_PATH, "docs/intent/login/login-specs.md"].map(|p| uri(&root.join(p)));
+    let mut s = Session::start(&root);
+    for path in &paths {
+        s.open(path, &unsaved(SPECS));
+    }
+    for (asked, other) in [(&paths[0], &paths[1]), (&paths[1], &paths[0])] {
+        let edits = s.rename(asked, 1, "AUTH-101");
+        assert_eq!(edits.get(asked), Some(&renamed(1, 8)), "{edits:?}");
+        assert!(!edits.contains_key(other), "{edits:?}");
+    }
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn of_two_buffers_of_one_file_the_one_under_the_loaded_path_is_edited() {
+    let (_dir, root) = temp();
+    project(&root);
+    // Sorts before the link, so the order of the URIs does not decide.
+    write(&root, "docs/a/auth.md", SPECS);
+    link(&root, "docs/a/auth.md", SPECS_PATH);
+    let target = uri(&root.join("docs/a/auth.md"));
+    let loaded = uri(&root.join(SPECS_PATH));
+    let source = uri(&root.join(SOURCE_PATH));
+    let mut s = Session::start(&root);
+    s.open(&target, SPECS);
+    s.open(&loaded, &unsaved(SPECS));
+    s.open(&source, SOURCE);
+    let edits = s.rename(&source, 0, "AUTH-101");
+    assert_eq!(edits.get(&loaded), Some(&renamed(1, 8)), "{edits:?}");
+    assert!(!edits.contains_key(&target), "{edits:?}");
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn references_through_a_symlinked_root_use_the_clients_uris() {
+    let (_dir, alias) = aliased_project();
+    let at = |rel: &str| uri(&alias.join(rel));
+    let mut s = Session::start(&alias);
+    s.open(&at(SOURCE_PATH), SOURCE);
+    let mut expected = vec![
+        (at(SPECS_PATH), 0),
+        (at(SOURCE_PATH), 0),
+        (at(DESIGN_PATH), 2),
+    ];
+    expected.sort();
+    assert_eq!(s.references(&at(SOURCE_PATH), 0), expected);
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn add_spec_reads_the_open_spec_buffer_through_a_symlinked_root() {
+    let (_dir, alias) = aliased_project();
+    let at = |rel: &str| uri(&alias.join(rel));
+    let mut s = Session::start(&alias);
+    s.open(&at(SOURCE_PATH), "// @spec AUTH-009\n");
+    assert_eq!(
+        s.add_spec_fixes(&at(SOURCE_PATH)),
+        [(
+            format!("Add AUTH-009 to {SPECS_PATH}"),
+            vec![at(SPECS_PATH)],
+            true
+        )]
+    );
+    // Applied to the buffer and not saved: it must not be offered again.
+    s.open(
+        &at(SPECS_PATH),
+        &format!("{SPECS}- [ ] **AUTH-009**: new.\n"),
+    );
+    assert_eq!(s.add_spec_fixes(&at(SOURCE_PATH)), []);
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn add_spec_is_offered_once_for_a_file_loaded_under_two_paths() {
+    let (_dir, root) = project_with_both_loaded();
+    // Without it each path would infer its own prefix.
+    write(
+        &root,
+        SPECS_PATH,
+        &format!("---\nprefix: AUTH\n---\n{SPECS}"),
+    );
+    let source = uri(&root.join(SOURCE_PATH));
+    let mut s = Session::start(&root);
+    s.open(&source, "// @spec AUTH-009\n");
+    let fixes = s.add_spec_fixes(&source);
+    assert_eq!(fixes.len(), 1, "{fixes:?}");
+    assert!(fixes[0].2, "the only one is preferred: {fixes:?}");
+}
+
+// @spec CORE-055
+#[test]
+fn an_old_revision_open_in_a_diff_is_not_the_file() {
+    let (_dir, root) = temp();
+    project(&root);
+    let file = uri(&root.join(SPECS_PATH));
+    let source = uri(&root.join(SOURCE_PATH));
+    let mut s = Session::start(&root);
+    s.open(&file.replace("file:", "diff:"), &unsaved(SPECS));
+    s.open(&source, SOURCE);
+    let edits = s.rename(&source, 0, "AUTH-101");
+    assert_eq!(edits.get(&file), Some(&renamed(0, 8)), "{edits:?}");
+    assert_eq!(edits.len(), 3, "{edits:?}");
+}
+
+// @spec CORE-055
+#[cfg(unix)]
+#[test]
+fn a_source_file_is_edited_under_its_real_path_rather_than_a_link() {
+    let (_dir, root) = temp();
+    project(&root);
+    // Sorts before `src/a.rs`, so the order of the URIs does not decide.
+    link(&root, SOURCE_PATH, "src/0.rs");
+    let (real, linked) = (uri(&root.join(SOURCE_PATH)), uri(&root.join("src/0.rs")));
+    let specs = uri(&root.join(SPECS_PATH));
+    let mut s = Session::start(&root);
+    for path in [&real, &linked] {
+        s.open(path, &unsaved(SOURCE));
+    }
+    s.open(&specs, SPECS);
+    let edits = s.rename(&specs, 0, "AUTH-101");
+    assert_eq!(edits.get(&real), Some(&renamed(1, 9)), "{edits:?}");
+    assert!(!edits.contains_key(&linked), "{edits:?}");
+}

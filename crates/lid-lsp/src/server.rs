@@ -74,6 +74,7 @@ use tower_lsp::{Client, LanguageServer};
 
 use crate::handlers;
 use crate::handlers::check_summary::{self, CheckSummary, CheckSummaryParams};
+use crate::handlers::files::{ClientRoot, ProjectFiles};
 use crate::handlers::workspace_diagnostics::{self as wsd, WorkspaceDiagnostic, WorkspaceMap};
 use crate::navigator::{self, COMMANDS, Command, GraphChanged, GraphParams, PROTOCOL_VERSION};
 
@@ -723,10 +724,9 @@ pub struct State {
     /// The client's workspace root, from `initialize`: where to discover
     /// the repo before any file is opened.
     workspace_root: OnceCell<PathBuf>,
-    /// The workspace root resolved (as `lid-core` resolves paths) and as
-    /// the client spells it, so files are published under the client's
-    /// spelling (`/var/...`, not `/private/var/...`).
-    client_root: OnceCell<(PathBuf, PathBuf)>,
+    /// The workspace root as the client spells it, so files are published
+    /// under the client's spelling.
+    client_root: OnceCell<ClientRoot>,
     /// The `settings.base` project of the last load, by the commit it
     /// named: a reload that has not moved it skips `git archive`.
     base_cache: Arc<StdMutex<BaseCache>>,
@@ -1149,13 +1149,12 @@ impl State {
     /// The URI of `path` as the client spells it: rebased onto the client's
     /// workspace root when it lies under the resolved one.
     fn client_uri(&self, path: &Path) -> Option<Url> {
-        let path = match self.client_root.get() {
-            Some((resolved, spelled)) => path
-                .strip_prefix(resolved)
-                .map_or_else(|_| path.to_path_buf(), |rest| spelled.join(rest)),
-            None => path.to_path_buf(),
-        };
-        Url::from_file_path(path).ok()
+        handlers::files::client_uri(self.client_root.get(), path)
+    }
+
+    /// The files of `repo` for a request from the document `uri`. Blocking.
+    fn project_files(&self, repo: &LidRepo, uri: &Url) -> ProjectFiles<'_> {
+        ProjectFiles::new(repo, &self.store, self.client_root.get(), uri)
     }
 
     /// The stored workspace diagnostics for the file at `path`.
@@ -1444,8 +1443,8 @@ impl LanguageServer for LidServer {
             .and_then(|f| f.uri.to_file_path().ok())
             .or_else(|| params.root_uri.as_ref().and_then(|u| u.to_file_path().ok()));
         if let Some(root) = root {
-            if let Ok(resolved) = std::fs::canonicalize(&root) {
-                let _ = self.client_root.set((resolved, root.clone()));
+            if let Some(client_root) = ClientRoot::new(&root) {
+                let _ = self.client_root.set(client_root);
             }
             let _ = self.workspace_root.set(root);
         }
@@ -1724,15 +1723,14 @@ impl LanguageServer for LidServer {
             return Ok(None);
         };
         let diagnostics = params.context.diagnostics;
+        // Clients ask on every cursor move; every action answers a diagnostic.
+        if diagnostics.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
         let actions = self
             .blocking(move |state| {
-                handlers::code_action::code_actions(
-                    &repo,
-                    &state.store,
-                    &uri,
-                    &doc.text,
-                    &diagnostics,
-                )
+                let files = state.project_files(&repo, &uri);
+                handlers::code_action::code_actions(&repo, &files, &uri, &doc.text, &diagnostics)
             })
             .await?;
         Ok(Some(actions))
@@ -1872,9 +1870,10 @@ impl LanguageServer for LidServer {
             return Ok(None);
         };
         self.blocking(move |state| {
+            let files = state.project_files(&repo, &uri);
             handlers::references::references_at_position(
                 &repo,
-                &state.store,
+                &files,
                 Path::new(uri.path()),
                 &doc.text,
                 position,
@@ -1913,9 +1912,10 @@ impl LanguageServer for LidServer {
         };
         let renamed = self
             .blocking(move |state| {
+                let files = state.project_files(&repo, &uri);
                 handlers::rename::rename_at_position(
                     &repo,
-                    &state.store,
+                    &files,
                     Path::new(uri.path()),
                     &doc.text,
                     position,

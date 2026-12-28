@@ -172,6 +172,11 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Editors: rename, find references and the "Add spec" quick fix use the open buffer of a file whose URI differs from the
+  one lid-lsp builds for it: the project opened through a symlink, a linked file opened by its target, or a character
+  escaped differently (`%40` for `@`). They read the file on disk instead, so with unsaved changes a rename could edit the
+  wrong line, and "Add spec" could add an ID twice. A file the project loads under two paths is now edited and listed
+  once; the repeated edit could corrupt the file.
 - Editors: a new spec file or arrow doc gets next-ID and section-name completion before you save it when the project is
   opened through a symlink (`/tmp/p` for `/private/tmp/p` on macOS). It got none until the first save. An unsaved test
   file in a folder that does not exist yet now counts for `staleness` there too.

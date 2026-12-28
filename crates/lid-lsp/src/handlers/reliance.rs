@@ -10,13 +10,14 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use lid_core::parse::reliance::{RelianceMention, Span, reliance_mentions, short_form_prefix};
-use lid_core::{DocStore, LidRepo, SpecId};
+use lid_core::{LidRepo, SpecId};
 use tower_lsp::lsp_types::{Position, Range, TextEdit, Url};
 
+use super::files::ProjectFiles;
 use super::position::{byte_range_to_lsp_range, line_and_cursor};
-use super::rename::read_path;
 
 /// The spec ID under `position` in an entry of the Markdown file `path`, and
 /// its range. In a range of IDs only its two ends are written out.
@@ -69,9 +70,13 @@ pub(crate) fn prepare_rename_at(
 
 /// Where the project's design docs mention `id` in an entry, itself or within
 /// a range, which is located by its first ID.
-pub(crate) fn mentions_of(repo: &LidRepo, store: &DocStore, id: &SpecId) -> Vec<(Url, Range)> {
+pub(crate) fn mentions_of(
+    repo: &LidRepo,
+    files: &ProjectFiles<'_>,
+    id: &SpecId,
+) -> Vec<(Url, Range)> {
     let mut out = Vec::new();
-    for (uri, text) in design_docs(repo, store) {
+    for (uri, text) in design_docs(repo, files) {
         for mention in reliance_mentions(&text) {
             let span = match single_id(repo, &mention) {
                 Some((single, span)) if single == id => span,
@@ -91,12 +96,12 @@ pub(crate) fn mentions_of(repo: &LidRepo, store: &DocStore, id: &SpecId) -> Vec<
 /// the renamed ID gets the old prefix, so that it names the same spec still.
 pub(crate) fn rename_edits(
     repo: &LidRepo,
-    store: &DocStore,
+    files: &ProjectFiles<'_>,
     old: &SpecId,
     new: &SpecId,
 ) -> Vec<(Url, Vec<TextEdit>)> {
     let mut out = Vec::new();
-    for (uri, text) in design_docs(repo, store) {
+    for (uri, text) in design_docs(repo, files) {
         let mut edits = Vec::new();
         // Whether the mention before now ends in another prefix than it did.
         let mut prefix_changed = false;
@@ -185,17 +190,21 @@ fn covers(span: &Span, (line, byte): (usize, usize)) -> bool {
     span.line == line && span.bytes.start <= byte && byte <= span.bytes.end
 }
 
-/// The text of every design doc, from the editor's buffer when it is open.
+/// The URI and text of every design doc, from the editor's buffer when it is
+/// open. A doc loaded under two paths comes twice, with the same URI.
 /// All are read, not only those that named the ID at the last load: there are
 /// few, and an unsaved entry counts too.
-fn design_docs(repo: &LidRepo, store: &DocStore) -> impl Iterator<Item = (Url, String)> {
+fn design_docs(
+    repo: &LidRepo,
+    files: &ProjectFiles<'_>,
+) -> impl Iterator<Item = (Url, Arc<String>)> {
     let paths: BTreeSet<&Path> = repo
         .llds
         .iter()
         .chain(&repo.root_hld)
         .map(|doc| doc.path.as_path())
         .collect();
-    paths.into_iter().filter_map(|path| read_path(store, path))
+    paths.into_iter().filter_map(|path| files.read(path))
 }
 
 fn edit(text: &str, span: &Span, new_text: String) -> Option<TextEdit> {
@@ -219,6 +228,7 @@ mod tests {
 
     use super::super::{definition, hover, references, rename};
     use super::*;
+    use lid_core::DocStore;
     use lid_core::checks::{Check, RelianceCheck};
 
     const SPECS: &str = "\
@@ -275,6 +285,10 @@ mod tests {
             }
         }
 
+        fn files(&self) -> ProjectFiles<'_> {
+            ProjectFiles::of(&self.repo, &self.store)
+        }
+
         fn page(&self) -> PathBuf {
             self.root.join("docs/intent/page/page-design.md")
         }
@@ -298,7 +312,7 @@ mod tests {
             let path = self.root.join(rel);
             references::references_at_position(
                 &self.repo,
-                &self.store,
+                &self.files(),
                 &path,
                 &fs::read_to_string(&path).unwrap(),
                 at,
@@ -318,16 +332,16 @@ mod tests {
         /// Every file, as the editor has it, after renaming the ID at `at`
         /// in `path`.
         fn rename_from(&self, path: &Path, at: Position, new: &str) -> Vec<(String, String)> {
-            let (_, text) = read_path(&self.store, path).unwrap();
-            let edit =
-                rename::rename_at_position(&self.repo, &self.store, path, &text, at, new).unwrap();
+            let (_, text) = self.files().read(path).unwrap();
+            let edit = rename::rename_at_position(&self.repo, &self.files(), path, &text, at, new)
+                .unwrap();
             let mut out: Vec<_> = edit
                 .changes
                 .unwrap()
                 .into_iter()
                 .map(|(uri, mut edits)| {
                     let path = uri.to_file_path().unwrap();
-                    let (_, text) = read_path(&self.store, &path).unwrap();
+                    let (_, text) = self.files().read(&path).unwrap();
                     edits.sort_by_key(|e| std::cmp::Reverse(e.range.start));
                     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
                     for e in edits {
@@ -449,7 +463,7 @@ mod tests {
         let f = Fixture::new("# page\n");
         f.open(&f.page(), PAGE);
         let id = SpecId::parse("AUTH-10-12").unwrap();
-        let found = mentions_of(&f.repo, &f.store, &id);
+        let found = mentions_of(&f.repo, &f.files(), &id);
         let [(uri, range)] = &found[..] else {
             panic!("{found:?}");
         };
@@ -556,7 +570,7 @@ mod tests {
         assert_eq!(offered.as_str(), "AUTH-001-003");
         assert_eq!(slice(page, range), "AUTH-001-003");
         let refused =
-            rename::rename_at_position(&f.repo, &f.store, &f.page(), page, position, "AUTH-009");
+            rename::rename_at_position(&f.repo, &f.files(), &f.page(), page, position, "AUTH-009");
         assert!(matches!(refused, Err(rename::RenameError::NotOnSpec)));
     }
 
@@ -659,7 +673,7 @@ mod tests {
         let in_page = found.iter().filter(|(name, ..)| name == "page-design.md");
         assert_eq!(in_page.count(), 1, "{found:?}");
         let edit =
-            rename::rename_at_position(&f.repo, &f.store, &f.page(), page, position, "AUTH-009")
+            rename::rename_at_position(&f.repo, &f.files(), &f.page(), page, position, "AUTH-009")
                 .unwrap();
         let uri = Url::from_file_path(f.page()).unwrap();
         assert_eq!(edit.changes.unwrap()[&uri].len(), 1);
@@ -672,7 +686,7 @@ mod tests {
             assert!(rename::prepare_rename_at_position(&f.page(), PAGE, position).is_none());
             let refused = rename::rename_at_position(
                 &f.repo,
-                &f.store,
+                &f.files(),
                 &f.page(),
                 PAGE,
                 position,
