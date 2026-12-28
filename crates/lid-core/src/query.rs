@@ -158,6 +158,39 @@ impl LidRepo {
         self.specs.iter().any(|f| self.absolute(&f.path) == path)
     }
 
+    /// The path the project loaded the file at the absolute `path` under, or
+    /// `None` when it loaded no document by that name. Links above the root
+    /// are resolved, as the root is; links below it are kept, because a linked
+    /// file is known by the path of its link, not of its target. Reads the
+    /// file system.
+    #[must_use]
+    pub fn loaded_path(&self, path: &Path) -> Option<PathBuf> {
+        let below = |top: &Path| {
+            let rel = path.strip_prefix(top).ok()?;
+            // Compared first: it needs no system call.
+            let found = self.is_loaded(rel)
+                && (top == self.root || top.canonicalize().is_ok_and(|real| real == self.root));
+            found.then(|| self.root.join(rel))
+        };
+        // The outermost match: a link inside the project may lead back to
+        // the root, and it is part of the name the file was loaded under.
+        path.ancestors().skip(1).filter_map(below).last()
+    }
+
+    /// Whether the root-relative `rel` is a document a load reads: the index,
+    /// the stamps, or a spec, design, arrow or decision doc.
+    fn is_loaded(&self, rel: &Path) -> bool {
+        let index = Path::new("docs/arrows/index.yaml");
+        [index, Path::new(crate::stamp::STAMPS_PATH)]
+            .into_iter()
+            .chain(self.specs.iter().map(|f| f.path.as_path()))
+            .chain(self.llds.iter().map(|d| d.path.as_path()))
+            .chain(self.root_hld.iter().map(|d| d.path.as_path()))
+            .chain(self.arrow_docs.iter().map(|d| d.path.as_path()))
+            .chain(self.decision_docs.iter().map(|d| d.path.as_path()))
+            .any(|loaded| loaded.strip_prefix(&self.root).unwrap_or(loaded) == rel)
+    }
+
     /// The spec lines `query` selects, in file order.
     ///
     /// # Errors

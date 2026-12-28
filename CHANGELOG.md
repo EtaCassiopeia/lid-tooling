@@ -172,6 +172,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Editors: a spec file, design doc or arrow doc the project loads through a symlink inside it keeps its findings when you
+  open it by the link's path. They used to disappear, and to be replaced by those of the file on disk after a save. Such
+  a file also gets next-ID and section-name completion, staleness for unsaved edits, and in a schema 1 project citation
+  counts, outline and highlighting.
 - Orca: the Intent Navigator graph and the status item follow changes made outside Orca to `docs/specs/`, `docs/llds/`,
   `docs/decisions/` and any other Markdown file under `docs/`. Only `docs/arrows/` and `docs/intent/` were watched, so a
   schema 1 project kept its old spec counts, and no project picked up an edited high-level design.

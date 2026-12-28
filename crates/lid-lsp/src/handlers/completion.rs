@@ -128,13 +128,22 @@ fn at_spec_prefix(prefix_line: &str) -> Option<&str> {
     Some(trailing)
 }
 
+/// The path of the file behind `uri` under `repo.root`: the one the project
+/// loaded it under, or for a file it has not loaded, the resolved one.
+/// `repo.root` is canonical, while the client may spell the path through a
+/// symlink (`/tmp` vs `/private/tmp` on macOS).
+fn file_path(repo: &LidRepo, uri: &str) -> Option<std::path::PathBuf> {
+    let path = Url::parse(uri).ok()?.to_file_path().ok()?;
+    let known = repo
+        .loaded_path(&path)
+        .or_else(|| std::fs::canonicalize(&path).ok());
+    Some(known.unwrap_or(path))
+}
+
 /// The path of `uri` when it is a spec file: one the project loaded, or
 /// `<root>/docs/intent/**/*-specs.md`, which may be too new for that.
 fn specs_file_path(repo: &LidRepo, uri: &str) -> Option<std::path::PathBuf> {
-    let path = Url::parse(uri).ok()?.to_file_path().ok()?;
-    // `repo.root` is canonical; the client may spell the path through a
-    // symlink (`/tmp` vs `/private/tmp` on macOS).
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let path = file_path(repo, uri)?;
     let named_as_specs = path.starts_with(repo.root.join("docs").join("intent"))
         && path
             .file_name()
@@ -250,15 +259,10 @@ fn next_id_item(
 }
 
 fn is_arrow_doc(repo: &LidRepo, uri: &str) -> bool {
-    let Ok(url) = Url::parse(uri) else {
-        return false;
-    };
-    let Ok(path) = url.to_file_path() else {
-        return false;
-    };
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
-    path.starts_with(repo.root.join("docs").join("arrows"))
-        && path.extension().is_some_and(|e| e == "md")
+    file_path(repo, uri).is_some_and(|path| {
+        path.starts_with(repo.root.join("docs").join("arrows"))
+            && path.extension().is_some_and(|e| e == "md")
+    })
 }
 
 fn in_references_block(text: &str, line_idx: usize) -> bool {
