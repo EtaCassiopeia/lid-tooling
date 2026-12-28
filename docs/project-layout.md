@@ -46,6 +46,8 @@ The tools find files by name and location:
 
 A file or directory is loaded only when its resolved path is inside the project and no part of it below the project root is hidden (starts with `.`). A `..` reference in an arrow doc, or a symlink that leads out of the project or to a hidden file, is skipped. A visible symlink of that kind that could be an artifact (a `.md` file or a folder), and an `### HLD`, `### LLD` or `### EARS` reference that leaves the project, names a hidden path or passes through such a link, are each reported as a [`schema`](checks.md#schema) warning that names only the link or the reference, never its target, and reads the same whether or not the target exists. A hidden file or directory is skipped without a word.
 
+A file loaded through a symlink is known by the link's path, not its target's: findings name that path, and the editor plugins give the file its findings and features when you open it there.
+
 `lidc`, `lid-lsp` and `lid-mcp` find the project by walking upward from the starting directory to the nearest `docs/arrows/index.yaml`.
 
 ## How the files link

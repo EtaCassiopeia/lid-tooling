@@ -61,5 +61,6 @@ prefix: CORE
 - [x] **CORE-032**: Where index.yaml has schema_version 1, the system shall read spec files from docs/specs/ and design docs from docs/llds/, and check them as it checks a schema_version 2 project.
 - [x] **CORE-051**: Where index.yaml has schema_version 1, the editor server shall give every spec file the project loads the code lenses, outline, highlighting and next-ID completion of a `*-specs.md` file.
 - [x] **CORE-052**: While a spec file is open, the editor server shall report its coverage and spec-status-counts findings whatever the file is named.
+- [x] **CORE-053**: While a file the project loads through a symlink is open under the path it was loaded from, the editor server shall give it the findings and features of a file that is not a link.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.
 - [x] **CORE-034**: When a test citation sits above a test that a JUnit case of the same file names, proven-coverage shall judge the spec by that test's cases only, and otherwise by every case of the file, saying in a failure that it was matched by file.

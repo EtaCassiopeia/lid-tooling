@@ -742,3 +742,79 @@ fn relied_on_by_in_a_schema_1_project_names_every_segment_that_lists_the_doc() {
         ]
     );
 }
+
+/// A schema 1 project with a linked spec file, a linked folder of design
+/// docs and one file of each other kind that is loaded.
+#[cfg(unix)]
+fn linked_project() -> (tempfile::TempDir, PathBuf, LidRepo) {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let r = fs::canonicalize(dir.path()).unwrap().join("real");
+    write(
+        &r,
+        "docs/arrows/index.yaml",
+        "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+    );
+    write(&r, "docs/arrows/auth.md", "# auth\n");
+    write(&r, "docs/high-level-design.md", "# HLD\n");
+    write(&r, "docs/decisions/one.md", "# One\n");
+    write(&r, "docs/shared/auth.md", "- [ ] **AUTH-001**: a.\n");
+    write(&r, "docs/shared/llds/auth.md", "# auth design\n");
+    fs::create_dir_all(r.join("docs/specs")).unwrap();
+    symlink("../shared/auth.md", r.join("docs/specs/auth.md")).unwrap();
+    symlink("shared/llds", r.join("docs/llds")).unwrap();
+    symlink(&r, r.with_file_name("alias")).unwrap();
+    let repo = LidRepo::discover(&r).unwrap();
+    (dir, r, repo)
+}
+
+// @spec CORE-053
+#[cfg(unix)]
+#[test]
+fn loaded_path_keeps_links_below_the_root_and_resolves_the_root() {
+    let (_dir, root, repo) = linked_project();
+    let alias = root.with_file_name("alias");
+    for rel in [
+        "docs/specs/auth.md",
+        "docs/llds/auth.md",
+        "docs/arrows/auth.md",
+        "docs/arrows/index.yaml",
+        "docs/arrows/stamps.yaml",
+        "docs/high-level-design.md",
+        "docs/decisions/one.md",
+    ] {
+        let expected = Some(root.join(rel));
+        assert_eq!(repo.loaded_path(&root.join(rel)), expected, "{rel}");
+        assert_eq!(repo.loaded_path(&alias.join(rel)), expected, "{rel}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn loaded_path_is_none_for_a_file_the_project_does_not_load_by_that_name() {
+    let (_dir, root, repo) = linked_project();
+    for path in [
+        // The targets of the links.
+        root.join("docs/shared/auth.md"),
+        root.join("docs/shared/llds/auth.md"),
+        root.join("docs/specs/missing.md"),
+        root.join("docs"),
+        root.clone(),
+        // The same path below a folder that is not the root.
+        root.with_file_name("other").join("docs/specs/auth.md"),
+        PathBuf::from("docs/specs/auth.md"),
+    ] {
+        assert_eq!(repo.loaded_path(&path), None, "{}", path.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn loaded_path_tells_apart_a_file_and_itself_through_a_link_to_the_root() {
+    let (_dir, root, _) = linked_project();
+    std::os::unix::fs::symlink("../..", root.join("docs/specs/all")).unwrap();
+    let repo = LidRepo::discover(&root).unwrap();
+    let nested = root.join("docs/specs/all/docs/specs/auth.md");
+    assert!(repo.is_spec_file(&nested), "the link is followed");
+    assert_eq!(repo.loaded_path(&nested), Some(nested));
+}

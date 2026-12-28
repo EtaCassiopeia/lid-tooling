@@ -344,11 +344,15 @@ fn yaml_key(line: &str) -> Option<&str> {
     )
 }
 
-/// The file behind `uri`, resolved the way `lid-core` resolves the repo
-/// root, so an open file and a finding about it compare equal (a client may
-/// say `/var/...` where the root is `/private/var/...`).
-fn canonical_path(uri: &Url) -> Option<PathBuf> {
+/// The path that identifies the file behind `uri`, so that an open file and
+/// a finding about it compare equal: the one `repo` loaded it under, which
+/// may be a symlink's, else the resolved one (a client may say `/var/...`
+/// where the root is `/private/var/...`).
+fn project_path(repo: Option<&LidRepo>, uri: &Url) -> Option<PathBuf> {
     let path = uri.to_file_path().ok()?;
+    if let Some(loaded) = repo.and_then(|r| r.loaded_path(&path)) {
+        return Some(loaded);
+    }
     // A file not yet saved: resolve its folder, which may exist.
     let canonical = std::fs::canonicalize(&path).ok().or_else(|| {
         let dir = std::fs::canonicalize(path.parent()?).ok()?;
@@ -380,7 +384,7 @@ fn live_staleness(repo: &LidRepo, docs: &[Arc<lid_core::store::Document>]) -> Wo
     let buffers: lid_core::stamp::Buffers = docs
         .iter()
         .filter_map(|doc| {
-            let path = canonical_path(&Url::parse(&doc.uri).ok()?)?;
+            let path = project_path(Some(repo), &Url::parse(&doc.uri).ok()?)?;
             Some((path, doc.text.as_str().to_owned()))
         })
         .collect();
@@ -415,7 +419,7 @@ fn buffer_diagnostics(
     uri: &Url,
     text: &str,
 ) -> Vec<tower_lsp::lsp_types::Diagnostic> {
-    let path = canonical_path(uri).unwrap_or_else(|| PathBuf::from(uri.path()));
+    let path = project_path(Some(repo), uri).unwrap_or_else(|| PathBuf::from(uri.path()));
     if has_spec_file_name(uri) || repo.is_spec_file(&path) {
         handlers::diagnostics::diagnostics_for_spec_buffer(repo, &path, text)
     } else {
@@ -915,7 +919,7 @@ impl State {
         let Some(repo) = self.get_repo(uri).await else {
             return false;
         };
-        canonical_path(uri).is_some_and(|path| repo.is_spec_file(&path))
+        project_path(Some(&repo), uri).is_some_and(|path| repo.is_spec_file(&path))
     }
 
     /// Load the repo above `hint` on a blocking thread, store it and
@@ -1171,15 +1175,12 @@ impl State {
         Url::from_file_path(path).ok()
     }
 
-    /// The stored workspace diagnostics for the file behind `uri`.
-    async fn workspace_entries(&self, uri: &Url) -> Vec<WorkspaceDiagnostic> {
-        let Some(path) = canonical_path(uri) else {
-            return Vec::new();
-        };
+    /// The stored workspace diagnostics for the file at `path`.
+    async fn workspace_entries(&self, path: &Path) -> Vec<WorkspaceDiagnostic> {
         self.workspace_diags
             .read()
             .await
-            .get(&path)
+            .get(path)
             .cloned()
             .unwrap_or_default()
     }
@@ -1202,16 +1203,16 @@ impl State {
             return;
         };
         let buffer = buffer_diagnostics_async(&repo, &uri, &doc.text).await;
-        let path = canonical_path(&uri);
+        let path = project_path(Some(&repo), &uri);
         let live = if path.as_deref().is_some_and(|p| affects_staleness(&repo, p)) {
             self.refresh_live(&repo, path.as_deref()).await
         } else {
             self.live_staleness.read().await.clone()
         };
-        let workspace = with_live(
-            &self.workspace_entries(&uri).await,
-            path.as_ref().and_then(|p| live.get(p)),
-        );
+        let workspace = match &path {
+            Some(p) => with_live(&self.workspace_entries(p).await, live.get(p)),
+            None => Vec::new(),
+        };
         self.client
             .publish_diagnostics(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
             .await;
@@ -1263,19 +1264,13 @@ impl State {
         let Some(uri) = self.client_uri(path) else {
             return;
         };
-        let stored = self
-            .workspace_diags
-            .read()
-            .await
-            .get(path)
-            .cloned()
-            .unwrap_or_default();
+        let stored = self.workspace_entries(path).await;
         let workspace = with_live(&stored, live);
         let open = self.store.snapshot_all().into_iter().find(|d| {
             Url::parse(&d.uri)
                 .ok()
                 .as_ref()
-                .and_then(canonical_path)
+                .and_then(|uri| project_path(Some(repo), uri))
                 .as_deref()
                 == Some(path)
         });
@@ -1334,7 +1329,7 @@ impl State {
             let Ok(uri) = Url::parse(&doc.uri) else {
                 continue;
             };
-            let path = canonical_path(&uri);
+            let path = project_path(repo.as_deref(), &uri);
             let workspace = with_live(
                 path.as_ref()
                     .and_then(|p| map.get(p))
@@ -1630,16 +1625,16 @@ impl LanguageServer for LidServer {
         // Back to the saved file's workspace findings, the buffer-owned
         // checks included.
         let _publishing = self.publish_lock.lock().await;
-        let path = canonical_path(&uri);
         let repo = self.repo.read().await.clone();
+        let path = project_path(repo.as_deref(), &uri);
         let live = match &repo {
             Some(r) => self.refresh_live(r, path.as_deref()).await,
             None => WorkspaceMap::new(),
         };
-        let workspace = with_live(
-            &self.workspace_entries(&uri).await,
-            path.as_ref().and_then(|p| live.get(p)),
-        );
+        let workspace = match &path {
+            Some(p) => with_live(&self.workspace_entries(p).await, live.get(p)),
+            None => Vec::new(),
+        };
         self.client
             .publish_diagnostics(uri, wsd::merge(&workspace, None), None)
             .await;

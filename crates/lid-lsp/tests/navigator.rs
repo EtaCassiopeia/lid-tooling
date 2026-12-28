@@ -926,6 +926,76 @@ fn a_schema_1_spec_file_opened_through_a_symlink_is_a_spec_file() {
     );
 }
 
+// @spec CORE-053
+#[cfg(unix)]
+#[test]
+fn a_linked_spec_file_gets_the_spec_file_features() {
+    let flat = "docs/specs/auth.md";
+    let nested = "docs/intent/auth/auth-specs.md";
+    for (schema, rel, link, target) in [
+        (1, flat, flat, "../shared/auth.md"),
+        (1, flat, "docs/specs", "shared"),
+        (2, nested, nested, "../../shared/auth.md"),
+    ] {
+        let (_dir, root) = flat_project(schema, &["docs/shared/auth.md"]);
+        let at = root.join(link);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &at).unwrap();
+        let path = root.join(rel);
+        let doc = json!({"textDocument": {"uri": uri(&path)}});
+        let mut s = Session::start(&root);
+        open(
+            &mut s,
+            &path,
+            "markdown",
+            "- [x] **AUTH-001**: a.\n- [ ] **\n",
+        );
+        for method in ["textDocument/codeLens", "textDocument/documentSymbol"] {
+            let resp = s.request(method, &doc);
+            assert_eq!(
+                resp["result"].as_array().map(Vec::len),
+                Some(1),
+                "{schema} {link} {method}: {resp}"
+            );
+        }
+        let full = s.request("textDocument/semanticTokens/full", &doc);
+        assert!(has_tokens(&full), "{schema} {link}: {full}");
+        let mut cursor = doc.clone();
+        cursor["position"] = json!({"line": 1, "character": 8});
+        let completion = s.request("textDocument/completion", &cursor);
+        assert!(
+            completion["result"].to_string().contains("AUTH-002"),
+            "{schema} {link}: {completion}"
+        );
+    }
+}
+
+// @spec CORE-053
+#[cfg(unix)]
+#[test]
+fn a_linked_arrow_doc_is_offered_section_names() {
+    let (_dir, root) = flat_project(2, &[]);
+    let path = root.join("docs/arrows/auth.md");
+    fs::create_dir_all(root.join("docs/shared")).unwrap();
+    fs::rename(&path, root.join("docs/shared/auth-arrow.md")).unwrap();
+    std::os::unix::fs::symlink("../shared/auth-arrow.md", &path).unwrap();
+    let mut s = Session::start(&root);
+    open(
+        &mut s,
+        &path,
+        "markdown",
+        "# auth\n\n## References\n\n### \n",
+    );
+    let completion = s.request(
+        "textDocument/completion",
+        &json!({"textDocument": {"uri": uri(&path)}, "position": {"line": 4, "character": 4}}),
+    );
+    assert!(
+        completion["result"].to_string().contains("### EARS"),
+        "{completion}"
+    );
+}
+
 #[test]
 fn a_spec_id_a_schema_1_design_doc_relies_on_has_a_hover() {
     let (_dir, root) = flat_project(1, &["docs/other/extra.md"]);

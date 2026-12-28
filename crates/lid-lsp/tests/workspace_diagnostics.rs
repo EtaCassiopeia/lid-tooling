@@ -1196,3 +1196,292 @@ fn a_new_file_named_as_specs_is_checked_before_it_is_saved() {
     );
     s.wait_publish(&path, "the uncovered spec", has("coverage"));
 }
+
+/// Tests of files the project loads through a symlink.
+#[cfg(unix)]
+mod linked {
+    use super::*;
+
+    /// Write `files` under a new root and add `links`, each a link's path
+    /// and its target as written in the link.
+    fn project(files: &[(&str, &str)], links: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        for (rel, text) in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        for (rel, target) in links {
+            let link = root.join(rel);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, link).unwrap();
+        }
+        (dir, root)
+    }
+
+    const SCHEMA_1: &str =
+        "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n";
+    const SCHEMA_2: &str =
+        "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n";
+
+    /// One spec cited by code only, and one line that is not a valid spec. No
+    /// arrow doc lists the file, so it is an orphan too.
+    const SPECS: &str = "- [x] **AUTH-001**: a.\n- [x] **auth-2**: b.\n";
+
+    fn open(s: &mut Session, path: &Path, text: &str) {
+        s.notify(
+            "textDocument/didOpen",
+            &json!({"textDocument": {"uri": uri(path), "languageId": "markdown", "version": 1, "text": text}}),
+        );
+    }
+
+    fn change(s: &mut Session, path: &Path, text: &str) {
+        s.notify(
+            "textDocument/didChange",
+            &json!({"textDocument": {"uri": uri(path), "version": 2}, "contentChanges": [{"text": text}]}),
+        );
+    }
+
+    fn close(s: &mut Session, path: &Path) {
+        s.notify(
+            "textDocument/didClose",
+            &json!({"textDocument": {"uri": uri(path)}}),
+        );
+    }
+
+    /// The codes last published for `path`, sorted, once nothing more comes.
+    fn settled(s: &Session, path: &Path) -> Vec<String> {
+        s.drain(Duration::from_millis(1000));
+        let latest = s.latest.borrow().get(&uri(path)).cloned();
+        let mut found: Vec<String> = codes(&latest.unwrap_or_default())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        found.sort();
+        found
+    }
+
+    // @spec CORE-053
+    #[test]
+    fn a_spec_file_keeps_its_findings_open_saved_and_closed() {
+        let flat = "docs/specs/auth.md";
+        let nested = "docs/intent/auth/auth-specs.md";
+        for (index, rel, target, link) in [
+            (
+                SCHEMA_1,
+                flat,
+                "docs/shared/auth.md",
+                (flat, "../shared/auth.md"),
+            ),
+            (
+                SCHEMA_1,
+                flat,
+                "docs/shared/auth.md",
+                ("docs/specs", "shared"),
+            ),
+            (
+                SCHEMA_2,
+                nested,
+                "docs/shared/auth.md",
+                (nested, "../../shared/auth.md"),
+            ),
+            (
+                SCHEMA_2,
+                nested,
+                "docs/shared/auth-specs.md",
+                ("docs/intent/auth", "../shared"),
+            ),
+        ] {
+            let (_dir, root) = project(
+                &[
+                    ("docs/arrows/index.yaml", index),
+                    ("docs/arrows/auth.md", "# auth\n"),
+                    (target, SPECS),
+                    ("src/a.rs", "// @spec AUTH-001\n"),
+                ],
+                &[link],
+            );
+            let path = root.join(rel);
+            let mut s = Session::start(&root);
+            s.wait_publish(&path, "the full check's findings", |d| {
+                has("coverage")(d) && has("spec-id-format")(d)
+            });
+
+            open(&mut s, &path, SPECS);
+            s.wait_publish(&path, "the opened file", |_| true);
+            assert_eq!(
+                settled(&s, &path),
+                ["coverage", "orphan", "spec-id-format"],
+                "opened: {link:?}"
+            );
+
+            // One more bad line, on disk and in the buffer.
+            let text = format!("{SPECS}- [x] **auth-3**: c.\n");
+            fs::write(&path, &text).unwrap();
+            change(&mut s, &path, &text);
+            s.save(&path);
+            s.wait_state(&path, "the finding on the new line", |d| {
+                codes(d).iter().filter(|c| **c == "spec-id-format").count() == 2
+            });
+            let after = ["coverage", "orphan", "spec-id-format", "spec-id-format"];
+            assert_eq!(settled(&s, &path), after, "saved: {link:?}");
+
+            close(&mut s, &path);
+            s.wait_publish(&path, "the closed file", |_| true);
+            assert_eq!(settled(&s, &path), after, "closed: {link:?}");
+        }
+    }
+
+    // @spec CORE-053
+    #[test]
+    fn a_reload_publishes_from_the_open_buffer() {
+        let (_dir, root) = project(
+            &[
+                ("docs/arrows/index.yaml", SCHEMA_1),
+                ("docs/arrows/auth.md", "# auth\n"),
+                ("docs/shared/auth.md", "- [x] **AUTH-001**: a.\n"),
+                ("src/a.rs", "// @spec AUTH-001\n"),
+            ],
+            &[("docs/specs/auth.md", "../shared/auth.md")],
+        );
+        let path = root.join("docs/specs/auth.md");
+        let mut s = Session::start(&root);
+        s.wait_publish(&path, "the full check's finding", has("coverage"));
+        // Unsaved: the spec is open again, which its citation contradicts.
+        open(&mut s, &path, "- [ ] **AUTH-001**: a.\n");
+        s.wait_publish(&path, "the buffer's finding", has("spec-status-counts"));
+        assert_eq!(settled(&s, &path), ["orphan", "spec-status-counts"]);
+
+        let arrow = root.join("docs/arrows/auth.md");
+        fs::write(
+            &arrow,
+            "# auth\n\n## References\n\n### LLD\n- docs/llds/missing.md\n",
+        )
+        .unwrap();
+        s.save(&arrow);
+        s.wait_state(&arrow, "a finding from the reload", |d| !d.is_empty());
+        assert_eq!(settled(&s, &path), ["orphan", "spec-status-counts"]);
+    }
+
+    // @spec CORE-053
+    #[test]
+    fn a_design_doc_keeps_its_findings_when_opened() {
+        let text = "# auth\n\n## Relies on\n\n- a (`nowhere`; AUTH-001). Unpinned.\n";
+        let (_dir, root) = project(
+            &[
+                ("docs/arrows/index.yaml", SCHEMA_1),
+                ("docs/arrows/auth.md", "# auth\n"),
+                ("docs/shared/auth.md", text),
+            ],
+            &[("docs/llds/auth.md", "../shared/auth.md")],
+        );
+        let path = root.join("docs/llds/auth.md");
+        let mut s = Session::start(&root);
+        s.wait_publish(&path, "the full check's finding", has("reliance"));
+        let before = settled(&s, &path);
+        open(&mut s, &path, text);
+        s.wait_publish(&path, "the opened file", |_| true);
+        assert_eq!(settled(&s, &path), before);
+    }
+
+    /// [`stamped_project`] with its spec file, whose path is returned too,
+    /// replaced by a link to it.
+    fn stamped() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let (dir, root) = stamped_project();
+        let specs = root.join("docs/intent/auth/auth-specs.md");
+        fs::create_dir_all(root.join("docs/shared")).unwrap();
+        fs::rename(&specs, root.join("docs/shared/auth.md")).unwrap();
+        std::os::unix::fs::symlink("../../shared/auth.md", &specs).unwrap();
+        (dir, root, specs)
+    }
+
+    // @spec CORE-053
+    #[test]
+    fn an_edited_test_republishes_the_spec_file_from_its_open_buffer() {
+        let (_dir, root, specs) = stamped();
+        let cited = root.join("tests/a.rs");
+        let mut s = Session::start(&root);
+        // Unsaved: a second spec, which nothing cites.
+        let text = fs::read_to_string(&specs).unwrap();
+        open(&mut s, &specs, &format!("{text}- [x] **AUTH-002**: b.\n"));
+        s.wait_publish(&specs, "the buffer's finding", has("coverage"));
+
+        let edited = fs::read_to_string(&cited)
+            .unwrap()
+            .replace("assert!(true)", "assert!(false)");
+        open(&mut s, &cited, &edited);
+        let diags = s.wait_publish(&specs, "the stamped spec to be stale", has("staleness"));
+        assert!(has("coverage")(&diags), "{diags:?}");
+    }
+
+    // @spec CORE-053
+    #[test]
+    fn staleness_follows_an_unsaved_edit() {
+        let (_dir, root, specs) = stamped();
+        let text = fs::read_to_string(&specs).unwrap();
+        let mut s = Session::start(&root);
+        open(&mut s, &specs, &text);
+        assert!(!settled(&s, &specs).contains(&"staleness".to_owned()));
+        change(&mut s, &specs, &text.replace("log in", "log in quickly"));
+        s.wait_publish(&specs, "the edited spec to be stale", has("staleness"));
+    }
+
+    // @spec CORE-053
+    #[test]
+    fn a_link_loaded_beside_its_target_keeps_its_own_findings() {
+        let text = "- [x] **AUTH-001**: a.\n";
+        let (_dir, root) = project(
+            &[
+                ("docs/arrows/index.yaml", SCHEMA_1),
+                ("docs/arrows/auth.md", "# auth\n"),
+                ("docs/specs/auth.md", text),
+                ("tests/a.rs", "// @spec AUTH-001\n"),
+            ],
+            &[("docs/specs/zed.md", "auth.md")],
+        );
+        let target = root.join("docs/specs/auth.md");
+        let link = root.join("docs/specs/zed.md");
+        let latest = |s: &Session, path: &Path| s.latest.borrow().get(&uri(path)).cloned();
+        let mut s = Session::start(&root);
+        let twice = s.wait_publish(&link, "the duplicate ID", |d| !d.is_empty());
+        assert!(
+            twice
+                .iter()
+                .any(|d| d["message"].to_string().contains("docs/specs/auth.md")),
+            "{twice:?}"
+        );
+        s.drain(Duration::from_millis(500));
+        let (of_link, of_target) = (latest(&s, &link), latest(&s, &target));
+
+        open(&mut s, &link, text);
+        s.wait_publish(&link, "the opened file", |_| true);
+        s.drain(Duration::from_millis(1000));
+        assert_eq!(latest(&s, &link), of_link);
+        assert_eq!(latest(&s, &target), of_target);
+    }
+
+    #[test]
+    fn opening_the_target_leaves_the_links_findings_alone() {
+        let (_dir, root) = project(
+            &[
+                ("docs/arrows/index.yaml", SCHEMA_1),
+                ("docs/arrows/auth.md", "# auth\n"),
+                ("docs/shared/auth.md", SPECS),
+                ("src/a.rs", "// @spec AUTH-001\n"),
+            ],
+            &[("docs/specs/auth.md", "../shared/auth.md")],
+        );
+        let link = root.join("docs/specs/auth.md");
+        let target = root.join("docs/shared/auth.md");
+        let both = ["coverage", "orphan", "spec-id-format"];
+        let mut s = Session::start(&root);
+        s.wait_publish(&link, "the full check's finding", has("coverage"));
+        open(&mut s, &target, SPECS);
+        s.wait_publish(&target, "the opened file", |_| true);
+        assert_eq!(settled(&s, &link), both);
+        close(&mut s, &target);
+        s.wait_publish(&target, "no findings on the target", <[Value]>::is_empty);
+        assert_eq!(settled(&s, &link), both);
+    }
+}
