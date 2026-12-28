@@ -357,6 +357,26 @@ fn project_path(repo: Option<&LidRepo>, uri: &Url) -> Option<PathBuf> {
     Some(handlers::files::resolved(&path))
 }
 
+/// The path under which `map` holds the findings about the file behind `uri`.
+/// Without a project there is no [`LidRepo::loaded_path`] to ask, but a failed
+/// load of `root` stored its error under a path that may be a symlink's.
+fn finding_path(
+    repo: Option<&LidRepo>,
+    root: Option<&Path>,
+    map: &WorkspaceMap,
+    uri: &Url,
+) -> Option<PathBuf> {
+    if repo.is_none()
+        && let Some(root) = root
+        && let Ok(path) = uri.to_file_path()
+        && let Some(found) =
+            lid_core::query::path_below_root(root, &path, |rel| map.contains_key(&root.join(rel)))
+    {
+        return Some(found);
+    }
+    project_path(repo, uri)
+}
+
 /// Whether an edit of the file at `path` can change `staleness`: the
 /// stamps file, a spec file, or a test file.
 fn affects_staleness(repo: &LidRepo, path: &Path) -> bool {
@@ -1049,8 +1069,9 @@ impl State {
                 .await;
                 self.send_graph_changed().await;
             }
-            Load::Failed { map, message, .. } => {
+            Load::Failed { root, map, message } => {
                 *self.last_load_error.lock().await = Some(message);
+                let _ = self.repo_root.get_or_init(|| async { root }).await;
                 let summary = self.summarize(&map);
                 self.publish_workspace_locked(map, false, summary).await;
                 self.send_graph_changed().await;
@@ -1311,7 +1332,8 @@ impl State {
             let Ok(uri) = Url::parse(&doc.uri) else {
                 continue;
             };
-            let path = project_path(repo.as_deref(), &uri);
+            let root = self.repo_root.get().map(PathBuf::as_path);
+            let path = finding_path(repo.as_deref(), root, &map, &uri);
             let workspace = with_live(
                 path.as_ref()
                     .and_then(|p| map.get(p))
@@ -1608,7 +1630,13 @@ impl LanguageServer for LidServer {
         // checks included.
         let _publishing = self.publish_lock.lock().await;
         let repo = self.repo.read().await.clone();
-        let path = project_path(repo.as_deref(), &uri);
+        let root = self.repo_root.get().map(PathBuf::as_path);
+        let path = finding_path(
+            repo.as_deref(),
+            root,
+            &*self.workspace_diags.read().await,
+            &uri,
+        );
         let live = match &repo {
             Some(r) => self.refresh_live(r, path.as_deref()).await,
             None => WorkspaceMap::new(),

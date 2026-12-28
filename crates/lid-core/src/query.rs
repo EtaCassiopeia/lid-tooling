@@ -87,6 +87,23 @@ pub struct FileImpact {
     pub segments: BTreeSet<SegmentId>,
 }
 
+/// The absolute `path` as a path below the canonical `root`, when `known`
+/// accepts it relative to the root, else `None`. Links above the root are
+/// resolved, as the root is; links below it are kept. Reads the file system.
+#[must_use]
+pub fn path_below_root(root: &Path, path: &Path, known: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let below = |top: &Path| {
+        let rel = path.strip_prefix(top).ok()?;
+        // Compared first: it needs no system call.
+        let found =
+            known(rel) && (top == root || top.canonicalize().is_ok_and(|real| real == root));
+        found.then(|| root.join(rel))
+    };
+    // The outermost match: a link inside the project may lead back to the
+    // root, and it is part of the name the file is known by.
+    path.ancestors().skip(1).filter_map(below).last()
+}
+
 impl LidRepo {
     /// `path` as an absolute path under the root: stored paths may be either.
     fn absolute(&self, path: &Path) -> PathBuf {
@@ -165,16 +182,7 @@ impl LidRepo {
     /// file system.
     #[must_use]
     pub fn loaded_path(&self, path: &Path) -> Option<PathBuf> {
-        let below = |top: &Path| {
-            let rel = path.strip_prefix(top).ok()?;
-            // Compared first: it needs no system call.
-            let found = self.is_loaded(rel)
-                && (top == self.root || top.canonicalize().is_ok_and(|real| real == self.root));
-            found.then(|| self.root.join(rel))
-        };
-        // The outermost match: a link inside the project may lead back to
-        // the root, and it is part of the name the file was loaded under.
-        path.ancestors().skip(1).filter_map(below).last()
+        path_below_root(&self.root, path, |rel| self.is_loaded(rel))
     }
 
     /// Whether the root-relative `rel` is a document a load reads: the index,

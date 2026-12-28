@@ -177,6 +177,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   escaped differently (`%40` for `@`). They read the file on disk instead, so with unsaved changes a rename could edit the
   wrong line, and "Add spec" could add an ID twice. A file the project loads under two paths is now edited and listed
   once; the repeated edit could corrupt the file.
+- Editors: closing or saving a `docs/arrows/index.yaml` that does not load no longer clears its error when the file, or
+  its folder, is a symlink.
 - Editors: a new spec file or arrow doc gets next-ID and section-name completion before you save it when the project is
   opened through a symlink (`/tmp/p` for `/private/tmp/p` on macOS). It got none until the first save. An unsaved test
   file in a folder that does not exist yet now counts for `staleness` there too.
