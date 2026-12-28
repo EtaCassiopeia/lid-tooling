@@ -1093,6 +1093,28 @@ fn an_unsaved_new_test_file_counts_on_a_symlinked_root() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unsaved_test_file_in_a_new_folder_counts_on_a_symlinked_root() {
+    let (_dir, root) = stamped_project();
+    let links = tempfile::tempdir().unwrap();
+    let spelled = links.path().join("alias");
+    std::os::unix::fs::symlink(&root, &spelled).unwrap();
+    let new_test = spelled.join("tests/new/b.rs");
+    let mut s = Session::start(&spelled);
+    s.drain(Duration::from_millis(500));
+    s.notify(
+        "textDocument/didOpen",
+        &json!({"textDocument": {"uri": uri(&new_test), "languageId": "rust", "version": 1,
+            "text": "// @spec AUTH-001\n#[test]\nfn b() {}\n"}}),
+    );
+    s.wait_publish(
+        &spelled.join("docs/intent/auth/auth-specs.md"),
+        "a staleness warning from the new file",
+        has("staleness"),
+    );
+}
+
 /// Whether a watcher glob of the forms the server registers (`**/*.ext` or
 /// `**/name`) matches the file `name`.
 fn glob_matches(glob: &str, name: &str) -> bool {

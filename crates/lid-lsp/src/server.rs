@@ -353,12 +353,7 @@ fn project_path(repo: Option<&LidRepo>, uri: &Url) -> Option<PathBuf> {
     if let Some(loaded) = repo.and_then(|r| r.loaded_path(&path)) {
         return Some(loaded);
     }
-    // A file not yet saved: resolve its folder, which may exist.
-    let canonical = std::fs::canonicalize(&path).ok().or_else(|| {
-        let dir = std::fs::canonicalize(path.parent()?).ok()?;
-        Some(dir.join(path.file_name()?))
-    });
-    Some(canonical.unwrap_or(path))
+    Some(handlers::files::resolved(&path))
 }
 
 /// Whether an edit of the file at `path` can change `staleness`: the
@@ -452,25 +447,13 @@ fn is_unread(repo: &LidRepo, uri: &Url) -> bool {
     let Ok(path) = uri.to_file_path() else {
         return false;
     };
-    let path = canonical_through_ancestor(&path);
+    let path = handlers::files::resolved(&path);
     (lid_core::parse::source::is_json(&path) || has_code_extension(&path))
         && repo
             .settings()
             .baseline
             .is_none_or(|b| repo.root.join(b) != path)
         && !lid_core::parse::source::would_scan(&repo.root, &path)
-}
-
-/// `path` with its deepest existing ancestor canonicalized, so a file in a
-/// deleted folder, named through a symlink, still lies under the root.
-fn canonical_through_ancestor(path: &Path) -> PathBuf {
-    path.ancestors()
-        .find_map(|dir| {
-            let canonical = std::fs::canonicalize(dir).ok()?;
-            let rest = path.strip_prefix(dir).ok()?;
-            Some(canonical.join(rest))
-        })
-        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Whether `path` has an extension `lid-core` counts as code.
@@ -3683,6 +3666,24 @@ mod tests {
                 before + 1,
                 "{paths:?}"
             );
+        }
+    }
+
+    /// An ignore pattern for a file name covers a file that exists.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_file_ignored_by_name_is_not_read() {
+        let h = Harness::start().await;
+        let root = &h.repo.root;
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join(".gitignore"), "*_gen.rs\n").unwrap();
+        for (name, ignored) in [("a_gen.rs", true), ("a.rs", false)] {
+            let path = root.join("src").join(name);
+            std::fs::write(&path, UNKNOWN_CITATION).unwrap();
+            let uri = Url::from_file_path(path).unwrap();
+            assert_eq!(is_unread(&h.repo, &uri), ignored, "{name}");
+            let found = buffer_diagnostics(&h.repo, &uri, UNKNOWN_CITATION);
+            assert_eq!(found.is_empty(), ignored, "{name}: {found:?}");
         }
     }
 

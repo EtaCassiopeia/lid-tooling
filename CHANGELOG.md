@@ -172,6 +172,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Editors: a new spec file or arrow doc gets next-ID and section-name completion before you save it when the project is
+  opened through a symlink (`/tmp/p` for `/private/tmp/p` on macOS). It got none until the first save. An unsaved test
+  file in a folder that does not exist yet now counts for `staleness` there too.
 - Editors: a spec file, design doc or arrow doc the project loads through a symlink inside it keeps its findings when you
   open it by the link's path. They used to disappear, and to be replaced by those of the file on disk after a save. Such
   a file also gets next-ID and section-name completion, staleness for unsaved edits, and in a schema 1 project citation
