@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { assert, test } from 'orca/testing'
-import { exitReason, startServer } from './main'
+import { affectsProject, exitReason, startServer, watch } from './main'
 
 // A stand-in lid-lsp: a Node script speaking just enough LSP. MODE picks what it does after
 // initialize: `serve` answers lid/graph and shutdown, `panic` prints a Rust-style panic and exits.
@@ -102,4 +102,58 @@ test('a server that panics is reported with the panic, not its log lines', async
   assert.deepEqual(closes, [
     "lid-lsp exited: thread 'main' panicked at crates/lid-core/src/repo.rs:12:5: index out of bounds"
   ])
+})
+
+test('a change to a file the project is read from affects it, in either schema', () => {
+  const files = [
+    path.join('specs', 'auth.md'),
+    path.join('llds', 'auth.md'),
+    path.join('decisions', 'a.md'),
+    'high-level-design.md',
+    path.join('product', 'auth.md'),
+    path.join('arrows', 'index.yaml'),
+    path.join('arrows', 'stamps.yaml'),
+    path.join('intent', 'auth', 'auth-specs.md'),
+    // A folder rename can name only the folder.
+    'arrows',
+    'intent',
+    'specs',
+    'llds',
+    'decisions',
+    // The platform did not say which file.
+    null
+  ]
+  assert.deepEqual(files.filter((file) => !affectsProject(file)), [])
+})
+
+test('a change to anything else under docs/ does not affect the project', () => {
+  const files = [
+    path.join('site', 'app.css'),
+    path.join('assets', 'logo.svg'),
+    'site',
+    path.join('specs-old', 'a.txt')
+  ]
+  assert.deepEqual(files.filter((file) => affectsProject(file)), [])
+})
+
+test('an edit to a schema 1 spec file is reported', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lid-orca-'))
+  const spec = path.join(root, 'docs', 'specs', 'auth.md')
+  fs.mkdirSync(path.dirname(spec), { recursive: true })
+  fs.writeFileSync(spec, '- [ ] **AUTH-001**: before\n')
+  // macOS can still deliver the writes above to a watcher started right after them.
+  await tick(200)
+  let changes = 0
+  const watcher = watch(root, () => { changes += 1 }, () => undefined)
+  try {
+    await tick(200)
+    changes = 0
+    fs.writeFileSync(spec, '- [x] **AUTH-001**: after\n')
+    const deadline = Date.now() + 5_000
+    while (changes === 0 && Date.now() < deadline) await tick()
+    assert.ok(changes > 0, 'no change reported within 5 s')
+  } finally {
+    watcher.dispose()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

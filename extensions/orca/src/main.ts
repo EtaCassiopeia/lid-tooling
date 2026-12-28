@@ -113,12 +113,25 @@ export async function startServer(
   }
 }
 
-// One recursive watcher on docs/, filtered to arrows/ and intent/: docs/intent/ may not exist yet
-// in a new project, and watching its parent picks it up when it appears.
-function watch(root: string, onChange: () => void, onLost: () => void): { dispose(): void } {
+/** The folders of docs/ that lid-core reads, in either schema. */
+const PROJECT_FOLDERS: ReadonlySet<string> = new Set(['arrows', 'intent', 'specs', 'llds', 'decisions'])
+
+/**
+ * Can a change to `file`, relative to docs/, change the graph or the check? Null when the platform
+ * did not say which file changed.
+ */
+export function affectsProject(file: string | null): boolean {
+  if (file === null) return true
+  // By folder as well as by .md: a folder rename may name only the folder. The .md rule covers the
+  // high-level design and the files an arrow doc lists elsewhere under docs/.
+  return PROJECT_FOLDERS.has(file.split(path.sep)[0] ?? '') || file.endsWith('.md')
+}
+
+// One recursive watcher on docs/, filtered: the folders may not exist yet in a new project, and
+// watching their parent picks them up when they appear.
+export function watch(root: string, onChange: () => void, onLost: () => void): { dispose(): void } {
   const watcher = fs.watch(path.join(root, 'docs'), { recursive: true }, (_event, file) => {
-    const top = file === null ? undefined : file.toString().split(path.sep)[0]
-    if (top === undefined || top === 'arrows' || top === 'intent') onChange()
+    if (affectsProject(file)) onChange()
   })
   // The folder went away (branch switch, rm -rf): hand back, the worker re-arms on its next read.
   watcher.on('error', () => onLost())
