@@ -1451,7 +1451,7 @@ async fn spec_edits_on_a_file_swapped_for_a_link_to_a_hidden_file_reveal_nothing
     let specs = dir.path().join("docs/intent/auth/more-specs.md");
     let body = "- [ ] **AUTH-009**: placeholder.\n";
     fs::write(&specs, body).unwrap();
-    let repo = lid_core::LidRepo::discover(dir.path()).unwrap();
+    let repo = lid_core::lock::LockedRepo::open(dir.path()).unwrap();
 
     fs::write(
         dir.path().join(".secret"),
@@ -1468,6 +1468,7 @@ async fn spec_edits_on_a_file_swapped_for_a_link_to_a_hidden_file_reveal_nothing
         matches!(&err, lid_core::edit::EditError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied),
         "{err:?}"
     );
+    drop(repo);
     let update = tools::write_spec::lid_update_spec_text(
         &RepoRegistry::new(),
         tools::write_spec::UpdateSpecTextInput {

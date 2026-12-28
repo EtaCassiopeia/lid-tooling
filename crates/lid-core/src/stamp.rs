@@ -62,6 +62,7 @@ use serde::{Deserialize, Serialize};
 use crate::LidRepo;
 use crate::checks::{Category, CheckId, Finding, Location, Severity};
 use crate::edit;
+use crate::lock::LockedRepo;
 use crate::model::{CitationKind, SpecCitation, SpecFile, SpecId, SpecLine, SpecStatus};
 
 /// The stamps file, relative to the project root.
@@ -86,9 +87,7 @@ pub enum StampError {
     NotImplemented(String),
     #[error("io error on {STAMPS_PATH}: {0}")]
     Io(#[from] std::io::Error),
-    #[error(
-        "{STAMPS_PATH} changed while stamping, perhaps by another `lidc stamp`; nothing was written, run it again"
-    )]
+    #[error("{STAMPS_PATH} changed while stamping; nothing was written, run it again")]
     Changed,
 }
 
@@ -196,11 +195,11 @@ fn read_text(root: &Path) -> Result<Option<String>, StampError> {
 
 /// [`write`] `stamps`, unless the stamps file no longer holds `read_as`,
 /// the text it held (or `None`: did not exist) when the stamps were read.
-/// Two runs that read the same file would otherwise both write it, and the
-/// second would drop the first's stamps.
+/// The project's lock keeps other runs out. This is for what does not take
+/// it, such as an editor or `git checkout`, whose change would be dropped.
 ///
 /// The check and the write are not one atomic step, so this narrows the
-/// window for a lost update rather than closing it.
+/// window for losing such a change rather than closing it.
 ///
 /// # Errors
 /// [`StampError::Changed`] when the file changed; otherwise as [`write`].
@@ -236,7 +235,11 @@ pub fn write(root: &Path, stamps: &Stamps) -> Result<(), StampError> {
 /// [`StampError::UnknownSpec`] or [`StampError::NotImplemented`] for an ID
 /// that cannot be stamped, before anything is written; otherwise an error
 /// reading or writing the stamps file.
-pub fn stamp(repo: &LidRepo, ids: Option<&[SpecId]>, verdict: &str) -> Result<Stamped, StampError> {
+pub fn stamp(
+    repo: &LockedRepo,
+    ids: Option<&[SpecId]>,
+    verdict: &str,
+) -> Result<Stamped, StampError> {
     let on_disk = Buffers::new();
     let view = View::new(repo, &on_disk);
     let defined = view.definitions();
@@ -770,6 +773,28 @@ mod tests {
         assert!(read(&dir.path().join("elsewhere")).unwrap().is_none());
     }
 
+    // @spec CORE-057
+    #[test]
+    fn stamps_written_by_two_runs_at_once_are_both_kept() {
+        for round in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            drop(project(dir.path()));
+            std::thread::scope(|s| {
+                for id in ["AUTH-001", "AUTH-002"] {
+                    let root = dir.path();
+                    s.spawn(move || {
+                        let repo = LockedRepo::open(root).unwrap();
+                        let ids = [SpecId::parse(id).unwrap()];
+                        stamp(&repo, Some(&ids), "ok").unwrap();
+                    });
+                }
+            });
+            let stamps = read(dir.path()).unwrap().unwrap().stamps;
+            let kept: Vec<&str> = stamps.keys().map(SpecId::as_str).collect();
+            assert_eq!(kept, ["AUTH-001", "AUTH-002"], "round {round}");
+        }
+    }
+
     #[test]
     fn a_stamps_file_changed_since_it_was_read_is_not_overwritten() {
         let dir = tempfile::tempdir().unwrap();
@@ -1044,7 +1069,7 @@ mod tests {
         assert_ne!(hash("the system shall not work.", &blocks), h);
     }
 
-    fn project(dir: &Path) -> LidRepo {
+    fn project(dir: &Path) -> LockedRepo {
         let w = |rel: &str, text: &str| {
             let p = dir.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1063,7 +1088,7 @@ mod tests {
             "tests/a.rs",
             "// @spec AUTH-001\n#[test]\nfn a() {\n    assert!(true);\n}\n\n// @spec AUTH-002\n#[test]\nfn b() {\n    assert!(true);\n}\n",
         );
-        LidRepo::discover(dir).unwrap()
+        LockedRepo::unlocked(LidRepo::discover(dir).unwrap())
     }
 
     fn ids(stamped: &Stamped) -> Vec<&str> {
@@ -1131,7 +1156,7 @@ mod tests {
             "// @spec BILL-001\n#[test]\nfn bill() {}\n",
         )
         .unwrap();
-        let repo = LidRepo::discover(&repo.root).unwrap();
+        let repo = LockedRepo::unlocked(LidRepo::discover(&repo.root).unwrap());
         stamp(&repo, None, "ok").unwrap();
         let billing = repo.root.join("docs/intent/billing/billing-specs.md");
         let edited = Buffers::from([(
@@ -1378,7 +1403,7 @@ mod tests {
             Some("review it and run `lidc stamp AUTH-001`")
         );
 
-        stamp(&repo, None, "ok").unwrap();
+        stamp(&LockedRepo::open(dir.path()).unwrap(), None, "ok").unwrap();
         assert_eq!(messages(&LidRepo::discover(dir.path()).unwrap()), []);
     }
 
@@ -1389,7 +1414,7 @@ mod tests {
         let test_file = dir.path().join("tests/d.rs");
         let body = "#[test]\nfn d() {\n    // @spec AUTH-004\n    let x = 1;\n    if x == 1 {\n        foo();\n    }\n    assert!(x == 1);\n}\n";
         fs::write(&test_file, body).unwrap();
-        stamp(&LidRepo::discover(dir.path()).unwrap(), None, "ok").unwrap();
+        stamp(&LockedRepo::open(dir.path()).unwrap(), None, "ok").unwrap();
         fs::write(&test_file, body.replace("x == 1);", "x == 2);")).unwrap();
 
         let findings = staleness(&LidRepo::discover(dir.path()).unwrap());

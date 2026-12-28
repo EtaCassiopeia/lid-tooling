@@ -3,16 +3,19 @@
 //!
 //! Every operation patches the file text rather than round-tripping it
 //! through the model, so comments and formatting survive. Operations are
-//! synchronous and take a loaded [`LidRepo`] for validation and path lookup;
-//! they read the current file from disk (never the repo snapshot, which may be
-//! stale), write it back atomically, and return the human-readable message a
-//! host shows as a banner. Callers reload the repo afterwards.
+//! synchronous and take a [`LockedRepo`] for validation and path lookup: the
+//! project loaded under its lock, so no other edit can change it before they
+//! write. They patch the file as it is on disk, which an editor may have
+//! changed since the load, write it back atomically, and return the
+//! human-readable message a host shows as a banner. Callers drop the
+//! `LockedRepo` and reload the repo afterwards.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
 
+use crate::lock::LockedRepo;
 use crate::model::{ParseStatusError, SegmentId, SpecId, SpecStatus, Status};
 use crate::parse::markdown;
 use crate::{LidRepo, scaffold};
@@ -53,6 +56,8 @@ pub enum EditError {
     SegmentNotFound(String),
     #[error("spec not found: {0}")]
     SpecNotFound(String),
+    #[error("segment '{segment}' has more than one design doc: {}", paths.join(", "))]
+    SeveralDesignDocs { segment: String, paths: Vec<String> },
     #[error("no such connection between {segment} and {target}")]
     ConnectionNotFound { segment: String, target: String },
     #[error("spec ID {id} does not start with the specs file's prefix {prefix}")]
@@ -123,7 +128,7 @@ pub enum ConnectionKind {
 /// [`EditError::InvalidDetail`] when `detail` leaves the repo,
 /// [`EditError::SegmentNotFound`] when the parent or a child is not in
 /// `index.yaml`, or [`EditError::Io`].
-pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditError> {
+pub fn add_segment(repo: &LockedRepo, input: &AddSegment) -> Result<String, EditError> {
     if repo.layout() == crate::repo::Layout::Flat {
         return Err(EditError::NeedsSchema2("adding a segment"));
     }
@@ -204,7 +209,7 @@ pub fn add_segment(repo: &LidRepo, input: &AddSegment) -> Result<String, EditErr
 /// not in `index.yaml`, [`EditError::InvalidSegmentId`] for a bad `parent`,
 /// [`EditError::InvalidRelation`] for a self-link or a child that is also the
 /// parent, or [`EditError::Io`].
-pub fn update_segment(repo: &LidRepo, input: &UpdateSegment) -> Result<String, EditError> {
+pub fn update_segment(repo: &LockedRepo, input: &UpdateSegment) -> Result<String, EditError> {
     let seg = input.segment_id.as_str();
     if !repo.index.arrows.contains_key(&input.segment_id) {
         return Err(EditError::SegmentNotFound(seg.to_owned()));
@@ -246,7 +251,7 @@ pub fn update_segment(repo: &LidRepo, input: &UpdateSegment) -> Result<String, E
 /// [`EditError::ConnectionNotFound`] when neither side holds the link, or
 /// [`EditError::Io`].
 pub fn remove_connection(
-    repo: &LidRepo,
+    repo: &LockedRepo,
     kind: ConnectionKind,
     segment: &SegmentId,
     target: &SegmentId,
@@ -315,7 +320,7 @@ pub struct AddedSpec {
 /// prefix the ID does not start with, [`EditError::InvalidNext`] when its
 /// `next:` mark is not a whole number, or [`EditError::Io`].
 pub fn add_spec(
-    repo: &LidRepo,
+    repo: &LockedRepo,
     segment: &SegmentId,
     spec_id: &SpecId,
     text: &str,
@@ -344,7 +349,7 @@ pub fn add_spec(
 /// [`EditError::SectionNotFound`] for an unknown `section`, and
 /// [`EditError::NeedsSchema2`] when a schema-1 segment has no spec file.
 pub fn add_spec_in(
-    repo: &LidRepo,
+    repo: &LockedRepo,
     segment: &SegmentId,
     spec_id: &SpecId,
     text: &str,
@@ -450,7 +455,7 @@ pub fn add_spec_in(
 /// # Errors
 /// [`EditError::SpecNotFound`] or [`EditError::Io`].
 pub fn set_spec_status(
-    repo: &LidRepo,
+    repo: &LockedRepo,
     spec_id: &SpecId,
     status: SpecStatus,
 ) -> Result<String, EditError> {
@@ -467,6 +472,85 @@ pub fn set_spec_status(
     ensure_within(&repo.root, &path)?;
     atomic_write(&path, &updated)?;
     Ok(format!("updated {} to {status}", spec_id.as_str()))
+}
+
+/// Replace a spec's text, keeping its ID and status marker.
+///
+/// # Errors
+/// [`EditError::SpecNotFound`] or [`EditError::Io`].
+pub fn set_spec_text(repo: &LockedRepo, spec_id: &SpecId, text: &str) -> Result<String, EditError> {
+    let not_found = || EditError::SpecNotFound(spec_id.as_str().to_owned());
+    let file = repo
+        .specs
+        .iter()
+        .find(|sf| sf.specs.iter().any(|sl| sl.id == *spec_id))
+        .ok_or_else(not_found)?;
+    let path = repo.root.join(&file.path);
+    ensure_within(&repo.root, &path)?;
+    let content = std::fs::read_to_string(&path)?;
+    let updated =
+        markdown::update_spec_text_in_text(&content, spec_id, text).ok_or_else(not_found)?;
+    atomic_write(&path, &updated)?;
+    Ok(format!("updated text of {}", spec_id.as_str()))
+}
+
+/// Append `content` to the end of the segment's design doc, wherever it sits
+/// under `docs/intent/`. Without one, create it where the scaffold would,
+/// under the segment's parent, from the scaffold's stub.
+///
+/// # Errors
+/// [`EditError::SeveralDesignDocs`] when it is not clear which one is meant,
+/// [`EditError::NeedsSchema2`] when a schema-1 segment has none, or
+/// [`EditError::Io`].
+pub fn append_to_design_doc(
+    repo: &LockedRepo,
+    segment: &SegmentId,
+    content: &str,
+) -> Result<String, EditError> {
+    let seg = segment.as_str();
+    let path = match repo.segment_design_docs(seg).as_slice() {
+        [doc] => repo.root.join(&doc.path),
+        [] if repo.layout() == crate::repo::Layout::Flat => {
+            return Err(EditError::NeedsSchema2("creating a design doc"));
+        }
+        [] => {
+            let intent = repo.root.join("docs").join("intent");
+            let arrow = repo.index.arrows.get(segment);
+            let dir = match arrow.and_then(|s| s.parent.as_ref()) {
+                Some(p) => intent.join(p.as_ref()).join(seg),
+                None => intent.join(seg),
+            };
+            dir.join(format!("{seg}-design.md"))
+        }
+        docs => {
+            let mut paths: Vec<String> = docs.iter().map(|d| repo.display_path(&d.path)).collect();
+            paths.sort();
+            return Err(EditError::SeveralDesignDocs {
+                segment: seg.to_owned(),
+                paths,
+            });
+        }
+    };
+    ensure_within(&repo.root, &path)?;
+    let mut text = if path.exists() {
+        let mut existing = std::fs::read_to_string(&path)?;
+        if !existing.ends_with('\n') {
+            existing.push('\n');
+        }
+        existing
+    } else {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        scaffold::design_stub(seg)
+    };
+    text.push('\n');
+    text.push_str(content);
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    atomic_write(&path, &text)?;
+    Ok(format!("appended to {}", repo.display_path(&path)))
 }
 
 // ── file helpers ─────────────────────────────────────────────────────────────
@@ -1302,8 +1386,8 @@ mod tests {
         std::fs::read_to_string(repo.root.join("docs/arrows/index.yaml")).unwrap()
     }
 
-    fn reload(repo: &LidRepo) -> LidRepo {
-        LidRepo::discover(&repo.root).unwrap()
+    fn reload(repo: &LidRepo) -> LockedRepo {
+        LockedRepo::unlocked(LidRepo::discover(&repo.root).unwrap())
     }
 
     #[cfg(unix)]
@@ -2040,7 +2124,7 @@ mod tests {
 
     // ── review fixes ────────────────────────────────────────────────────────
 
-    fn write_index(repo: &LidRepo, content: &str) -> LidRepo {
+    fn write_index(repo: &LidRepo, content: &str) -> LockedRepo {
         std::fs::write(repo.root.join("docs/arrows/index.yaml"), content).unwrap();
         reload(repo)
     }
@@ -2398,7 +2482,7 @@ arrows:
 
     // ── second review round ─────────────────────────────────────────────────
 
-    fn index_with(repo: &LidRepo, content: &str) -> (LidRepo, String) {
+    fn index_with(repo: &LidRepo, content: &str) -> (LockedRepo, String) {
         (write_index(repo, content), content.to_owned())
     }
 

@@ -433,6 +433,67 @@ fn concurrent_updates_both_persist() {
     assert!(on_disk.contains("slow"), "{on_disk}");
 }
 
+/// `edit_lock` orders the edits of one server. This one is made elsewhere, as
+/// `lid-mcp` makes it.
+// @spec CORE-057
+#[test]
+fn an_edit_and_one_made_by_another_program_both_persist() {
+    let p = Project::new();
+    let mut s = Session::start(&p.root);
+    for round in 0..20 {
+        let (ours, theirs) = (format!("ours {round}."), format!("theirs {round}."));
+        let resp = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let repo = lid_core::lock::LockedRepo::open(&p.root).unwrap();
+                lid_core::edit::update_segment(
+                    &repo,
+                    &lid_core::edit::UpdateSegment {
+                        segment_id: lid_core::SegmentId::parse("auth").unwrap(),
+                        status: None,
+                        next: Some(theirs.clone()),
+                        drift: None,
+                        blocks: None,
+                        children: None,
+                        parent: None,
+                    },
+                )
+                .unwrap();
+            });
+            let resp = s.command(
+                "lid.navigator.updateSegment",
+                &json!({"segmentId": "billing", "next": ours}),
+            );
+            other.join().unwrap();
+            resp
+        });
+        assert!(resp["error"].is_null(), "{resp}");
+        let on_disk = fs::read_to_string(p.index()).unwrap();
+        assert!(on_disk.contains(&ours), "round {round}: {on_disk}");
+        assert!(on_disk.contains(&theirs), "round {round}: {on_disk}");
+    }
+}
+
+#[test]
+fn a_navigator_command_waits_for_the_lock() {
+    let p = Project::new();
+    let mut s = Session::start(&p.root);
+    let before = fs::read(p.index()).unwrap();
+    let lock = lid_core::lock::ProjectLock::acquire(&p.root).unwrap();
+    let id = s.send_request(
+        "workspace/executeCommand",
+        Some(&json!({
+            "command": "lid.navigator.updateSegment",
+            "arguments": [{"segmentId": "auth", "next": "ship it"}],
+        })),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(fs::read(p.index()).unwrap(), before);
+    drop(lock);
+    let resp = s.await_response(id);
+    assert!(resp["error"].is_null(), "{resp}");
+    assert!(fs::read_to_string(p.index()).unwrap().contains("ship it"));
+}
+
 #[test]
 fn external_write_with_watched_files_event_sends_graph_changed() {
     let p = Project::new();

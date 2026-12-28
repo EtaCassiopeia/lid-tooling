@@ -15,12 +15,13 @@
 //! ([`PROTOCOL_VERSION`]). Additive fields keep the version; renames and
 //! removals bump it.
 
+use lid_core::LidError;
 use lid_core::edit::{
     AddSegment, ConnectionKind, EditError, UpdateSegment, add_segment, add_spec, remove_connection,
     set_spec_status, update_segment,
 };
+use lid_core::lock::LockedRepo;
 use lid_core::model::{SegmentId, SpecId, SpecStatus, Status};
-use lid_core::{LidError, LidRepo};
 use serde::Deserialize;
 use tower_lsp::jsonrpc::Error;
 use tower_lsp::lsp_types::Url;
@@ -216,7 +217,7 @@ impl Command {
     ///
     /// # Errors
     /// The [`EditError`] of the operation.
-    pub fn run(&self, repo: &LidRepo) -> Result<String, EditError> {
+    pub fn run(&self, repo: &LockedRepo) -> Result<String, EditError> {
         match self {
             Self::AddSegment(input) => add_segment(repo, input),
             Self::UpdateSegment(input) => update_segment(repo, input),

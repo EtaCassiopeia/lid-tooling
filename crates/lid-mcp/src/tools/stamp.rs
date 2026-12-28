@@ -42,23 +42,19 @@ pub async fn lid_stamp(registry: &RepoRegistry, input: StampInput) -> Result<Str
         .verdict
         .clone()
         .unwrap_or_else(|| stamp::DEFAULT_VERDICT.to_owned());
-    let repo = registry
-        .load(&input.project_root)
-        .await
-        .map_err(ErrorData::from)?;
-    let stamped = tokio::task::spawn_blocking(move || {
-        let ids = (!ids.is_empty()).then_some(ids.as_slice());
-        stamp::stamp(&repo, ids, &verdict)
-    })
-    .await
-    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
-    .map_err(|e| {
-        ErrorData::from(match e {
-            StampError::UnknownSpec(id) => McpToolError::SpecNotFound(id),
-            StampError::Io(e) => McpToolError::Io(e),
-            other => McpToolError::InvalidInput(other.to_string()),
+    let stamped = registry
+        .with_locked(&input.project_root, move |repo| {
+            let ids = (!ids.is_empty()).then_some(ids.as_slice());
+            stamp::stamp(repo, ids, &verdict)
         })
-    })?;
+        .await?
+        .map_err(|e| {
+            ErrorData::from(match e {
+                StampError::UnknownSpec(id) => McpToolError::SpecNotFound(id),
+                StampError::Io(e) => McpToolError::Io(e),
+                other => McpToolError::InvalidInput(other.to_string()),
+            })
+        })?;
 
     let rediscover_error = registry.reload_error(Path::new(&input.project_root)).await;
     let out = StampOutput {

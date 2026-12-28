@@ -24,6 +24,7 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use lid_core::baseline::{Baseline, with_ids};
 use lid_core::fix;
+use lid_core::lock::{LockedRepo, ProjectLock};
 use lid_core::model::{DecisionScope, SpecStatus};
 use lid_core::stamp;
 use lid_core::{CheckId, Finding, LidError, LidRepo, Severity};
@@ -274,6 +275,16 @@ fn cmd_init(root: Option<&Path>, json: bool, args: &InitArgs) -> Result<ExitCode
         None => std::env::current_dir().context("reading the current directory")?,
     };
 
+    let seg = &args.segment;
+    let spec_prefix = args
+        .spec_prefix
+        .clone()
+        .unwrap_or_else(|| seg.to_uppercase());
+    validate_init_ids(seg, &spec_prefix, args.spec_prefix.is_some())?;
+
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    // Before the test for an index: another init may be about to write one.
+    let _lock = ProjectLock::acquire(&dir)?;
     let index_path = dir.join("docs").join("arrows").join("index.yaml");
     if index_path.exists() {
         anyhow::bail!(
@@ -282,12 +293,6 @@ fn cmd_init(root: Option<&Path>, json: bool, args: &InitArgs) -> Result<ExitCode
         );
     }
 
-    let seg = &args.segment;
-    let spec_prefix = args
-        .spec_prefix
-        .clone()
-        .unwrap_or_else(|| seg.to_uppercase());
-    validate_init_ids(seg, &spec_prefix, args.spec_prefix.is_some())?;
     let detail = format!("{seg}/overview.md");
 
     fs::create_dir_all(dir.join("docs").join("arrows").join(seg))
@@ -474,12 +479,23 @@ impl InitRow {
 }
 
 fn discover_repo(root: Option<&Path>) -> Result<LidRepo> {
+    load_repo(root, LidRepo::discover)
+}
+
+/// [`discover_repo`] for a command that edits the project.
+fn lock_repo(root: Option<&Path>) -> Result<LockedRepo> {
+    load_repo(root, LockedRepo::open)
+}
+
+fn load_repo<T>(root: Option<&Path>, load: fn(&Path) -> lid_core::Result<T>) -> Result<T> {
     let start = match root {
         Some(p) => p.to_path_buf(),
         None => std::env::current_dir().context("reading the current directory")?,
     };
-    LidRepo::discover(&start).map_err(|e| match e {
-        e @ LidError::UnsupportedSchemaVersion { .. } => anyhow::Error::from(e),
+    load(&start).map_err(|e| match e {
+        e @ (LidError::UnsupportedSchemaVersion { .. }
+        | LidError::Busy { .. }
+        | LidError::Lock { .. }) => anyhow::Error::from(e),
         other => anyhow::Error::from(other).context(format!(
             "discovering a LID repo at or above {}",
             start.display()
@@ -632,13 +648,19 @@ fn read_baseline(path: &Path) -> Result<Baseline> {
 
 fn cmd_fix(root: Option<&Path>, as_json: bool, args: &FixArgs) -> Result<ExitCode> {
     let only = parse_only(&args.only)?;
-    let repo = discover_repo(root)?;
-    let findings = lid_core::settings::run_checks(&repo, only.as_ref());
-    let planned = fix::fixes(&repo, &findings);
-    if args.apply {
+    let plan = |repo: &LidRepo| {
+        let findings = lid_core::settings::run_checks(repo, only.as_ref());
+        fix::fixes(repo, &findings)
+    };
+    let planned = if args.apply {
+        let repo = lock_repo(root)?;
+        let planned = plan(&repo);
         // The error names the fixes written before the one that failed.
         fix::apply(&repo, &planned).context("writing fixes")?;
-    }
+        planned
+    } else {
+        plan(&discover_repo(root)?)
+    };
 
     if as_json {
         let items: Vec<_> = planned
@@ -691,13 +713,15 @@ fn cmd_stamp(root: Option<&Path>, as_json: bool, args: &StampArgs) -> Result<Exi
         .iter()
         .map(|raw| lid_core::SpecId::parse(raw).map_err(|e| anyhow!("{e}")))
         .collect::<Result<Vec<_>>>()?;
-    let repo = discover_repo(root)?;
+    let repo = lock_repo(root)?;
     let stamped = stamp::stamp(
         &repo,
         (!ids.is_empty()).then_some(ids.as_slice()),
         &args.verdict,
     )
     .context("stamping specs")?;
+    // Printing can block on a full pipe; other edits need not wait for it.
+    drop(repo);
     if as_json {
         println!("{}", serde_json::to_string_pretty(&stamped)?);
     } else if stamped.stamped.is_empty() {

@@ -64,5 +64,7 @@ prefix: CORE
 - [x] **CORE-053**: While a file the project loads through a symlink is open under the path it was loaded from, the editor server shall give it the findings and features of a file that is not a link.
 - [x] **CORE-054**: While a new file under docs/intent/ or docs/arrows/ is open and not yet saved, the editor server shall offer it the completions of a saved file at that path, however the client spells the path of the project root and whether or not the file's folder exists.
 - [x] **CORE-055**: When a rename, a reference list or a quick fix covers a file that is open in the editor, the editor server shall read the open buffer and answer with the URI the client opened it under, however that URI spells the path, and shall answer once for a file the project loads under several paths.
+- [x] **CORE-057**: When two edits of a project run at the same time, the system shall apply them one after the other, each checked against the files the one before it left.
+- [x] **CORE-058**: If an edit has waited 30 seconds for the edits before it, then the system shall fail it and write nothing.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.
 - [x] **CORE-034**: When a test citation sits above a test that a JUnit case of the same file names, proven-coverage shall judge the spec by that test's cases only, and otherwise by every case of the file, saying in a failure that it was matched by file.

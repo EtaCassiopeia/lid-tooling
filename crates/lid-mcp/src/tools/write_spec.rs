@@ -1,9 +1,8 @@
 use std::path::Path;
 
-use lid_core::LidRepo;
 use lid_core::edit::{self, EditError};
+use lid_core::lock::LockedRepo;
 use lid_core::model::{SegmentId, SpecId, SpecStatus};
-use lid_core::parse::markdown;
 use rmcp::model::ErrorData;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -67,41 +66,13 @@ pub async fn lid_update_spec_text(
         .map_err(|_| McpToolError::InvalidSpecId(input.spec_id.clone()))
         .map_err(ErrorData::from)?;
 
-    let repo = registry
-        .load(&input.project_root)
-        .await
-        .map_err(ErrorData::from)?;
+    let text = input.new_text;
 
-    let spec_path = repo
-        .specs
-        .iter()
-        .find(|sf| sf.specs.iter().any(|sl| sl.id == spec_id))
-        .map(|sf| repo.root.join(&sf.path))
-        .ok_or_else(|| McpToolError::SpecNotFound(input.spec_id.clone()))
-        .map_err(ErrorData::from)?;
-
-    lid_core::edit::ensure_within(&repo.root, &spec_path)
-        .map_err(McpToolError::Io)
-        .map_err(ErrorData::from)?;
-    let content = tokio::fs::read_to_string(&spec_path)
-        .await
-        .map_err(McpToolError::Io)
-        .map_err(ErrorData::from)?;
-    let updated = markdown::update_spec_text_in_text(&content, &spec_id, &input.new_text)
-        .ok_or_else(|| McpToolError::SpecNotFound(input.spec_id.clone()))
-        .map_err(ErrorData::from)?;
-    atomic_write(&spec_path, updated)
-        .await
-        .map_err(ErrorData::from)?;
-
-    let rediscover_error = registry.reload_error(Path::new(&input.project_root)).await;
-
-    let out = WriteResult {
-        action: format!("updated text of {}", input.spec_id),
-        warning: None,
-        rediscover_error,
-    };
-    serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    let action = run_edit(registry, &input.project_root, move |repo| {
+        edit::set_spec_text(repo, &spec_id, &text)
+    })
+    .await?;
+    write_result(action, registry, &input.project_root).await
 }
 
 // ── lid_add_spec ──────────────────────────────────────────────────────────────
@@ -134,17 +105,10 @@ pub async fn lid_add_spec(
     let text = input.text.clone();
     let section = input.section.clone();
 
-    let repo = registry
-        .load(&input.project_root)
-        .await
-        .map_err(ErrorData::from)?;
-    let added = tokio::task::spawn_blocking(move || {
-        edit::add_spec_in(&repo, &segment, &spec_id, &text, section.as_deref())
+    let added = run_edit(registry, &input.project_root, move |repo| {
+        edit::add_spec_in(repo, &segment, &spec_id, &text, section.as_deref())
     })
-    .await
-    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
-    .map_err(McpToolError::from)
-    .map_err(ErrorData::from)?;
+    .await?;
     let rediscover_error = registry.reload_error(Path::new(&input.project_root)).await;
     let out = WriteResult {
         action: added.action,
@@ -165,21 +129,20 @@ fn parse_status(s: &str) -> Result<SpecStatus, McpToolError> {
     }
 }
 
-/// Run a blocking edit against the project as it is on disk now.
-pub(crate) async fn run_edit<F>(
+/// Run a blocking edit on the locked project, as it is on disk now.
+pub(crate) async fn run_edit<T, F>(
     registry: &RepoRegistry,
     project_root: &str,
     edit_fn: F,
-) -> Result<String, ErrorData>
+) -> Result<T, ErrorData>
 where
-    F: FnOnce(&LidRepo) -> Result<String, EditError> + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce(&LockedRepo) -> Result<T, EditError> + Send + 'static,
 {
-    let repo = registry.load(project_root).await.map_err(ErrorData::from)?;
-    tokio::task::spawn_blocking(move || edit_fn(&repo))
-        .await
-        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
-        .map_err(McpToolError::from)
-        .map_err(ErrorData::from)
+    registry
+        .with_locked(project_root, edit_fn)
+        .await?
+        .map_err(|e| McpToolError::from(e).into())
 }
 
 /// Reload the project after an edit and render the tool result.
@@ -195,12 +158,4 @@ pub(crate) async fn write_result(
         rediscover_error,
     };
     serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
-}
-
-async fn atomic_write(path: &Path, content: String) -> Result<(), McpToolError> {
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || edit::atomic_write(&path, &content))
-        .await
-        .map_err(|e| McpToolError::Io(std::io::Error::other(e)))?
-        .map_err(McpToolError::Io)
 }

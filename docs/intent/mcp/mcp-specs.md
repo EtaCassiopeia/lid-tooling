@@ -62,3 +62,4 @@ prefix: MCP
 - [x] **MCP-075**: If lid_fix with apply true cannot write a fix, then the server shall return an error result naming that fix and every fix written before it, and saying when the project no longer loads after them.
 - [x] **MCP-076**: The lid_append_to_design_doc tool shall append its content at the end of the design doc, so content that does not start with its own ## heading belongs to the doc's last section.
 - [x] **MCP-077**: The lid_find_spec_references tool shall list every `## Relies on` entry that names the spec ID, itself or within a range, apart from the citations.
+- [x] **MCP-078**: When two lid_add_spec calls add the same spec ID at the same time, one shall succeed and the other shall report that the spec already exists.

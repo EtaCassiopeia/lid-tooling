@@ -94,6 +94,8 @@ The server's instructions to the client say the same: every tool takes `project_
 
 The write tools (`lid_add_segment`, `lid_update_segment`, `lid_add_spec`, `lid_update_spec_status`, `lid_update_spec_text`, and `lid_append_to_design_doc`) return `{action, rediscover_error}`: what was done, and why the project no longer loads after the write, or `null`. `lid_fix` returns `{applied, fixes}` instead, with `rediscover_error` added only when `apply` wrote a fix and the project no longer loads. `lid_add_spec` adds `warning` when the ID is below the file's `next:` (see below).
 
+Write tools can be called at the same time, by one agent or several. Each write waits for the one before it, whether that comes from `lid-mcp`, `lid-lsp` or `lidc`, and is checked against the files that one left. So both edits are kept, and the second of two `lid_add_spec` calls with the same ID gets `spec already exists`. After waiting 30 seconds a call fails without writing anything and can be sent again. [Edits at the same time](architecture.md#edits-at-the-same-time) says what this does not cover.
+
 ### File safety
 
 - `lid_read_file` and `lid_get_decision` take a `path` relative to the project root. Absolute paths and `..` are refused, as is any path through a hidden file or directory (`.env`, `.git/config`), and a path that resolves outside the root through a symlink.

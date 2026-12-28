@@ -18,6 +18,10 @@ pub enum McpToolError {
         supported: &'static [u32],
     },
 
+    /// The project could not be locked for an edit, or not in time.
+    #[error("{0}")]
+    NotLocked(String),
+
     #[error("segment not found: {0}")]
     SegmentNotFound(String),
 
@@ -74,6 +78,7 @@ impl From<EditError> for McpToolError {
             | EditError::InvalidIndex(_)
             | EditError::InvalidRelation(_)
             | EditError::ConnectionNotFound { .. }
+            | EditError::SeveralDesignDocs { .. }
             | EditError::NeedsSchema2(_)) => Self::InvalidInput(e.to_string()),
             EditError::Io(e) => Self::Io(e),
         }
