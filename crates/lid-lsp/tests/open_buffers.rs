@@ -199,6 +199,7 @@ impl Session {
     }
 
     /// The URI and line of each reference to the ID at `(line, 12)`, sorted.
+    #[cfg(unix)]
     fn references(&mut self, uri: &str, line: u32) -> Vec<(String, u64)> {
         let result = self.request(
             "textDocument/references",
@@ -222,6 +223,7 @@ impl Session {
 
     /// The quick fixes for the undefined AUTH-009 cited on line 0 of `uri`:
     /// title, edited URIs and whether it is the preferred one.
+    #[cfg(unix)]
     fn add_spec_fixes(&mut self, uri: &str) -> Vec<(String, Vec<String>, bool)> {
         let range = json!({"start": {"line": 0, "character": 9},
             "end": {"line": 0, "character": 17}});
