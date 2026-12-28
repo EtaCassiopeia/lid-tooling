@@ -15,17 +15,17 @@
 //! A reliance entry's short form (`-020`) is shorter than the ID, so there
 //! LSP4IJ may still drop another usage at the same offsets.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use super::files::ProjectFiles;
 use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
 use super::reliance;
-use super::rename::read_path;
 use lid_core::LidRepo;
 use lid_core::SpecId;
 use lid_core::parse::markdown::{find_spec_line_match, spec_line_match_at};
 use lid_core::parse::source::{TextCitation, find_citations_in_text};
-use lid_core::store::DocStore;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
 /// Compute the reference list for the spec ID at the given position.
@@ -33,7 +33,7 @@ use tower_lsp::lsp_types::{Location, Position, Range, Url};
 /// Returns `None` when the cursor isn't on a spec ID.
 pub fn references_at_position(
     repo: &LidRepo,
-    store: &DocStore,
+    files: &ProjectFiles<'_>,
     path: &Path,
     text: &str,
     position: Position,
@@ -42,13 +42,13 @@ pub fn references_at_position(
     let id = spec_id_at_cursor(path, text, position)
         .or_else(|| reliance::mention_at(repo, path, text, position).map(|(id, _)| id))?;
 
-    let mut files = FileCache::new(store);
+    let mut scanned = FileCache::new(files);
     let mut locations = Vec::new();
     if include_declaration {
         for spec_file in &repo.specs {
             for line in &spec_file.specs {
                 if line.id == id
-                    && let Some(loc) = files.id_location(&spec_file.path, line.line, &id)
+                    && let Some(loc) = scanned.id_location(&spec_file.path, line.line, &id)
                 {
                     locations.push(loc);
                 }
@@ -57,39 +57,42 @@ pub fn references_at_position(
     }
     for citation in &repo.citations {
         if citation.id == id
-            && let Some(loc) = files.id_location(&citation.file, citation.line, &id)
+            && let Some(loc) = scanned.id_location(&citation.file, citation.line, &id)
         {
             locations.push(loc);
         }
     }
-    for (uri, range) in reliance::mentions_of(repo, store, &id) {
-        let location = Location { uri, range };
-        // The ID may be in an `@spec` list too.
-        if !locations.contains(&location) {
-            locations.push(location);
-        }
-    }
+    locations.extend(
+        reliance::mentions_of(repo, files, &id)
+            .into_iter()
+            .map(|(uri, range)| Location { uri, range }),
+    );
+    // A file loaded under two paths is listed once, and an ID in a reliance
+    // entry may be in an `@spec` list too.
+    let mut seen = BTreeSet::new();
+    locations.retain(|l| seen.insert((l.uri.clone(), l.range.start, l.range.end)));
     Some(locations)
 }
 
-/// A file's text and the citations in it.
+/// A file's URI, its text and the citations in it.
 struct ScannedFile {
-    text: String,
+    uri: Url,
+    text: Arc<String>,
     citations: Vec<TextCitation>,
 }
 
 /// Reads and scans each file at most once while building one reference
 /// list.
 struct FileCache<'a> {
-    store: &'a DocStore,
-    files: HashMap<PathBuf, Option<ScannedFile>>,
+    files: &'a ProjectFiles<'a>,
+    scanned: HashMap<PathBuf, Option<ScannedFile>>,
 }
 
 impl<'a> FileCache<'a> {
-    fn new(store: &'a DocStore) -> Self {
+    fn new(files: &'a ProjectFiles<'a>) -> Self {
         Self {
-            store,
-            files: HashMap::new(),
+            files,
+            scanned: HashMap::new(),
         }
     }
 
@@ -97,9 +100,10 @@ impl<'a> FileCache<'a> {
     /// or in a spec line's `**ID**`. The whole line when the file can't be
     /// read or the line no longer holds the ID.
     fn id_location(&mut self, path: &Path, line: usize, id: &SpecId) -> Option<Location> {
-        let store = self.store;
-        let file = self.files.entry(path.to_path_buf()).or_insert_with(|| {
-            read_path(store, path).map(|(_, text)| ScannedFile {
+        let files = self.files;
+        let file = self.scanned.entry(path.to_path_buf()).or_insert_with(|| {
+            files.read(path).map(|(uri, text)| ScannedFile {
+                uri,
                 citations: find_citations_in_text(path, &text),
                 text,
             })
@@ -117,19 +121,12 @@ impl<'a> FileCache<'a> {
                         .filter(|m| &m.id == id)
                         .map(|m| m.id_byte_range)
                 })?;
-            Some(byte_range_to_lsp_range(
-                u32::try_from(idx).unwrap_or(u32::MAX),
-                l,
-                &bytes,
-            ))
+            Some(Location {
+                uri: f.uri.clone(),
+                range: byte_range_to_lsp_range(u32::try_from(idx).unwrap_or(u32::MAX), l, &bytes),
+            })
         });
-        match found {
-            Some(range) => Some(Location {
-                uri: Url::from_file_path(path).ok()?,
-                range,
-            }),
-            None => file_line_location(path, line),
-        }
+        found.or_else(|| Some(line_location(files.uri(path)?, line)))
     }
 }
 
@@ -151,9 +148,13 @@ pub(crate) fn spec_id_at_cursor(path: &Path, text: &str, position: Position) -> 
 }
 
 pub(crate) fn file_line_location(path: &std::path::Path, line: usize) -> Option<Location> {
-    let uri = Url::from_file_path(path).ok()?;
+    Some(line_location(Url::from_file_path(path).ok()?, line))
+}
+
+/// The whole 1-based `line` of `uri`.
+fn line_location(uri: Url, line: usize) -> Location {
     let target = u32::try_from(line.saturating_sub(1)).unwrap_or(0);
-    Some(Location {
+    Location {
         uri,
         range: Range {
             start: Position {
@@ -165,7 +166,7 @@ pub(crate) fn file_line_location(path: &std::path::Path, line: usize) -> Option<
                 character: 0,
             },
         },
-    })
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +177,8 @@ mod tests {
 
     use lid_core::model::{CitationKind, SpecCitation, SpecFile, SpecLine, SpecStatus};
     use lid_core::{ArrowIndex, Unmapped};
+
+    use lid_core::DocStore;
 
     use super::*;
 
@@ -312,7 +315,7 @@ mod tests {
         let (_dir, repo) = repo_on_disk();
         let locs = references_at_position(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
@@ -339,7 +342,7 @@ mod tests {
         store.upsert(uri.as_str(), "/* x */ // @spec AUTH-001\n".into(), 2);
         let locs = references_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
@@ -360,7 +363,7 @@ mod tests {
         });
         let locs = references_at_position(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("src/x.rs"),
             "// @spec AUTH-002\n",
             position(0, 12),
@@ -377,7 +380,7 @@ mod tests {
         std::fs::write(dir.path().join("src/b.ts"), "// nothing here\n").unwrap();
         let locs = references_at_position(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
@@ -406,7 +409,7 @@ mod tests {
         let text = "// @spec AUTH-001\n";
         let locs = references_at_position(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("src/x.rs"),
             text,
             position(0, 12),
@@ -424,7 +427,7 @@ mod tests {
         let text = "- [x] **AUTH-001**: requirement\n";
         let locs = references_at_position(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("docs/x-specs.md"),
             text,
             position(0, 10),
@@ -440,7 +443,7 @@ mod tests {
         let text = "// @spec AUTH-001\n";
         let locs = references_at_position(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("src/x.rs"),
             text,
             position(0, 12),
@@ -458,7 +461,7 @@ mod tests {
         assert!(
             references_at_position(
                 &repo,
-                &DocStore::new(),
+                &ProjectFiles::of(&repo, &DocStore::new()),
                 Path::new("src/x.rs"),
                 text,
                 position(0, 2),
@@ -478,7 +481,7 @@ mod tests {
         // rather than "feature unavailable".
         let locs = references_at_position(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("src/x.rs"),
             text,
             position(0, 12),

@@ -1,7 +1,14 @@
 //! Which file a path names, when the path may go through symlinks or name a
-//! file that does not exist yet. These functions read the file system.
+//! file that does not exist yet, and which URI and text it has for the
+//! client. These functions read the file system.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use lid_core::{DocStore, LidRepo};
+use tower_lsp::lsp_types::Url;
 
 /// `path` with its deepest existing ancestor canonicalized, so a file that is
 /// not on disk, in a folder that may not be either, still lies under the root.
@@ -33,6 +40,130 @@ pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(root.join(path.strip_prefix(top).ok()?))
 }
 
+/// The client's workspace root.
+#[derive(Debug)]
+pub(crate) struct ClientRoot {
+    resolved: PathBuf,
+    /// As the client spells it.
+    spelled: PathBuf,
+}
+
+impl ClientRoot {
+    /// `None` when `spelled` is not on disk.
+    pub(crate) fn new(spelled: &Path) -> Option<Self> {
+        Some(Self {
+            resolved: std::fs::canonicalize(spelled).ok()?,
+            spelled: spelled.to_path_buf(),
+        })
+    }
+
+    /// The URI of `path` as the client spells it (`/var/...`, not
+    /// `/private/var/...`), when it lies under the root.
+    pub(crate) fn uri(&self, path: &Path) -> Option<Url> {
+        match path.strip_prefix(&self.resolved) {
+            Ok(rest) => Url::from_file_path(self.spelled.join(rest)).ok(),
+            Err(_) => Url::from_file_path(path).ok(),
+        }
+    }
+}
+
+/// The project's files as the client has them, for one request: an open file
+/// is its buffer, under the URI the client opened it by. Each file has one
+/// URI, whatever paths the project loads it under, so that an edit is not
+/// made twice.
+#[derive(Debug)]
+pub(crate) struct ProjectFiles<'a> {
+    client_root: Option<&'a ClientRoot>,
+    /// The open files by resolved path.
+    buffers: HashMap<PathBuf, (Url, Arc<String>)>,
+    /// The URIs given to closed files, by resolved path.
+    closed: RefCell<HashMap<PathBuf, Url>>,
+}
+
+impl<'a> ProjectFiles<'a> {
+    /// The files of `repo` for a request from the document `request`.
+    pub(crate) fn new(
+        repo: &LidRepo,
+        store: &DocStore,
+        client_root: Option<&'a ClientRoot>,
+        request: &Url,
+    ) -> Self {
+        let mut open: Vec<_> = store
+            .snapshot_all()
+            .into_iter()
+            .filter_map(|doc| {
+                let uri = Url::parse(&doc.uri).ok()?;
+                // `to_file_path` ignores the scheme, and an old revision of a
+                // file (`git:`) is not the file.
+                if uri.scheme() != "file" {
+                    return None;
+                }
+                let path = uri.to_file_path().ok()?;
+                let real = resolved(&path);
+                // Source files are not loaded documents, and are scanned under
+                // their real path only.
+                let is_link = under_root(&repo.root, &path).is_none_or(|p| p != real);
+                let rank = (uri != *request, repo.loaded_path(&path).is_none(), is_link);
+                Some((rank, uri, real, Arc::clone(&doc.text)))
+            })
+            .collect();
+        // A file open under several paths is edited in one buffer: the one the
+        // request came from, else one under a path the project loaded.
+        open.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let mut buffers = HashMap::new();
+        for (_, uri, real, text) in open {
+            buffers.entry(real).or_insert((uri, text));
+        }
+        Self {
+            client_root,
+            buffers,
+            closed: RefCell::default(),
+        }
+    }
+
+    /// The URI of the file the project loaded at `path`. A closed file loaded
+    /// under several paths keeps the first one asked for.
+    pub(crate) fn uri(&self, path: &Path) -> Option<Url> {
+        let real = resolved(path);
+        if let Some((uri, _)) = self.buffers.get(&real) {
+            return Some(uri.clone());
+        }
+        if let Some(uri) = self.closed.borrow().get(&real) {
+            return Some(uri.clone());
+        }
+        let uri = client_uri(self.client_root, path)?;
+        self.closed.borrow_mut().insert(real, uri.clone());
+        Some(uri)
+    }
+
+    /// The URI of the file at `path` and its text: the buffer when it is
+    /// open, else the file on disk. `None` when it is not readable.
+    pub(crate) fn read(&self, path: &Path) -> Option<(Url, Arc<String>)> {
+        if let Some(buffer) = self.buffers.get(&resolved(path)) {
+            return Some(buffer.clone());
+        }
+        let text = std::fs::read_to_string(path)
+            .inspect_err(|e| tracing::warn!(path = %path.display(), "left out, not readable: {e}"))
+            .ok()?;
+        Some((self.uri(path)?, Arc::new(text)))
+    }
+}
+
+/// The URI of `path` as the client spells it: rebased onto its workspace root
+/// when there is one and `path` lies under it.
+pub(crate) fn client_uri(root: Option<&ClientRoot>, path: &Path) -> Option<Url> {
+    root.map_or_else(|| Url::from_file_path(path).ok(), |root| root.uri(path))
+}
+
+#[cfg(test)]
+impl ProjectFiles<'_> {
+    /// The files for a request from a document that is not in the project.
+    #[allow(clippy::unwrap_used)]
+    pub(crate) fn of(repo: &LidRepo, store: &DocStore) -> Self {
+        Self::new(repo, store, None, &Url::parse("untitled:x").unwrap())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -61,6 +192,33 @@ mod tests {
                 top.join("real").join(below).as_os_str()
             );
         }
+    }
+
+    // @spec CORE-055
+    #[cfg(unix)]
+    #[test]
+    fn the_buffer_of_a_file_deleted_from_disk_is_still_found() {
+        let (_dir, top) = temp();
+        let (root, alias) = (top.join("root"), top.join("alias"));
+        let rel = "docs/intent/auth/auth-specs.md";
+        for (path, text) in [
+            ("docs/arrows/index.yaml", "schema_version: 2\narrows: {}\n"),
+            (rel, "- [ ] **AUTH-001**: saved.\n"),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let repo = LidRepo::discover(&root).unwrap();
+        let store = DocStore::new();
+        let uri = Url::from_file_path(alias.join(rel)).unwrap();
+        store.upsert(uri.as_str(), "unsaved".to_owned(), 1);
+        fs::remove_dir_all(root.join("docs/intent/auth")).unwrap();
+        let (found, text) = ProjectFiles::of(&repo, &store)
+            .read(&root.join(rel))
+            .unwrap();
+        assert_eq!((found, text.as_str()), (uri, "unsaved"));
     }
 
     #[test]

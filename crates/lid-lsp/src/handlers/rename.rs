@@ -13,24 +13,24 @@
 //!    reliance entry),
 //! 2. validates the new name (`SpecId::parse`) and rejects collisions
 //!    with an existing spec,
-//! 3. reads every affected file (preferring the editor buffer in
-//!    `DocStore`, falling back to disk) to compute precise byte
+//! 3. reads every affected file through [`ProjectFiles`] (the editor's
+//!    buffer when it is open, else the disk) to compute precise byte
 //!    ranges, and
 //! 4. returns a `WorkspaceEdit` keyed by URI for the editor to apply.
 //!
-//! Reading from `DocStore` first matters: VS Code applies the
+//! Reading the buffer first matters: VS Code applies the
 //! workspace edit to the editor's *buffer*, not the disk file, so
 //! offsets derived from stale disk content would corrupt buffers
 //! with unsaved changes.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
 use std::path::Path;
 
+use super::files::ProjectFiles;
 use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
 use lid_core::parse::markdown::{spec_line_match_at, spec_line_matches};
 use lid_core::parse::source::find_citations_in_text;
-use lid_core::{DocStore, LidRepo, SpecId, model::SpecCitation};
+use lid_core::{LidRepo, SpecId, model::SpecCitation};
 use thiserror::Error;
 use tower_lsp::lsp_types::{Position, PrepareRenameResponse, TextEdit, Url, WorkspaceEdit};
 
@@ -90,7 +90,7 @@ pub fn prepare_rename_at_position(
 ///   spec in the repository.
 pub fn rename_at_position(
     repo: &LidRepo,
-    store: &DocStore,
+    files: &ProjectFiles<'_>,
     path: &Path,
     text: &str,
     position: Position,
@@ -120,8 +120,8 @@ pub fn rename_at_position(
     let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
 
     // Edit the spec definition site(s). For each candidate spec
-    // file, fetch the current content — buffer first via DocStore,
-    // then disk — and scan every line for spec definitions matching
+    // file, fetch the current content — buffer first, then disk —
+    // and scan every line for spec definitions matching
     // `old_id`. We deliberately *don't* trust `SpecLine.line` from
     // `repo.specs`: that number was captured at discovery time
     // against the on-disk content, and the buffer may have shifted
@@ -132,7 +132,7 @@ pub fn rename_at_position(
         if !needed {
             continue;
         }
-        let Some((uri, content)) = read_path(store, &spec_file.path) else {
+        let Some((uri, content)) = files.read(&spec_file.path) else {
             continue;
         };
         let lines: Vec<&str> = content.lines().collect();
@@ -143,14 +143,15 @@ pub fn rename_at_position(
             let Some(line) = lines.get(line_idx) else {
                 continue;
             };
-            changes.entry(uri.clone()).or_default().push(TextEdit {
+            let edit = TextEdit {
                 range: byte_range_to_lsp_range(
                     u32::try_from(line_idx).unwrap_or(u32::MAX),
                     line,
                     &m.id_byte_range,
                 ),
                 new_text: new_name.to_owned(),
-            });
+            };
+            add_edit(&mut changes, &uri, edit);
         }
     }
 
@@ -164,36 +165,32 @@ pub fn rename_at_position(
         .collect();
     // BTreeSet collects in path order so iteration over files is deterministic.
     for path in citation_files {
-        let Some((uri, content)) = read_path(store, path) else {
+        let Some((uri, content)) = files.read(path) else {
             continue;
         };
         let lines: Vec<&str> = content.lines().collect();
-        let edits: Vec<TextEdit> = find_citations_in_text(path, &content)
-            .into_iter()
-            .filter(|c| c.id == old_id)
-            .filter_map(|c| {
-                Some(TextEdit {
-                    range: byte_range_to_lsp_range(
-                        u32::try_from(c.line).unwrap_or(u32::MAX),
-                        lines.get(c.line)?,
-                        &c.byte_range,
-                    ),
-                    new_text: new_name.to_owned(),
-                })
-            })
-            .collect();
-        if !edits.is_empty() {
-            changes.entry(uri).or_default().extend(edits);
+        for c in find_citations_in_text(path, &content) {
+            if c.id != old_id {
+                continue;
+            }
+            let Some(line) = lines.get(c.line) else {
+                continue;
+            };
+            let edit = TextEdit {
+                range: byte_range_to_lsp_range(
+                    u32::try_from(c.line).unwrap_or(u32::MAX),
+                    line,
+                    &c.byte_range,
+                ),
+                new_text: new_name.to_owned(),
+            };
+            add_edit(&mut changes, &uri, edit);
         }
     }
 
-    for (uri, edits) in reliance::rename_edits(repo, store, &old_id, &new_id) {
-        let known = changes.entry(uri).or_default();
+    for (uri, edits) in reliance::rename_edits(repo, files, &old_id, &new_id) {
         for edit in edits {
-            // The ID may be in an `@spec` list too.
-            if !known.contains(&edit) {
-                known.push(edit);
-            }
+            add_edit(&mut changes, &uri, edit);
         }
     }
 
@@ -204,28 +201,25 @@ pub fn rename_at_position(
     })
 }
 
-/// Resolve `path` to `(uri, content)` for rename use, preferring the
-/// editor's in-memory buffer (via `DocStore`) over disk. Returns
-/// `None` when the URI can't be constructed or neither source is
-/// readable.
-pub(crate) fn read_path(store: &DocStore, path: &Path) -> Option<(Url, String)> {
-    let uri = Url::from_file_path(path).ok()?;
-    if let Some(doc) = store.get(uri.as_str()) {
-        return Some((uri, (*doc.text).clone()));
+/// Adds `edit` to those of `uri`, unless it is there: a file loaded under two
+/// paths is scanned twice, and an ID in an entry may be in an `@spec` list too.
+fn add_edit(changes: &mut HashMap<Url, Vec<TextEdit>>, uri: &Url, edit: TextEdit) {
+    let known = changes.entry(uri.clone()).or_default();
+    if !known.contains(&edit) {
+        known.push(edit);
     }
-    let content = fs::read_to_string(path)
-        .inspect_err(|e| tracing::warn!(path = %path.display(), "left out, not readable: {e}"))
-        .ok()?;
-    Some((uri, content))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::fs;
 
     use lid_core::model::{CitationKind, SpecCitation, SpecFile, SpecLine, SpecStatus};
     use lid_core::{ArrowIndex, Unmapped};
+
+    use lid_core::DocStore;
 
     use super::*;
 
@@ -355,7 +349,7 @@ mod tests {
         let store = DocStore::new();
         let edit = rename_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("src/x.rs"),
             cursor_text,
             position(0, 12),
@@ -383,7 +377,7 @@ mod tests {
 
         let edit = rename_at_position(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
@@ -406,7 +400,7 @@ mod tests {
         let store = DocStore::new();
         let edit = rename_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("docs/x-specs.md"),
             "- [x] **AUTH-001**: text\n",
             position(0, 10),
@@ -423,7 +417,7 @@ mod tests {
         let store = DocStore::new();
         let err = rename_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("docs/x-specs.md"),
             "- [x] **AUTH-001**: text\n",
             position(0, 10),
@@ -483,7 +477,7 @@ mod tests {
         let store = DocStore::new();
         let err = rename_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("docs/x-specs.md"),
             spec,
             position(0, 10),
@@ -499,7 +493,7 @@ mod tests {
         let store = DocStore::new();
         let err = rename_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("src/x.rs"),
             "fn x() {}\n",
             position(0, 2),
@@ -518,7 +512,7 @@ mod tests {
         let store = DocStore::new();
         let edit = rename_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
@@ -568,7 +562,7 @@ mod tests {
         let cursor_text = "// @spec AUTH-001\n";
         let edit = rename_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("src/x.rs"),
             cursor_text,
             position(0, 12),
@@ -613,7 +607,7 @@ mod tests {
         let store = DocStore::new();
         let edit = rename_at_position(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             Path::new("src/x.rs"),
             source,
             position(0, 11),

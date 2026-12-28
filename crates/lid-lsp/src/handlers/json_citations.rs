@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::files::ProjectFiles;
 use lid_core::{DocStore, LidRepo};
 use tower_lsp::lsp_types::{
     GotoDefinitionResponse, HoverContents, Position, PrepareRenameResponse, Range, TextEdit, Url,
@@ -102,8 +103,15 @@ fn rename_edits(
     text: &str,
     at: Position,
 ) -> Vec<(String, Vec<(Range, String)>)> {
-    let edit =
-        rename::rename_at_position(&f.repo, &DocStore::new(), path, text, at, "AUTH-101").unwrap();
+    let edit = rename::rename_at_position(
+        &f.repo,
+        &ProjectFiles::of(&f.repo, &DocStore::new()),
+        path,
+        text,
+        at,
+        "AUTH-101",
+    )
+    .unwrap();
     let mut out: Vec<(String, Vec<(Range, String)>)> = edit
         .changes
         .unwrap()
@@ -177,7 +185,7 @@ fn references_include_the_entry_range() {
     let spec_text = fs::read_to_string(&spec).unwrap();
     let locations = references::references_at_position(
         &f.repo,
-        &DocStore::new(),
+        &ProjectFiles::of(&f.repo, &DocStore::new()),
         &spec,
         &spec_text,
         pos(2, 10),
@@ -196,9 +204,15 @@ fn references_include_the_entry_range() {
 fn references_start_from_an_entry_and_not_from_spec_text_in_strings() {
     let f = Fixture::new();
     let store = DocStore::new();
-    let locations =
-        references::references_at_position(&f.repo, &store, &f.evals(), EVALS, pos(5, 12), true)
-            .unwrap();
+    let locations = references::references_at_position(
+        &f.repo,
+        &ProjectFiles::of(&f.repo, &store),
+        &f.evals(),
+        EVALS,
+        pos(5, 12),
+        true,
+    )
+    .unwrap();
     let mut got: Vec<(String, Range)> = locations
         .iter()
         .map(|l| {
@@ -221,8 +235,15 @@ fn references_start_from_an_entry_and_not_from_spec_text_in_strings() {
         ]
     );
     assert!(
-        references::references_at_position(&f.repo, &store, &f.evals(), EVALS, pos(1, 20), true)
-            .is_none()
+        references::references_at_position(
+            &f.repo,
+            &ProjectFiles::of(&f.repo, &store),
+            &f.evals(),
+            EVALS,
+            pos(1, 20),
+            true
+        )
+        .is_none()
     );
 }
 
@@ -253,7 +274,7 @@ fn diagnostics_flag_undefined_entries_only() {
 
     let actions = code_action::code_actions(
         &f.repo,
-        &DocStore::new(),
+        &ProjectFiles::of(&f.repo, &DocStore::new()),
         &f.uri("evals/evals.json"),
         EVALS,
         &diags,

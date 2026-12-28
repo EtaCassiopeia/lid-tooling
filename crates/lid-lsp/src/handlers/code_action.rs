@@ -20,18 +20,18 @@
 //! `lid_core` line rendering MCP uses. Files are read buffer-first, as in
 //! rename, because the client applies the edit to its buffers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use super::files::ProjectFiles;
 use super::position::{byte_range_to_lsp_range, byte_to_utf16, utf16_to_byte};
-use super::rename::read_path;
 use lid_core::fix;
 use lid_core::model::SpecStatus;
 use lid_core::parse::markdown::{
     append_spec_line_edit, raised_next_line, render_spec_line, spec_line_matches, status_marker,
 };
 use lid_core::parse::source::find_citations_in_text;
-use lid_core::{CheckId, DocStore, LidRepo, SpecId};
+use lid_core::{CheckId, LidRepo, SpecId};
 use tower_lsp::lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, NumberOrString, Position, Range,
     TextEdit, Url, WorkspaceEdit,
@@ -46,7 +46,7 @@ pub const PLACEHOLDER: &str = "TODO: describe the requirement";
 #[must_use]
 pub fn code_actions(
     repo: &LidRepo,
-    store: &DocStore,
+    files: &ProjectFiles<'_>,
     uri: &Url,
     text: &str,
     diagnostics: &[Diagnostic],
@@ -71,7 +71,7 @@ pub fn code_actions(
         match code.as_str() {
             "reverse-orphan" => out.extend(add_spec_actions(
                 repo,
-                store,
+                files,
                 Path::new(uri.path()),
                 text,
                 (idx, byte),
@@ -87,7 +87,7 @@ pub fn code_actions(
         }
     }
     // The same ID cited twice on a selected line sends two diagnostics.
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     out.retain(|a| match a {
         CodeActionOrCommand::CodeAction(a) => seen.insert(a.title.clone()),
         CodeActionOrCommand::Command(_) => true,
@@ -114,7 +114,7 @@ fn cited_from_source(repo: &LidRepo, text: &str, line_idx: u32) -> bool {
 /// owns it.
 fn add_spec_actions(
     repo: &LidRepo,
-    store: &DocStore,
+    files: &ProjectFiles<'_>,
     path: &Path,
     text: &str,
     (line, byte): (usize, usize),
@@ -130,13 +130,16 @@ fn add_spec_actions(
     if repo.specs.iter().flat_map(|f| &f.specs).any(|s| s.id == id) {
         return Vec::new();
     }
-    let owners = repo.spec_files_owning(&id);
+    let mut owners = repo.spec_files_owning(&id);
+    // A file loaded under two paths is offered once.
+    let mut seen = HashSet::new();
+    owners.retain(|f| files.uri(&f.path).is_none_or(|uri| seen.insert(uri)));
     let preferred = owners.len() == 1;
     // The repo reloads on save, not on edit: an owner whose buffer already
     // defines the ID has had the fix applied, and another append duplicates it.
     let buffers: Vec<_> = owners
         .into_iter()
-        .filter_map(|f| Some((f, read_path(store, &f.path)?)))
+        .filter_map(|f| Some((f, files.read(&f.path)?)))
         .collect();
     if buffers
         .iter()
@@ -255,6 +258,8 @@ mod tests {
     use lid_core::model::{SpecFile, SpecLine};
     use lid_core::{ArrowIndex, Unmapped};
     use tower_lsp::lsp_types::DiagnosticSeverity;
+
+    use lid_core::DocStore;
 
     use super::*;
 
@@ -386,7 +391,7 @@ mod tests {
         let (_d, repo) = repo_with(&[(AUTH, None, AUTH_SPECS)]);
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &src_uri(&repo),
             SRC,
             &[diag("reverse-orphan", 0, 13, 21)],
@@ -411,7 +416,7 @@ mod tests {
         let src = "// @spec AUTH-009\n";
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &src_uri(&repo),
             src,
             &[diag("reverse-orphan", 0, 9, 17)],
@@ -441,7 +446,7 @@ mod tests {
         let (_d, repo) = repo_with(&[(AUTH, None, "# auth\n- [x] **AUTH-001**: café")]);
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &src_uri(&repo),
             SRC,
             &[diag("reverse-orphan", 0, 13, 21)],
@@ -464,7 +469,7 @@ mod tests {
         );
         let out = code_actions(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             &src_uri(&repo),
             SRC,
             &[diag("reverse-orphan", 0, 13, 21)],
@@ -486,7 +491,7 @@ mod tests {
         );
         let out = code_actions(
             &repo,
-            &store,
+            &ProjectFiles::of(&repo, &store),
             &src_uri(&repo),
             SRC,
             &[diag("reverse-orphan", 0, 13, 21)],
@@ -500,7 +505,7 @@ mod tests {
         let text = "# auth\n\n- [ ] **AUTH-002**: b\n";
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &uri(&repo.root.join(AUTH)),
             text,
             &[diag("spec-status-counts", 2, 8, 16)],
@@ -514,7 +519,7 @@ mod tests {
         let src = "// @spec BILL-001\n";
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &src_uri(&repo),
             src,
             &[diag("reverse-orphan", 0, 9, 17)],
@@ -531,7 +536,7 @@ mod tests {
         ]);
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &src_uri(&repo),
             SRC,
             &[diag("reverse-orphan", 0, 13, 21)],
@@ -565,7 +570,7 @@ mod tests {
         ] {
             let out = code_actions(
                 &repo,
-                &DocStore::new(),
+                &ProjectFiles::of(&repo, &DocStore::new()),
                 &spec_uri,
                 text,
                 &[diag("spec-status-counts", 2, 8, 16)],
@@ -593,7 +598,7 @@ mod tests {
         let none = |repo: &LidRepo, text: &str| {
             let out = code_actions(
                 repo,
-                &store,
+                &ProjectFiles::of(repo, &store),
                 &spec_uri,
                 text,
                 &[diag("spec-status-counts", 2, 8, 16)],
@@ -619,7 +624,7 @@ mod tests {
         let spec_uri = uri(&repo.root.join(AUTH));
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &spec_uri,
             AUTH_SPECS,
             &[diag("coverage", 2, 8, 16)],
@@ -643,7 +648,7 @@ mod tests {
         let spec_uri = uri(&repo.root.join(AUTH));
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &spec_uri,
             AUTH_SPECS,
             &[diag("coverage", 2, 8, 16)],
@@ -663,7 +668,7 @@ mod tests {
         let spec_uri = uri(&repo.root.join(AUTH));
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &spec_uri,
             AUTH_SPECS,
             &[diag("coverage", 2, 8, 16)],
@@ -680,7 +685,13 @@ mod tests {
         let store = DocStore::new();
         let none = |text: &str, d: Diagnostic| {
             assert_eq!(
-                actions(&code_actions(&repo, &store, &spec_uri, text, &[d])),
+                actions(&code_actions(
+                    &repo,
+                    &ProjectFiles::of(&repo, &store),
+                    &spec_uri,
+                    text,
+                    &[d]
+                )),
                 vec![]
             );
         };
@@ -706,7 +717,7 @@ mod tests {
         defined.specs[0].specs[0].id = SpecId::parse("AUTH-999").unwrap();
         let out = code_actions(
             &defined,
-            &store,
+            &ProjectFiles::of(&defined, &store),
             &src_uri(&repo),
             SRC,
             &[diag("reverse-orphan", 0, 13, 21)],
@@ -720,7 +731,7 @@ mod tests {
         let src = "// @spec AUTH-999, AUTH-999\n";
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &src_uri(&repo),
             src,
             &[
@@ -737,7 +748,7 @@ mod tests {
         let text = "# auth\n```\n- [x] **AUTH-001**: a\n```\n";
         let out = code_actions(
             &repo,
-            &DocStore::new(),
+            &ProjectFiles::of(&repo, &DocStore::new()),
             &uri(&PathBuf::from(&repo.root).join(AUTH)),
             text,
             &[diag("coverage", 2, 8, 16)],
