@@ -182,6 +182,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   creates now has LF line endings.
 - Windows: with `settings.base`, an editor that does not support relative watch patterns was given one that matched
   nothing, so moving the base did not refresh `lost-links`.
+- Editors: renaming a spec ID fails and names the file when a file that may hold the ID exists but cannot be read, for
+  example because it is not UTF-8. The rename succeeded and left the old ID in that file.
 - `lid_add_spec` and the error for a `next:` that is not a whole number name the specs file relative to the project root,
   not by its full path.
 - Navigator: a segment of a schema 1 project offers its design doc whatever the file is called. A doc such as

@@ -24,13 +24,16 @@
 //! with unsaved changes.
 
 use std::collections::{BTreeSet, HashMap};
+use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::files::ProjectFiles;
 use super::position::{
     byte_range_to_lsp_range, citation_at, citation_ranges, definition_ranges, line_and_cursor,
 };
 use lid_core::parse::markdown::spec_line_match_at;
+use lid_core::path::root_relative;
 use lid_core::{LidRepo, SpecId, model::SpecCitation};
 use thiserror::Error;
 use tower_lsp::lsp_types::{Position, PrepareRenameResponse, TextEdit, Url, WorkspaceEdit};
@@ -47,6 +50,9 @@ pub enum RenameError {
     InvalidNewName { value: String },
     #[error("spec ID `{id}` is already in use")]
     Collision { id: String },
+    /// `path` is relative to the project root.
+    #[error("nothing was renamed: `{path}` cannot be read: {source}")]
+    Unreadable { path: String, source: io::Error },
 }
 
 /// Validate the cursor sits on a spec ID and return the range the
@@ -89,6 +95,8 @@ pub fn prepare_rename_at_position(
 ///   `SpecId::parse`.
 /// * [`RenameError::Collision`] when `new_name` already names another
 ///   spec in the repository.
+/// * [`RenameError::Unreadable`] when a file that may hold the ID exists
+///   but cannot be read: it would keep the old ID.
 pub fn rename_at_position(
     repo: &LidRepo,
     files: &ProjectFiles<'_>,
@@ -133,7 +141,7 @@ pub fn rename_at_position(
         if !needed {
             continue;
         }
-        let Some((uri, content)) = files.read(&spec_file.path) else {
+        let Some((uri, content)) = read_to_rename(repo, files, &spec_file.path)? else {
             continue;
         };
         for range in definition_ranges(&content, &old_id) {
@@ -154,7 +162,7 @@ pub fn rename_at_position(
         .collect();
     // BTreeSet collects in path order so iteration over files is deterministic.
     for path in citation_files {
-        let Some((uri, content)) = files.read(path) else {
+        let Some((uri, content)) = read_to_rename(repo, files, path)? else {
             continue;
         };
         for range in citation_ranges(path, &content, &old_id) {
@@ -166,7 +174,7 @@ pub fn rename_at_position(
         }
     }
 
-    for (uri, edits) in reliance::rename_edits(repo, files, &old_id, &new_id) {
+    for (uri, edits) in reliance::rename_edits(repo, files, &old_id, &new_id)? {
         for edit in edits {
             add_edit(&mut changes, &uri, edit);
         }
@@ -177,6 +185,21 @@ pub fn rename_at_position(
         document_changes: None,
         change_annotations: None,
     })
+}
+
+/// Read the file at `path` for a rename. `None` when it is gone since the
+/// load: it has nothing left to rename.
+pub(super) fn read_to_rename(
+    repo: &LidRepo,
+    files: &ProjectFiles<'_>,
+    path: &Path,
+) -> Result<Option<(Url, Arc<String>)>, RenameError> {
+    files
+        .try_read(path)
+        .map_err(|source| RenameError::Unreadable {
+            path: root_relative(path, &repo.root),
+            source,
+        })
 }
 
 /// Adds `edit` to those of `uri`, unless it is there: a file loaded under two

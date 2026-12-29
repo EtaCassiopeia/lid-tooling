@@ -2989,6 +2989,41 @@ mod tests {
             assert!(message.contains("index.yaml"), "{answer}");
         }
 
+        // @spec CORE-067
+        #[tokio::test]
+        async fn rename_that_cannot_read_a_citing_file_is_an_error_that_names_it() {
+            const SOURCE: &str = "// @spec AUTH-001\n";
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            write_all(
+                &root,
+                &[
+                    (
+                        "docs/arrows/index.yaml",
+                        "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+                    ),
+                    ("docs/arrows/auth.md", "# auth\n"),
+                    (
+                        "docs/intent/auth/auth-specs.md",
+                        "- [x] **AUTH-001**: log in.\n",
+                    ),
+                    ("src/login.rs", SOURCE),
+                    ("src/other.rs", SOURCE),
+                ],
+            );
+            let mut h = Harness::start(&root, load).await;
+            let src = Url::from_file_path(root.join("src/login.rs")).unwrap();
+            h.call(did_open(&src, SOURCE)).await;
+            std::fs::write(root.join("src/other.rs"), b"// @spec AUTH-001 \xff\n").unwrap();
+
+            let answer = ask_at(&mut h, "textDocument/rename", &src, Some("AUTH-007")).await;
+            assert_eq!(answer["error"]["code"], -32602, "{answer}");
+            assert_eq!(
+                answer["error"]["message"],
+                "nothing was renamed: `src/other.rs` cannot be read: stream did not contain valid UTF-8",
+            );
+        }
+
         #[tokio::test]
         async fn prepare_rename_off_a_spec_id_still_answers_null() {
             let dir = tempfile::tempdir().unwrap();
