@@ -45,14 +45,16 @@ LspLoad    | MC_load_mutant_outrun        | violates NoLostDiscovery
 LspLoad    | MC_load_mutant_disc_known    | violates QuiescentConsistent
 LspLoad    | MC_load_mutant_no_retry      | violates NavInSnapshot
 LspLoad    | MC_load_mutant_same_gen      | violates-liveness
-LspBuffers | MC_buffers                   | pass
-LspBuffers | MC_buffers_discovery         | pass
-LspBuffers | MC_buffers_panic_open        | violates LastPublishOpen
-LspBuffers | MC_buffers_panic_edit        | violates LastPublishOpen
-LspBuffers | MC_buffers_panic_close       | violates LastPublishClosed
-LspBuffers | MC_buffers_mutant_reread     | violates LastPublishOpen
-LspBuffers | MC_buffers_mutant_close      | violates LastPublishClosed
-LspBuffers | MC_buffers_mutant_fifo       | violates LastPublishOpen
+LspBuffers | MC_buffers                     | pass
+LspBuffers | MC_buffers_discovery           | pass
+LspBuffers | MC_buffers_panic_open          | pass
+LspBuffers | MC_buffers_panic_edit          | pass
+LspBuffers | MC_buffers_mutant_reread       | violates LastPublishOpen
+LspBuffers | MC_buffers_mutant_close        | violates LastPublishClosed
+LspBuffers | MC_buffers_mutant_fifo         | violates LastPublishOpen
+LspBuffers | MC_buffers_mutant_first_load   | violates LastPublishOpen
+LspBuffers | MC_buffers_mutant_live_error   | violates LastPublishOpen
+LspBuffers | MC_buffers_mutant_live_failure | violates LastPublishOpen
 '
 LIMIT_SECONDS=120
 

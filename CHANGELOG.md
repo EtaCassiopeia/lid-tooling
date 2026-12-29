@@ -195,6 +195,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   design doc now takes the doc's ending.
 - Navigator: a segment of a schema 1 project offers its design doc whatever the file is called. A doc such as
   `docs/llds/auth.md` was missing from its node unless it was named `<segment>-design.md`.
+- Editors: a file opened before its project loaded, for example before `index.yaml` existed, could stay without
+  diagnostics until its next edit when the project had no findings.
+- Editors: after an internal failure while reloading the project, the next edit no longer removes the `staleness`
+  warnings.
 - Editors: workspace symbols, hover and the list a code lens opens showed the lines of the last save while a file had
   unsaved edits; hover also showed the old spec text and status, and the lens the old counts. They now follow the open
   files, and the lenses update when a citation moves in another file.

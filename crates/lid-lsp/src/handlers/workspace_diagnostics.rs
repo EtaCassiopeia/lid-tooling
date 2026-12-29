@@ -161,6 +161,12 @@ pub fn load_error_diagnostics(root: &Path, err: &LidError) -> WorkspaceMap {
     )])
 }
 
+/// Whether `map` is a load error, which stands in place of every finding.
+#[must_use]
+pub fn is_load_error(map: &WorkspaceMap) -> bool {
+    map.values().flatten().any(|w| w.check.is_none())
+}
+
 /// What to publish for one file: its workspace diagnostics, and for an open
 /// file (`buffer` is `Some`) the buffer producers' diagnostics in place of
 /// the workspace findings of [`BUFFER_OWNED`] checks.
@@ -357,5 +363,21 @@ mod tests {
         );
         let diags = &map[Path::new("/r/docs/intent/a/a-specs.md")];
         assert_eq!(diags[0].diagnostic.range.start.line, 6);
+    }
+
+    #[test]
+    fn only_a_load_error_is_one() {
+        let error = LidError::NotALidRepo {
+            start: PathBuf::from("/repo"),
+        };
+        assert!(is_load_error(&load_error_diagnostics(
+            Path::new("/repo"),
+            &error
+        )));
+        let found = finding(CheckId::Schema, Severity::Error, Some("a.md"), Some(1));
+        let map = group_findings(Path::new("/repo"), &[found]);
+        assert_eq!(map.len(), 1);
+        assert!(!is_load_error(&map));
+        assert!(!is_load_error(&WorkspaceMap::new()));
     }
 }

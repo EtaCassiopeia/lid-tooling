@@ -23,8 +23,8 @@
    every handler from one buffer_unordered stream, so handlers are taken to
    start in the order of their messages.
 
-   RereadUnderLock, CloseLocked and FifoLock are TRUE in the code; FALSE is a
-   mutant. *)
+   RereadUnderLock, CloseLocked, FifoLock and FirstLoadPublishes are TRUE in
+   the code; FALSE is a mutant. LiveHiddenBy is "findings" in the code. *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS MaxMessages,      \* opens, changes, closes and hovers
@@ -33,7 +33,11 @@ CONSTANTS MaxMessages,      \* opens, changes, closes and hovers
           Hovers,           \* requests that discover the project but touch no buffer
           RereadUnderLock,  \* the repo is read again under publish_lock
           CloseLocked,      \* did_close takes publish_lock
-          FifoLock          \* publish_lock is fair
+          FifoLock,         \* publish_lock is fair
+          FirstLoadPublishes, \* a discovery that stores a repo always publishes
+          LiveHiddenBy      \* no live staleness while "findings": the stored
+                            \* findings are a load error; "error": there is a
+                            \* last_load_error; "failure": it is not of a panic
 
 VARIABLES disk,      \* [v, kind, dirty]: `dirty` if it has findings
           gen,       \* reload_gen
@@ -43,7 +47,7 @@ VARIABLES disk,      \* [v, kind, dirty]: `dirty` if it has findings
           diags,     \* version of the stored findings, 0 for no findings
           live,      \* the stored live staleness
           loadErr,   \* last_load_error: "none", "bad" or "internal"
-          failed,    \* history: the stored findings are a load error
+          failed,    \* the stored findings are a load error
           tasks,     \* running handlers, by message; 0 is the reload
           messages, saves, panics,
           holder,    \* the task that holds publish_lock, or Nobody
@@ -138,11 +142,15 @@ Save == /\ saves < MaxSaves /\ tasks[0] = Idle
 ---------------------------------------------------------------------------
 (* Publishing. *)
 
-\* current_live: none while the last load failed. While `a` is closed it is
-\* that of the saved text, so there is none if the findings `d` are empty.
-LiveFrom(r, d, err) == IF r = 0 \/ err # "none" \/ (text["a"] = 0 /\ d = 0)
-                         THEN Nothing
-                         ELSE [r |-> r, t |-> text["a"]]
+\* current_live: none while `hidden`. While `a` is closed it is that of the
+\* saved text, so there is none if the findings `d` are empty.
+LiveFrom(r, d, hidden) == IF r = 0 \/ hidden \/ (text["a"] = 0 /\ d = 0)
+                            THEN Nothing
+                            ELSE [r |-> r, t |-> text["a"]]
+
+Hidden(err, loadFailed) == CASE LiveHiddenBy = "findings" -> loadFailed
+                             [] LiveHiddenBy = "error" -> err # "none"
+                             [] LiveHiddenBy = "failure" -> err = "bad"
 
 BufferOf(r, f) == IF r = 0 \/ text[f] = 0 THEN Nothing ELSE [r |-> r, t |-> text[f]]
 
@@ -169,7 +177,7 @@ ReadBuffer(i) ==
 ReadLive(i) ==
   /\ Holds(i, "live")
   /\ LET task == tasks[i]
-         new == IF task.f = "a" THEN LiveFrom(task.r, diags, loadErr) ELSE live
+         new == IF task.f = "a" THEN LiveFrom(task.r, diags, Hidden(loadErr, failed)) ELSE live
      IN /\ RefreshLive(task.r, task.f, new)
         /\ tasks' = [tasks EXCEPT ![i] = [@ EXCEPT !.phase = "publish", !.live = new]]
   /\ UNCHANGED <<disk, gen, text, version, repo, diags, loadErr, failed, messages, saves, panics, holder, queue>>
@@ -188,7 +196,7 @@ MayClose(i, phase) == tasks[i].phase = phase /\ (CloseLocked => holder = i)
 
 CloseReadLive(i) ==
   /\ MayClose(i, "close")
-  /\ LET new == LiveFrom(repo, diags, loadErr)
+  /\ LET new == LiveFrom(repo, diags, Hidden(loadErr, failed))
      IN /\ IF repo = 0 THEN UNCHANGED <<live, shown>> ELSE RefreshLive(repo, tasks[i].f, new)
         /\ tasks' = [tasks EXCEPT ![i] = [@ EXCEPT !.phase = "closing", !.live = new, !.d = diags]]
   /\ UNCHANGED <<disk, gen, text, version, repo, diags, loadErr, failed, messages, saves, panics, holder, queue>>
@@ -237,10 +245,10 @@ ApplyStore(i) ==
           /\ failed' = (snap.kind = "bad")
           /\ diags' = DiagsOf(snap)
           /\ UNCHANGED shown
-          \* The same findings as the stored ones: a discovery publishes nothing.
-          /\ IF discovery /\ diags' = diags
+          \* The same load error as the stored one: a discovery publishes nothing.
+          /\ IF discovery /\ diags' = diags /\ ~(FirstLoadPublishes /\ snap.kind = "good")
                THEN Finish(i, IF snap.kind = "good" THEN repo' ELSE 0) /\ UNCHANGED live
-               ELSE /\ live' = LiveFrom(repo', diags', loadErr')
+               ELSE /\ live' = LiveFrom(repo', diags', Hidden(loadErr', failed'))
                     /\ tasks' = [tasks EXCEPT ![i] = [@ EXCEPT !.phase = "applied", !.d = diags, !.live = live]]
                     /\ UNCHANGED <<holder, queue>>
   /\ UNCHANGED <<disk, gen, text, version, messages, saves, panics>>
@@ -282,7 +290,7 @@ TypeOK == /\ text \in [Files -> 0..MaxVersions]
 \* The live staleness of the current texts. A project that does not load has
 \* one load error in place of every finding. A panic keeps the findings, or
 \* that load error.
-LiveNow == LiveFrom(repo, diags, IF failed THEN "bad" ELSE "none")
+LiveNow == LiveFrom(repo, diags, failed)
 
 (* The last publish for an open buffer is computed from its latest text and
    the current repo. *)
