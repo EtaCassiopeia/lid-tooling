@@ -528,7 +528,7 @@ fn spec_hash(
                 .collect();
             let text = files.get(root, rel);
             (
-                rel.to_string_lossy().replace('\\', "/"),
+                crate::path::slash(rel),
                 normalize_block(&test_block(text, line, &cited)),
             )
         })

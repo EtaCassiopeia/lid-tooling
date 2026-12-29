@@ -886,13 +886,13 @@ mod current_lines {
             );
         }
 
-        /// The hover text for the ID at `(line, 12)` of `uri`, with `/` in paths.
+        /// The hover text for the ID at `(line, 12)` of `uri`.
         fn hover(&mut self, uri: &str, line: u32) -> Option<String> {
             let hover = self.request(
                 "textDocument/hover",
                 &json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 12}}),
             );
-            Some(hover["contents"]["value"].as_str()?.replace('\\', "/"))
+            Some(hover["contents"]["value"].as_str()?.to_owned())
         }
 
         /// The title of code lens `n` of `uri`, and the URI and line of each

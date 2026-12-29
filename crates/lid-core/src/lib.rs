@@ -20,6 +20,7 @@ pub mod lost_links;
 pub mod model;
 pub mod navigator;
 pub mod parse;
+pub mod path;
 pub mod proven;
 pub mod query;
 pub mod repo;

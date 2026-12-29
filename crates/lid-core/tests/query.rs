@@ -257,6 +257,32 @@ fn impact_of_intent_and_arrow_docs_and_unmapped_files() {
 }
 
 #[test]
+fn impact_gives_paths_with_forward_slashes() {
+    let (_dir, repo) = project();
+    // On Windows the separator, elsewhere a file name no file has.
+    let impact = repo.impact(&[PathBuf::from(r"no\such.rs"), "src/a.rs".into()], false);
+    // As strings: Windows compares paths by component.
+    let unmapped: Vec<_> = impact.unmapped.iter().map(|p| p.to_str()).collect();
+    assert_eq!(unmapped, [Some("no/such.rs")]);
+    assert_eq!(impact.files[0].path.to_str(), Some("src/a.rs"));
+}
+
+#[test]
+fn an_invalid_next_is_reported_with_a_root_relative_path() {
+    let (dir, _) = project();
+    write(
+        dir.path(),
+        "docs/intent/task/task-specs.md",
+        "---\nnext: soon\n---\n# task\n\n- [x] **TASK-001**: a.\n",
+    );
+    let repo = LidRepo::discover(dir.path()).unwrap();
+    assert_eq!(
+        repo.next_spec_id_for("task").unwrap_err().to_string(),
+        "`next:` in docs/intent/task/task-specs.md is `soon`, not a whole number"
+    );
+}
+
+#[test]
 fn impact_of_an_undefined_citation_lists_the_spec_without_a_segment() {
     let (_d, repo) = project();
     let imp = repo.impact(&[PathBuf::from("src/ghost.rs")], false);

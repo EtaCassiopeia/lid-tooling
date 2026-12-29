@@ -24,6 +24,7 @@ use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
 use super::reliance::mention_at;
 use lid_core::model::{SpecCitation, SpecStatus};
 use lid_core::parse::markdown::{SpecLineMatch, spec_line_match_at};
+use lid_core::path::root_relative;
 use lid_core::{LidRepo, SpecId};
 use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Range};
 
@@ -126,14 +127,11 @@ fn render_citation_markdown(
     spec_line: &lid_core::model::SpecLine,
     spec_file_path: &Path,
 ) -> String {
-    let rel = spec_file_path
-        .strip_prefix(&repo.root)
-        .unwrap_or(spec_file_path);
     format!(
         "**`{id}`** — {status}\n\n> {text}\n\nDefined at `{rel}:{line}`",
         status = status_label(spec_line.status),
         text = spec_line.text,
-        rel = rel.display(),
+        rel = root_relative(spec_file_path, &repo.root),
         line = spec_line.line,
     )
 }
@@ -159,8 +157,8 @@ fn render_definition_markdown(
         count_line.push(':');
         out.push_str(&count_line);
         for c in citations {
-            let rel = c.file.strip_prefix(&repo.root).unwrap_or(&c.file);
-            let _ = write!(out, "\n- `{}:{}`", rel.display(), c.line);
+            let rel = root_relative(&c.file, &repo.root);
+            let _ = write!(out, "\n- `{rel}:{}`", c.line);
         }
     }
     out
@@ -406,6 +404,30 @@ mod tests {
         // The captured ID span is bytes 8..=15 in `- [x] **AUTH-001**: …`.
         assert_eq!(range.start.character, 8);
         assert_eq!(range.end.character, 16);
+    }
+
+    #[test]
+    fn hovers_name_files_with_forward_slashes() {
+        let value = |hover: Hover| match hover.contents {
+            HoverContents::Markup(m) => m.value,
+            other => panic!("expected markup, got {other:?}"),
+        };
+        let mut repo = make_repo_with_citations(
+            "logs in",
+            SpecStatus::Implemented,
+            &[(r"src\auth\login.ts", 42, CitationKind::Code)],
+        );
+        repo.specs[0].path = repo.root.join(r"docs\specs\auth-specs.md");
+
+        let code = Path::new("src/x.rs");
+        let on_citation = hover_at(&repo, code, "// @spec AUTH-001\n", position(0, 12)).unwrap();
+        let text = value(on_citation);
+        assert!(text.contains("`docs/specs/auth-specs.md:5`"), "{text}");
+
+        let specs = Path::new("docs/x-specs.md");
+        let line = "- [x] **AUTH-001**: logs in\n";
+        let text = value(hover_at(&repo, specs, line, position(0, 10)).unwrap());
+        assert!(text.contains("`src/auth/login.ts:42`"), "{text}");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::model::spec::{SpecFile, SpecLine, SpecStatus};
 use crate::model::{LldDoc, SegmentId, SpecCitation, SpecId, SpecRef};
+use crate::path;
 
 /// Why a query was refused. Every variant is bad input, not a broken project.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -74,14 +75,15 @@ pub struct Impact {
     pub segments: BTreeSet<SegmentId>,
     /// Segments reached from `segments` that are not themselves in it.
     pub dependents: BTreeSet<SegmentId>,
-    /// Input files that map to no spec and no segment, root-relative.
+    /// Input files that map to no spec and no segment, root-relative and
+    /// `/`-separated.
     pub unmapped: Vec<PathBuf>,
 }
 
 /// What one changed file touches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileImpact {
-    /// Root-relative path.
+    /// Root-relative path, `/`-separated.
     pub path: PathBuf,
     pub specs: BTreeSet<SpecId>,
     pub segments: BTreeSet<SegmentId>,
@@ -150,7 +152,7 @@ impl LidRepo {
     /// root keeps its own form, with `/` separators.
     #[must_use]
     pub fn display_path(&self, path: &Path) -> String {
-        self.relative(path).to_string_lossy().replace('\\', "/")
+        path::slash(&self.relative(path))
     }
 
     /// Whether `segment` is registered in `index.yaml`.
@@ -295,7 +297,7 @@ impl LidRepo {
         let text = std::fs::read_to_string(self.root.join(&file.path)).unwrap_or_default();
         if let Err(value) = crate::spec_ids::recorded_next(&text) {
             return Err(QueryError::InvalidNext {
-                file: file.path.display().to_string(),
+                file: self.display_path(&file.path),
                 value,
             });
         }
@@ -406,6 +408,7 @@ impl LidRepo {
         for given in files {
             let rel = self.relative(given);
             let abs = self.absolute(&rel);
+            let shown = PathBuf::from(path::slash(&rel));
             let mut specs = BTreeSet::new();
             let mut segments = BTreeSet::new();
 
@@ -436,13 +439,13 @@ impl LidRepo {
             }
 
             if specs.is_empty() && segments.is_empty() {
-                out.unmapped.push(rel);
+                out.unmapped.push(shown);
                 continue;
             }
             out.specs.extend(specs.iter().cloned());
             out.segments.extend(segments.iter().cloned());
             out.files.push(FileImpact {
-                path: rel,
+                path: shown,
                 specs,
                 segments,
             });

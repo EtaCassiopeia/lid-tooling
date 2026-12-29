@@ -20,3 +20,4 @@ prefix: XS
 - [x] **XS-012**: Where index.yaml sets settings.results, lidc check, lid_check and lid-lsp shall report the same proven-coverage findings.
 - [x] **XS-013**: While a stamped spec's text or a test block citing it is edited in an open, unsaved buffer, lid-lsp shall publish its staleness warning, and shall clear it when the edit is undone or the buffer is closed with the files on disk unchanged.
 - [x] **XS-014**: The lid-mcp tool results and the lidc --json query outputs shall give every `file` and `path` relative to the project root, `/`-separated.
+- [x] **XS-015**: Every path of a project file that lidc text output, a finding or edit message, or an editor hover names shall be relative to the project root and `/`-separated on every OS, except the baseline file and the paths in I/O errors.

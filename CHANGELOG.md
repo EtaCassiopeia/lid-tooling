@@ -176,6 +176,14 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Windows: `lidc` text output, `lidc impact --json`, `lid_impact`, `lid_init`, some findings and errors, and editor
+  hovers named project files with `\`. They now use `/`, as on other systems. A baseline entry for a skipped link or
+  reference was recorded with `\` and no longer matches; write the baseline again. An `AGENTS.md` that `lidc init` or `lid_init`
+  creates now has LF line endings.
+- Windows: with `settings.base`, an editor that does not support relative watch patterns was given one that matched
+  nothing, so moving the base did not refresh `lost-links`.
+- `lid_add_spec` and the error for a `next:` that is not a whole number name the specs file relative to the project root,
+  not by its full path.
 - Navigator: a segment of a schema 1 project offers its design doc whatever the file is called. A doc such as
   `docs/llds/auth.md` was missing from its node unless it was named `<segment>-design.md`.
 - Editors: workspace symbols, hover and the list a code lens opens showed the lines of the last save while a file had

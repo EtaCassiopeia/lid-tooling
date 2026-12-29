@@ -311,7 +311,7 @@ pub fn results_findings(repo: &LidRepo) -> Result<Vec<Finding>, EvidenceError> {
         let inside = std::fs::canonicalize(file).is_ok_and(|real| real.starts_with(&repo.root));
         if !inside {
             return Err(EvidenceError::Outside {
-                path: crate::baseline::root_relative(file, &repo.root).into(),
+                path: crate::path::root_relative(file, &repo.root).into(),
             });
         }
     }

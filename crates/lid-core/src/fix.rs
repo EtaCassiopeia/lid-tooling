@@ -46,7 +46,7 @@ impl Fix {
     /// gives paths.
     #[must_use]
     pub fn path_str(&self) -> String {
-        self.path.to_string_lossy().replace('\\', "/")
+        crate::path::slash(&self.path)
     }
 }
 
@@ -134,12 +134,7 @@ pub struct ApplyError {
 impl Fix {
     /// `Mark AUTH-001 implemented at docs/intent/auth/auth-specs.md:3`.
     fn located(&self) -> String {
-        format!(
-            "{} at {}:{}",
-            self.title(),
-            self.path.to_string_lossy().replace('\\', "/"),
-            self.line
-        )
+        format!("{} at {}:{}", self.title(), self.path_str(), self.line)
     }
 }
 

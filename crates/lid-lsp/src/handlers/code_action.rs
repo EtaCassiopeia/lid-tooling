@@ -31,6 +31,7 @@ use lid_core::parse::markdown::{
     append_spec_line_edit, raised_next_line, render_spec_line, spec_line_matches, status_marker,
 };
 use lid_core::parse::source::find_citations_in_text;
+use lid_core::path::root_relative;
 use lid_core::{CheckId, LidRepo, SpecId};
 use tower_lsp::lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, NumberOrString, Position, Range,
@@ -151,12 +152,7 @@ fn add_spec_actions(
         .into_iter()
         .filter_map(|(file, (target, content))| {
             let edits = append_edits(&content, &id)?;
-            let rel = file
-                .path
-                .strip_prefix(&repo.root)
-                .unwrap_or(&file.path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = root_relative(&file.path, &repo.root);
             Some(quick_fix(
                 format!("Add {id} to {rel}"),
                 diag,

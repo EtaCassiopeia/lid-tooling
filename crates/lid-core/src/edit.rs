@@ -410,12 +410,7 @@ pub fn add_spec_in(
         return Err(EditError::OwnedByOtherFile {
             id: spec_id.as_str().to_owned(),
             prefix: repo.effective_prefix(owner).unwrap_or_default(),
-            path: owner
-                .path
-                .strip_prefix(&repo.root)
-                .unwrap_or(&owner.path)
-                .display()
-                .to_string(),
+            path: repo.display_path(&owner.path),
         });
     }
 
@@ -444,7 +439,11 @@ pub fn add_spec_in(
     ensure_within(&repo.root, &path)?;
     append_spec_line(&path, spec_id, text, prefix.as_deref(), section)?;
     Ok(AddedSpec {
-        action: format!("added spec {} to {}", spec_id.as_str(), path.display()),
+        action: format!(
+            "added spec {} to {}",
+            spec_id.as_str(),
+            repo.display_path(&path)
+        ),
         warning,
     })
 }
@@ -1891,6 +1890,16 @@ mod tests {
             "spec ID AUTH-UI-001 belongs to docs/intent/auth/ui/ui-specs.md (prefix AUTH-UI)"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn add_spec_names_the_file_relative_to_the_root() {
+        let (_dir, repo) = fixture_repo();
+        let added = add_spec(&repo, &seg("auth"), &spec("AUTH-901"), "x").unwrap();
+        assert_eq!(
+            added,
+            "added spec AUTH-901 to docs/intent/auth/auth-specs.md"
+        );
     }
 
     #[test]

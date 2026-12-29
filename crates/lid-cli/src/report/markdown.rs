@@ -19,8 +19,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::path::Path;
 
+use lid_core::path::root_relative;
 use lid_core::{Finding, LidRepo, Severity};
 use owo_colors::{OwoColorize, Style};
 
@@ -113,7 +113,7 @@ fn severity_label(s: Severity) -> &'static str {
 
 fn write_finding(out: &mut String, repo: &LidRepo, f: &Finding, theme: &Theme) {
     let loc = f.location.as_ref().map(|l| {
-        let path = display_relative(repo, &l.path);
+        let path = root_relative(&l.path, &repo.root);
         match l.line {
             Some(n) => format!("{path}:{n}"),
             None => path,
@@ -143,13 +143,6 @@ fn check_id_label(id: lid_core::CheckId) -> &'static str {
     // Routed through `CheckId::as_str` so this label stays in lockstep
     // with the JSON renderer and the eventual `--only` flag.
     id.as_str()
-}
-
-fn display_relative(repo: &LidRepo, path: &Path) -> String {
-    path.strip_prefix(&repo.root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
 }
 
 #[cfg(test)]
@@ -233,6 +226,17 @@ mod tests {
         let out = render(&empty_repo(), &[f], RenderOptions { color: false });
         assert!(out.contains("docs/arrows/auth.md:7"), "got:\n{out}");
         assert!(!out.contains("/repo/docs"), "expected repo prefix stripped");
+    }
+
+    #[test]
+    fn a_windows_path_is_printed_with_forward_slashes() {
+        let mut f = finding(Severity::Error, CheckId::Schema, "boom", None);
+        f.location = Some(Location {
+            path: PathBuf::from(r"/repo/docs\arrows\auth.md"),
+            line: Some(7),
+        });
+        let out = render(&empty_repo(), &[f], RenderOptions { color: false });
+        assert!(out.contains("  docs/arrows/auth.md:7  "), "got:\n{out}");
     }
 
     #[test]
