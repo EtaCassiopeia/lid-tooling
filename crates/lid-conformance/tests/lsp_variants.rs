@@ -1,5 +1,6 @@
 //! `lid-lsp` must answer the same on a project and on a variant of it: blank
-//! lines added to an unsaved buffer, or the root opened through a symlink.
+//! lines added to an unsaved buffer, a root opened through a symlink or with
+//! another escaping, a linked file, a file open under two URIs.
 //!
 //! The answers to compare with come from the server itself, on the plain
 //! project with its saved text. `lid_conformance::variant` says how each part
@@ -15,10 +16,10 @@ use lid_conformance::generate::{
 };
 use lid_conformance::model::Model;
 use lid_conformance::surfaces::cli;
-use lid_conformance::surfaces::lsp::Session;
+use lid_conformance::surfaces::lsp::{Session, uri};
 use lid_conformance::variant::{
-    Buffer, Picks, Reliance, Texts, View, apply_edit, arb_picks, arb_reliance, buffers, one_buffer,
-    reliance_section, unordered,
+    Buffers, Picks, Reliance, Texts, View, apply_edit, arb_picks, arb_reliance, buffers,
+    one_buffer, reliance_section, unordered,
 };
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -61,7 +62,7 @@ struct Project {
     _dir: tempfile::TempDir,
     root: PathBuf,
     texts: Texts,
-    buffers: BTreeMap<String, Buffer>,
+    buffers: Buffers,
     /// One mention of each ID in each open file.
     asked: Vec<Mention>,
     /// The IDs of all specs.
@@ -139,17 +140,12 @@ impl Project {
     }
 
     /// The project through `root`, with its files open and saved.
-    fn view<'a>(&'a self, root: &'a Path) -> View<'a> {
-        View {
-            root,
-            resolved_root: &self.root,
-            buffers: &self.buffers,
-            edited: false,
-        }
+    fn view(&self, root: &Path) -> View {
+        View::new(root, &self.buffers)
     }
 
     fn open(&self, view: &View) -> Session {
-        let mut lsp = Session::start(view.root);
+        let mut lsp = Session::start(&view.client_root);
         for rel in self.buffers.keys() {
             lsp.open(&view.uri(rel), &self.texts[rel]);
         }
@@ -157,11 +153,8 @@ impl Project {
     }
 
     /// Adds the blank lines to the open files of `lsp`.
-    fn edit<'a>(&self, lsp: &mut Session, view: View<'a>) -> View<'a> {
-        let view = View {
-            edited: true,
-            ..view
-        };
+    fn edit(&self, lsp: &mut Session, view: View) -> View {
+        let view = view.edited(&self.buffers, |_| true);
         let texts = view.texts(&self.texts);
         for rel in self.buffers.keys() {
             lsp.change(&view.uri(rel), &texts[rel]);
@@ -262,15 +255,17 @@ impl Project {
         assert!(ok, "{} in {:?}: {answer}", q.method, q.rel);
     }
 
-    fn check_answers(
+    /// Asks from each file as `view_from` it.
+    fn check_answers_from<'v>(
         &self,
         plain: &[Value],
         lsp: &mut Session,
-        view: &View,
+        view_from: impl Fn(Option<&str>) -> &'v View,
     ) -> Result<(), TestCaseError> {
         let plain_view = self.view(&self.root);
         for (q, answer) in self.questions().iter().zip(plain) {
-            let expected = view.answer(&plain_view, q.rel.unwrap_or_default(), answer);
+            let view = view_from(q.rel);
+            let expected = view.answer(&plain_view, q.method, q.rel.unwrap_or_default(), answer);
             let actual = unordered(send(lsp, view, q, &json!({})));
             let id = q.at.map(|m| &m.id);
             prop_assert_eq!(expected, actual, "{} of {:?} in {:?}", q.method, id, q.rel);
@@ -278,24 +273,35 @@ impl Project {
         Ok(())
     }
 
-    /// The answer to each rename.
-    fn renames(&self, lsp: &mut Session, view: &View) -> Vec<Value> {
-        let rename = |m: &Mention| {
-            let question = Question {
-                method: "textDocument/rename",
-                rel: Some(&m.rel),
-                at: Some(m),
-            };
-            send(lsp, view, &question, &json!({"newName": NEW_ID}))
-        };
-        self.asked.iter().map(rename).collect()
+    /// Everything the plain project was asked, the same from every file.
+    fn check(&self, plain: &Plain, lsp: &mut Session, view: &View) -> Result<(), TestCaseError> {
+        self.check_from(plain, lsp, |_| view)
+    }
+
+    fn check_from<'v>(
+        &self,
+        plain: &Plain,
+        lsp: &mut Session,
+        view_from: impl Fn(Option<&str>) -> &'v View + Copy,
+    ) -> Result<(), TestCaseError> {
+        self.check_answers_from(&plain.answers, lsp, view_from)?;
+        self.check_renames_from(&plain.renames, lsp, view_from)
+    }
+
+    fn plain(&self) -> Plain {
+        let view = self.view(&self.root);
+        let mut lsp = self.open(&view);
+        Plain {
+            answers: self.plain_answers(&mut lsp, &view),
+            renames: self.plain_renames(&mut lsp, &view),
+        }
     }
 
     /// Each rename on the plain project, which a variant must repeat: the
     /// answer, and the texts by path once it is applied.
     fn plain_renames(&self, lsp: &mut Session, view: &View) -> Vec<(Value, Texts)> {
         let saved = view.by_uri(&self.texts);
-        let renamed = |(m, answer): (&Mention, Value)| {
+        let renamed = |m: &Mention, answer: Value| {
             let by_uri = apply_edit(&answer, &saved).unwrap();
             let rels = self.texts.keys();
             let texts: Texts = rels
@@ -305,36 +311,54 @@ impl Project {
             assert!(line[m.column..].starts_with(NEW_ID), "{}: {line}", m.id);
             (answer, texts)
         };
-        let answers = self.renames(lsp, view);
-        self.asked.iter().zip(answers).map(renamed).collect()
+        let asked = self.asked.iter();
+        asked.map(|m| renamed(m, rename(lsp, view, m))).collect()
     }
 
-    fn check_renames(
+    fn check_renames_from<'v>(
         &self,
         plain: &[(Value, Texts)],
         lsp: &mut Session,
-        view: &View,
+        view_from: impl Fn(Option<&str>) -> &'v View,
     ) -> Result<(), TestCaseError> {
         let plain_view = self.view(&self.root);
-        let texts = view.by_uri(&view.texts(&self.texts));
-        let answers = self.renames(lsp, view);
-        for ((m, (edit, renamed)), actual) in self.asked.iter().zip(plain).zip(answers) {
-            let applied = apply_edit(&actual, &texts)
+        for (m, (edit, renamed)) in self.asked.iter().zip(plain) {
+            let view = view_from(Some(&m.rel));
+            let actual = rename(lsp, view, m);
+            let applied = apply_edit(&actual, &view.by_uri(&view.texts(&self.texts)))
                 .map_err(|e| TestCaseError::fail(format!("rename of {}: {e}", m.id)))?;
             let expected = view.by_uri(&view.texts(renamed));
             prop_assert_eq!(expected, applied, "text after the rename of {}", m.id);
-            let expected = view.answer(&plain_view, &m.rel, edit);
+            let expected = view.answer(&plain_view, RENAME, &m.rel, edit);
             prop_assert_eq!(expected, unordered(actual), "rename of {}", m.id);
         }
         Ok(())
     }
 }
 
-/// A new project folder. Resolved, because the temp dir is behind a symlink
+/// The answers on the plain project, which a variant must repeat.
+struct Plain {
+    answers: Vec<Value>,
+    renames: Vec<(Value, Texts)>,
+}
+
+const RENAME: &str = "textDocument/rename";
+
+fn rename(lsp: &mut Session, view: &View, m: &Mention) -> Value {
+    let question = Question {
+        method: RENAME,
+        rel: Some(&m.rel),
+        at: Some(m),
+    };
+    send(lsp, view, &question, &json!({"newName": NEW_ID}))
+}
+
+/// A new project folder, with an `@` in its name, which a client may escape in
+/// a URI. Resolved, because the temp dir is behind a symlink
 /// on macOS.
 fn temp_root() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("project");
+    let root = dir.path().canonicalize().unwrap().join("pro@ject");
     (dir, root)
 }
 
@@ -401,11 +425,13 @@ fn spellings(root: &Path) -> Vec<PathBuf> {
 /// A spec line whose ID is still to be typed.
 const NEW_LINE: &str = "- [ ] **";
 
+const COMPLETION: &str = "textDocument/completion";
+
 /// The completion on a [`NEW_LINE`] at the end of the open file `rel`, whose
 /// saved text has `lines` lines.
 fn next_id(lsp: &mut Session, view: &View, rel: &str, lines: usize) -> Value {
     lsp.request(
-        "textDocument/completion",
+        COMPLETION,
         &json!({"textDocument": {"uri": view.uri(rel)},
             "position": {"line": view.line(rel, lines), "character": NEW_LINE.len()}}),
     )
@@ -456,7 +482,7 @@ proptest! {
         let mut lsp = project.open(&saved);
         let renames = project.plain_renames(&mut lsp, &saved);
         let edited = project.edit(&mut lsp, saved);
-        project.check_renames(&renames, &mut lsp, &edited)?;
+        project.check_renames_from(&renames, &mut lsp, |_| &edited)?;
     }
 
     // @spec XS-017, XS-022
@@ -472,7 +498,7 @@ proptest! {
         let mut lsp = project.open(&saved);
         let answers = project.plain_answers(&mut lsp, &saved);
         let edited = project.edit(&mut lsp, saved);
-        project.check_answers(&answers, &mut lsp, &edited)?;
+        project.check_answers_from(&answers, &mut lsp, |_| &edited)?;
     }
 
     // @spec XS-022, XS-023
@@ -491,23 +517,23 @@ proptest! {
         let lines = saved.lines().count();
         let typed = format!("{saved}{NEW_LINE}\n");
         let buffers = one_buffer(&picks, rel, &saved);
-        let plain = View { root: &root, resolved_root: &root, buffers: &buffers, edited: false };
+        let plain = View::new(&root, &buffers);
 
         std::fs::write(&path, &typed).unwrap();
-        let mut lsp = Session::start(&root);
+        let mut lsp = Session::start(&uri(&root));
         lsp.open(&plain.uri(rel), &typed);
         let answer = next_id(&mut lsp, &plain, rel, lines);
         prop_assert!(!answer.is_null() || file.declared.is_none(), "no ID for {rel}");
 
         std::fs::write(&path, &saved).unwrap();
         for spelled in &spellings(&root) {
-            let view = View { root: spelled, edited: true, ..plain };
-            let mut lsp = Session::start(spelled);
+            let view = View::linked(spelled, &root, &buffers).edited(&buffers, |_| true);
+            let mut lsp = Session::start(&view.client_root);
             lsp.open(&view.uri(rel), &saved);
             let texts = view.texts(&Texts::from([(rel.to_owned(), typed.clone())]));
             lsp.change(&view.uri(rel), &texts[rel]);
             let actual = next_id(&mut lsp, &view, rel, lines);
-            prop_assert_eq!(view.answer(&plain, rel, &answer), actual, "{} in {:?}", rel, spelled);
+            prop_assert_eq!(view.answer(&plain, COMPLETION, rel, &answer), actual, "{} in {:?}", rel, spelled);
         }
     }
 
@@ -517,9 +543,8 @@ proptest! {
         let (_dir, root) = temp_root();
         write_project_in(&root, &project, layout);
         let model = Model::load(&root);
-        let buffers = BTreeMap::new();
-        let view = View { root: &root, resolved_root: &root, buffers: &buffers, edited: false };
-        let mut lsp = Session::start(&root);
+        let view = View::new(&root, &BTreeMap::new());
+        let mut lsp = Session::start(&uri(&root));
         let mut opened = BTreeSet::new();
         for segment in &model.segments {
             let out = cli::run(&["--root", root.to_str().unwrap(), "--json", "next-id", segment]);
@@ -546,6 +571,23 @@ proptest! {
             prop_assert_eq!(&answer[0]["label"], &lidc["spec_id"], "{}", rel);
         }
     }
+
+    // @spec XS-025
+    #[test]
+    fn an_escaped_root_changes_only_the_uris(
+        project in arb_project(), layout in arb_layout(), reliance in arb_reliance(),
+        picks in arb_picks()
+    ) {
+        let Some(project) = Project::write(&project, layout, &reliance, &picks) else {
+            return Err(TestCaseError::reject("no spec ID to ask about"));
+        };
+        let plain = project.plain();
+        let saved = project.view(&project.root).escaped();
+        let mut lsp = project.open(&saved);
+        project.check(&plain, &mut lsp, &saved)?;
+        let edited = project.edit(&mut lsp, saved);
+        project.check(&plain, &mut lsp, &edited)?;
+    }
 }
 
 #[cfg(unix)]
@@ -561,18 +603,89 @@ proptest! {
         let Some(project) = Project::write(&project, layout, &reliance, &picks) else {
             return Err(TestCaseError::reject("no spec ID to ask about"));
         };
-        let plain = project.view(&project.root);
-        let mut lsp = project.open(&plain);
-        let answers = project.plain_answers(&mut lsp, &plain);
-        let renames = project.plain_renames(&mut lsp, &plain);
-
+        let plain = project.plain();
         let roots = spellings(&project.root);
-        let saved = project.view(&roots[1]);
+        let saved = View::linked(&roots[1], &project.root, &project.buffers);
         let mut lsp = project.open(&saved);
-        project.check_answers(&answers, &mut lsp, &saved)?;
-        project.check_renames(&renames, &mut lsp, &saved)?;
+        project.check(&plain, &mut lsp, &saved)?;
         let edited = project.edit(&mut lsp, saved);
-        project.check_answers(&answers, &mut lsp, &edited)?;
-        project.check_renames(&renames, &mut lsp, &edited)?;
+        project.check(&plain, &mut lsp, &edited)?;
+    }
+
+    // @spec XS-026
+    #[test]
+    fn a_linked_file_answers_as_a_plain_one(
+        project in arb_project(), layout in arb_layout(), reliance in arb_reliance(),
+        picks in arb_picks(), linked in any::<Index>(), folder in any::<bool>(),
+        renamed in any::<bool>()
+    ) {
+        let Some(project) = Project::write(&project, layout, &reliance, &picks) else {
+            return Err(TestCaseError::reject("no spec ID to ask about"));
+        };
+        let docs: Vec<&String> =
+            project.buffers.keys().filter(|rel| rel.starts_with("docs/")).collect();
+        if docs.is_empty() {
+            return Err(TestCaseError::reject("no document is open"));
+        }
+        let plain = project.plain();
+
+        let mut link = Path::new(linked.get(&docs));
+        if folder && link.starts_with("docs/intent") {
+            link = link.parent().unwrap();
+        }
+        let mut target = project.root.join("shared").join(link.file_name().unwrap());
+        if renamed {
+            target.set_file_name("linked");
+            if let Some(extension) = link.extension() {
+                target.set_extension(extension);
+            }
+        }
+        std::fs::create_dir(project.root.join("shared")).unwrap();
+        std::fs::rename(project.root.join(link), &target).unwrap();
+        std::os::unix::fs::symlink(&target, project.root.join(link)).unwrap();
+
+        let by_link = project.view(&project.root);
+        let by_target = by_link.clone().opened_by_target(link.to_str().unwrap(), &target);
+        for saved in [by_link, by_target] {
+            let mut lsp = project.open(&saved);
+            project.check(&plain, &mut lsp, &saved)?;
+            let edited = project.edit(&mut lsp, saved);
+            project.check(&plain, &mut lsp, &edited)?;
+        }
+    }
+
+    // @spec XS-027
+    #[test]
+    fn a_file_open_under_two_uris_answers_from_the_one_asked(
+        project in arb_project(), layout in arb_layout(), reliance in arb_reliance(),
+        picks in arb_picks(), twice in any::<Index>(), edit_first in any::<bool>()
+    ) {
+        let Some(project) = Project::write(&project, layout, &reliance, &picks) else {
+            return Err(TestCaseError::reject("no spec ID to ask about"));
+        };
+        let plain = project.plain();
+        let files: Vec<&String> = project.buffers.keys().collect();
+        let rel = twice.get(&files).as_str();
+
+        let link = &spellings(&project.root)[1];
+        let view = View::linked(link, &project.root, &project.buffers);
+        let mut views = [link, &project.root].map(|root| view.clone().opened_as(rel, &root.join(rel)));
+        let mut lsp = project.open(&views[0]);
+        lsp.open(&views[1].uri(rel), &project.texts[rel]);
+
+        for edited in [false, true] {
+            if edited {
+                let view = &mut views[usize::from(!edit_first)];
+                *view = view.clone().edited(&project.buffers, |open| open == rel);
+                lsp.change(&view.uri(rel), &view.texts(&project.texts)[rel]);
+            }
+            let [first, second] = &views;
+            prop_assert!(first.uri(rel) < second.uri(rel));
+            for own in [first, second] {
+                // Another file has no buffer to prefer, and gets the first by URI.
+                let view_from = |from: Option<&str>| if from == Some(rel) { own } else { first };
+                project.check_from(&plain, &mut lsp, view_from)?;
+            }
+        }
     }
 }

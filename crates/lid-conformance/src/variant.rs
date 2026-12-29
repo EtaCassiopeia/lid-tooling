@@ -1,5 +1,6 @@
 //! Ways to look at one project that must not change what `lid-lsp` answers:
-//! blank lines in an unsaved buffer, and a root opened through a symlink.
+//! blank lines in an unsaved buffer, a root opened through a symlink or under
+//! another escaping, a file that is a link, a file open under two URIs.
 //!
 //! The reference is the server's own answer on the plain project: resolved
 //! root, the same files open, saved text. A [`View`] says where the variant
@@ -8,25 +9,35 @@
 //! that points into the added lines. The whole answer is compared, so a field
 //! this module does not know must not change.
 //!
-//! Intended differences. [`View`] covers the first; no test meets the others
-//! yet. Handle one here when a test does, rather than leave the case out:
+//! Intended differences. [`View`] covers all but the last three, which no test
+//! meets yet. Handle one here when a test does, rather than leave the case
+//! out:
 //!
 //! - An open file comes back under the URI the client opened it by, a closed
-//!   one under its path below the root as the client spelled it.
+//!   one under its path below the root as the client spelled it. The server
+//!   keeps the root as a path, so a closed file has the server's escaping: `@`
+//!   where the client sent `%40`.
 //! - A linked file is known by its link's path (CORE-053). Opened through its
-//!   target it gets no workspace findings and no next-ID completion.
-//! - Of a file open under two URIs, only one buffer is edited: the one the
+//!   target it is asked about as usual, but document links and outlines, and
+//!   the lenses of a spec file, depend on what the URI looks like: see
+//!   [`View::answer`].
+//! - Of a file open under two URIs, only one buffer is used: the one the
 //!   request came from, else the one under the loaded path, else one whose path
 //!   is not a link, else the first by URI.
+//! - A file opened through its link's target gets no workspace findings and no
+//!   next-ID completion.
 //! - A link and its target that are both loaded define every ID twice.
 //! - After an edit only `reverse-orphan`, `coverage`, `spec-status-counts` and
 //!   the live `staleness` findings follow the buffer; the others keep their
 //!   saved line until a reload.
+//!
+//! Hover, go to definition and references of a segment name in the index are
+//! not compared: the tests ask about spec IDs only.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -146,7 +157,7 @@ fn free_lines(text: &str) -> Vec<usize> {
         .collect()
 }
 
-/// A file the client has open.
+/// A file to open.
 #[derive(Debug, Clone, Copy)]
 pub struct Buffer {
     added: Added,
@@ -166,15 +177,13 @@ impl Buffer {
     }
 }
 
-/// The buffers `picks` stand for, by path. `files` are the paths to choose
+/// The files to open, by path.
+pub type Buffers = BTreeMap<String, Buffer>;
+
+/// The buffers `picks` stand for. `files` are the paths to choose
 /// from, which must not be empty; `cited` has the defining and the citing
 /// file of each cited spec.
-pub fn buffers(
-    picks: &Picks,
-    files: &[&str],
-    cited: &[(&str, &str)],
-    texts: &Texts,
-) -> BTreeMap<String, Buffer> {
+pub fn buffers(picks: &Picks, files: &[&str], cited: &[(&str, &str)], texts: &Texts) -> Buffers {
     let mut chosen: Vec<(&str, &Change)> = Vec::new();
     for (file, change) in &picks.others {
         chosen.push((file.get(files), change));
@@ -191,34 +200,109 @@ pub fn buffers(
 }
 
 /// The buffer of the one file at `rel` with the saved text `text`.
-pub fn one_buffer(picks: &Picks, rel: &str, text: &str) -> BTreeMap<String, Buffer> {
+pub fn one_buffer(picks: &Picks, rel: &str, text: &str) -> Buffers {
     BTreeMap::from([(rel.to_owned(), Buffer::new(&picks.pair[0], text))])
 }
 
-/// How a client sees the project: the root as it spells it, the files it has
-/// open, and whether their blank lines have been added.
-#[derive(Debug, Clone, Copy)]
-pub struct View<'a> {
-    pub root: &'a Path,
-    pub resolved_root: &'a Path,
-    pub buffers: &'a BTreeMap<String, Buffer>,
-    pub edited: bool,
+/// A file the client has open.
+#[derive(Debug, Clone)]
+struct Open {
+    uri: String,
+    added: Option<Added>,
+    /// The project has a link to this file, but it was opened by its own path.
+    by_target: bool,
 }
 
-impl View<'_> {
+/// How a client sees the project: the root as it spells it, and the files it
+/// has open.
+#[derive(Debug, Clone)]
+pub struct View {
+    /// The root as the client sends it.
+    pub client_root: String,
+    /// The root in the URI of a closed file.
+    root: String,
+    open: BTreeMap<String, Open>,
+}
+
+impl View {
+    /// `buffers`, open and saved, all under `root`.
+    pub fn new(root: &Path, buffers: &Buffers) -> Self {
+        let open = |rel: &String| Open {
+            uri: uri(&root.join(rel)),
+            added: None,
+            by_target: false,
+        };
+        Self {
+            client_root: uri(root),
+            root: uri(root),
+            open: buffers.keys().map(|rel| (rel.clone(), open(rel))).collect(),
+        }
+    }
+
+    /// The same through `link`, which leads to `root`. Some files are open by
+    /// their resolved path.
+    pub fn linked(link: &Path, root: &Path, buffers: &Buffers) -> Self {
+        let mut view = Self::new(link, buffers);
+        for (rel, _) in buffers.iter().filter(|(_, b)| b.resolved) {
+            view = view.opened_as(rel, &root.join(rel));
+        }
+        view
+    }
+
+    /// The same from a client that escapes `@`.
+    #[must_use]
+    pub fn escaped(mut self) -> Self {
+        self.client_root = self.client_root.replace('@', "%40");
+        for open in self.open.values_mut() {
+            open.uri = open.uri.replace('@', "%40");
+        }
+        self
+    }
+
+    /// The same with the open file `rel` opened by `path`.
+    #[must_use]
+    pub fn opened_as(mut self, rel: &str, path: &Path) -> Self {
+        self.open.get_mut(rel).expect("an open file").uri = uri(path);
+        self
+    }
+
+    /// The same with the open files at `link` or below it opened by `target`,
+    /// where the link leads.
+    #[must_use]
+    pub fn opened_by_target(mut self, link: &str, target: &Path) -> Self {
+        for (rel, open) in &mut self.open {
+            let Ok(rest) = Path::new(rel).strip_prefix(link) else {
+                continue;
+            };
+            // Joining an empty path would add a slash.
+            let path = target.components().chain(rest.components());
+            open.uri = uri(&path.collect::<PathBuf>());
+            open.by_target = true;
+        }
+        self
+    }
+
+    /// The same with the blank lines added to the open files that are
+    /// `chosen`.
+    #[must_use]
+    pub fn edited(mut self, buffers: &Buffers, chosen: impl Fn(&str) -> bool) -> Self {
+        for (rel, open) in self.open.iter_mut().filter(|(rel, _)| chosen(rel)) {
+            open.added = Some(buffers[rel].added);
+        }
+        self
+    }
+
     /// The URI the server must give the file at `rel`.
     pub fn uri(&self, rel: &str) -> String {
-        let root = match self.buffers.get(rel) {
-            Some(buffer) if buffer.resolved => self.resolved_root,
-            _ => self.root,
-        };
-        uri(&root.join(rel))
+        match self.open.get(rel) {
+            Some(open) => open.uri.clone(),
+            None => format!("{}/{rel}", self.root),
+        }
     }
 
     /// The lines added to the file at `rel`, if any.
     fn added(&self, rel: &str) -> Option<Added> {
-        let buffer = self.buffers.get(rel).filter(|_| self.edited)?;
-        Some(buffer.added)
+        self.open.get(rel)?.added
     }
 
     /// The line that `line` of the saved file at `rel` is on.
@@ -250,20 +334,34 @@ impl View<'_> {
 
     /// The path of the file with the URI `uri`, which need not exist.
     fn rel(&self, uri: &str) -> String {
-        let mut open = self.buffers.keys();
-        if let Some(rel) = open.find(|rel| self.uri(rel) == uri) {
+        let mut open = self.open.iter();
+        if let Some((rel, _)) = open.find(|(_, open)| open.uri == uri) {
             return rel.clone();
         }
-        let root = crate::surfaces::lsp::uri(self.root);
-        let rel = uri.strip_prefix(&root).and_then(|r| r.strip_prefix('/'));
-        rel.unwrap_or_else(|| panic!("not in the project: {uri}"))
+        let rel = uri.strip_prefix(&self.root);
+        rel.and_then(|r| r.strip_prefix('/'))
+            .unwrap_or_else(|| panic!("not in the project: {uri}"))
             .to_owned()
     }
 
     /// What this view must get for a request in the file at `asked_from`
     /// which `plain` got `answer` for. Only URIs and lines differ. Lists of
     /// ranges are sorted, see [`unordered`].
-    pub fn answer(&self, plain: &View, asked_from: &str, answer: &Value) -> Value {
+    ///
+    /// Of a file opened by the target of its link the server sees only that
+    /// URI: it is no arrow doc and no index, and a spec file by its name only.
+    pub fn answer(&self, plain: &View, method: &str, asked_from: &str, answer: &Value) -> Value {
+        let by_target = self.open.get(asked_from).filter(|open| open.by_target);
+        let unknown = by_target.is_some_and(|open| match method {
+            "textDocument/documentLink" => true,
+            "textDocument/codeLens" | "textDocument/documentSymbol" => {
+                !open.uri.ends_with("-specs.md")
+            }
+            _ => false,
+        });
+        if unknown {
+            return Value::Null;
+        }
         unordered(self.moved(plain, asked_from, answer))
     }
 
@@ -474,19 +572,9 @@ mod tests {
             ("a.md".to_owned(), buffer(3, 2)),
             ("b.rs".to_owned(), buffer(0, 1)),
         ]);
-        let (root, link) = (root("p"), root("link"));
-        let plain = View {
-            root: &root,
-            resolved_root: &root,
-            buffers: &buffers,
-            edited: false,
-        };
-        let edited = View {
-            root: &link,
-            edited: true,
-            ..plain
-        };
-        edited.answer(&plain, "a.md", answer)
+        let plain = View::new(&root("p"), &buffers);
+        let edited = View::new(&root("link"), &buffers).edited(&buffers, |_| true);
+        edited.answer(&plain, "", "a.md", answer)
     }
 
     fn root(name: &str) -> std::path::PathBuf {
@@ -562,6 +650,43 @@ mod tests {
             moved(&hover("No places: `x`", 0)),
             hover("No places: `x`", 0)
         );
+    }
+
+    #[test]
+    fn an_escaped_root_shows_only_in_the_uris_of_open_files() {
+        let buffer = Buffer {
+            added: Added { at: 0, count: 1 },
+            resolved: false,
+        };
+        let buffers = BTreeMap::from([("a.md".to_owned(), buffer)]);
+        let view = View::new(&root("p@q"), &buffers).escaped();
+        assert!(view.client_root.ends_with("/p%40q"));
+        assert!(view.uri("a.md").ends_with("/p%40q/a.md"));
+        assert!(view.uri("b.md").ends_with("/p@q/b.md"));
+    }
+
+    #[test]
+    fn a_file_opened_by_its_target_is_known_by_its_name_only() {
+        let buffer = Buffer {
+            added: Added { at: 0, count: 1 },
+            resolved: false,
+        };
+        let buffers = BTreeMap::from([("d/a-specs.md".to_owned(), buffer)]);
+        let plain = View::new(&root("p"), &buffers);
+        let lens = "textDocument/codeLens";
+        let answer = |link, target: &str, method| {
+            let view = plain
+                .clone()
+                .opened_by_target(link, &root("p").join(target));
+            view.answer(&plain, method, "d/a-specs.md", &json!([]))
+        };
+        assert_eq!(answer("d", "shared", lens), json!([]));
+        assert_eq!(answer("d/a-specs.md", "shared.md", lens), Value::Null);
+        let link = "textDocument/documentLink";
+        assert_eq!(answer("d", "shared", link), Value::Null);
+        assert_eq!(answer("other", "shared", link), json!([]));
+        let view = plain.opened_by_target("d", &root("p").join("shared"));
+        assert_eq!(view.uri("d/a-specs.md"), at("p", "shared/a-specs.md"));
     }
 
     #[test]
