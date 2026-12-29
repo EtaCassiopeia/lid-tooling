@@ -176,6 +176,12 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Editors: a file saved while `lid-lsp` first loaded the project could leave it without findings and hovers until the
+  next request, when the editor opened no folder or one above the project.
+- Editors: with a folder above the project open, the findings of a project that had just loaded could disappear until the
+  next request.
+- Editors: the status bar keeps showing that the project does not load when you open a file outside it. It said there was
+  no project.
 - Windows: `lidc` text output, `lidc impact --json`, `lid_impact`, `lid_init`, some findings and errors, and editor
   hovers named project files with `\`. They now use `/`, as on other systems. A baseline entry for a skipped link or
   reference was recorded with `\` and no longer matches; write the baseline again. An `AGENTS.md` that `lidc init` or `lid_init`

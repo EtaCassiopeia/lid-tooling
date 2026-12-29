@@ -15,3 +15,4 @@ conformance harness in `crates/lid-conformance` checks them.
 
 ### Tests
 - `crates/lid-conformance/tests/`
+- `crates/lid-lsp/src/server.rs`

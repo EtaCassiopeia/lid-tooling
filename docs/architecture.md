@@ -103,8 +103,9 @@ runs the project's checks (`settings.checks`, else all but the opt-in ones), set
 place, such as the first definition of a duplicated spec ID, carries it as the diagnostic's related information. Open
 buffers are also checked as you type, for unknown citations, uncovered specs and out-of-date markers. A reload that has
 been overtaken by a newer one is dropped, and the check, store and publish of a reload happen under one lock, so an
-older snapshot never replaces a newer one. `formal/lid-lsp` has TLA+ models of this: `LspReload.tla`
-of that lock, `LspLoad.tla` of discovery, failed loads and Navigator edits, and `LspBuffers.tla` of what is
+older snapshot never replaces a newer one. A first load overtaken by a reload is dropped too, and hands the project
+root it found to a new reload; a reload that ran without that root gives way to the first load that found it.
+`formal/lid-lsp` has TLA+ models of this: `LspReload.tla` of that lock, `LspLoad.tla` of discovery, failed loads and Navigator edits, and `LspBuffers.tla` of what is
 published for open buffers. Loading, and the requests that
 read other files from disk (references, rename and code actions read every file citing a spec, and go to definition
 reads the one defining it) or resolve paths there (hover, workspace symbols, code lenses and document links), run on
