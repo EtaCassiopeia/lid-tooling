@@ -171,8 +171,35 @@ class RenameTest {
         } catch (e: AssertionError) {
             throw AssertionError(renameReport(placeholder, newName, appeared), e)
         }
+        outcomes += "$newName: ${renameAnswer()}"
         return placeholder
     }
+
+    private val outcomes = mutableListOf<String>()
+
+    /** Temporary: apply the kept answer again, and show what is thrown. */
+    private fun applyAgain(): String = js(
+        """
+        var app = com.intellij.openapi.application.ApplicationManager.getApplication();
+        var out = 'nothing thrown';
+        app.invokeAndWait(new java.lang.Runnable({ run: function () {
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project, new java.lang.Runnable({ run: function () {
+                try {
+                    var edits = java.lang.System.getProperties().get('lid.renameAnswer').getNow(null);
+                    var apply = lsp4ij('LSPIJUtils').getMethod('applyWorkspaceEdit', [java.lang.Class.forName(
+                        'org.eclipse.lsp4j.WorkspaceEdit', true, edits.get(0).edit().getClass().getClassLoader())]);
+                    apply.invoke(null, [edits.get(0).edit()]);
+                } catch (e) {
+                    var w = new java.io.StringWriter();
+                    if (e.javaException) { e.javaException.printStackTrace(new java.io.PrintWriter(w)); }
+                    out = String(e) + String(w);
+                }
+            } }));
+        } }), com.intellij.openapi.application.ModalityState.nonModal());
+        out;
+        """.trimIndent(),
+        edt = false,
+    )
 
     /**
      * What became of the answer to the last rename in LSP4IJ, which applies it
@@ -233,6 +260,7 @@ class RenameTest {
             |files with $newName: ${filesContaining(newName)}
             |unsaved documents: ${Ide.unsavedDocuments()}
             |lid-lsp traffic: $lspLog
+            |applied again: ${runCatching { applyAgain() }.getOrElse { it.message }}
             |shown while waiting:
             |${appeared.joinToString("\n")}
             |on screen:
@@ -345,6 +373,8 @@ class RenameTest {
 
     @Test
     @Order(4)
-    fun noStaleErrorsAfterRenameFromDefinition() =
+    fun noStaleErrorsAfterRenameFromDefinition() {
         awaitNoStaleErrors("AUTH-102", listOf("src/session.rs", "src/Login.kt"))
+        throw AssertionError("PROBE outcomes:\n" + outcomes.joinToString("\n"))
+    }
 }
