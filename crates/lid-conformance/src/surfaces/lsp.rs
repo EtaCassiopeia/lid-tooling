@@ -84,9 +84,9 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts the server on `root`, spelled as the client would, and waits
-    /// for its first check.
-    pub fn start(root: &Path) -> Self {
+    /// Starts the server on the root with the URI `root`, spelled and escaped
+    /// as the client would, and waits for its first check.
+    pub fn start(root: &str) -> Self {
         let mut child = Command::new(super::bin("lid-lsp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -114,7 +114,7 @@ impl Session {
         };
         session.request(
             "initialize",
-            &json!({"capabilities": {}, "rootUri": uri(root),
+            &json!({"capabilities": {}, "rootUri": root,
                 "initializationOptions": {"checkSummary": true}}),
         );
         session.notify("initialized", &json!({}));
@@ -228,7 +228,7 @@ pub struct Published {
 
 pub fn findings(root: &Path) -> Published {
     let root = root.canonicalize().unwrap();
-    let mut session = Session::start(&root);
+    let mut session = Session::start(&uri(&root));
     let latest = std::mem::take(&mut session.diagnostics);
     let summary = session.summary.take();
     let sev = |n: u64| match n {

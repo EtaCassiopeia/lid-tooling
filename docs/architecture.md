@@ -156,14 +156,15 @@ crate.
 - `src/surfaces/` drives `lid-core`, `lidc`, `lid-mcp` and `lid-lsp` through their real interfaces and reduces what each
   reports to one normalised form. It builds the binaries it spawns, or uses the ones in `LID_BIN_DIR`. The `lid-lsp`
   driver is a session that can also open and edit files and send requests.
-- `src/variant.rs` says what `lid-lsp` must answer on a variant of a project: blank lines added to unsaved buffers, or
-  the root opened through a symlink. It lists the differences that are intended.
+- `src/variant.rs` says what `lid-lsp` must answer on a variant of a project: blank lines added to unsaved buffers, a
+  root opened through a symlink or with another escaping, a linked file, or a file open under two URIs. It lists the
+  differences that are intended.
 
 The tests compare them: `differential_model` (model against `lid-core`), `cross_surface` (the same findings on every
-surface), `query_surfaces` (each `lidc` query command against its `lid-mcp` twin), `lsp_variants` (`lid-lsp`'s rename
-and references on a project against those on a variant of it), `mcp_state_machine` (random
-sequences of `lid-mcp` writes and edits behind its back), and `agent_contract`, example tests of the contract in
-lid-tooling's own specs under `docs/intent/`. `corpus` is a field test on real projects, run only on request.
+surface), `query_surfaces` (each `lidc` query command against its `lid-mcp` twin), `lsp_variants` (`lid-lsp`'s
+answers on a project against those on a variant of it, and its next spec ID against `lidc`'s), `mcp_state_machine`
+(random sequences of `lid-mcp` writes and edits behind its back), and `agent_contract`, example tests of the contract
+in lid-tooling's own specs under `docs/intent/`. `corpus` is a field test on real projects, run only on request.
 [Development](contributing.md#conformance-harness) has the commands.
 
 ## The editor plugins
