@@ -435,13 +435,10 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         run(&top, &["init", "-q"]);
         let dot_git = top.join(".git");
-        assert_eq!(
-            git_dirs(&sub).unwrap(),
-            GitDirs {
-                git_dir: dot_git.clone(),
-                common_dir: dot_git
-            }
-        );
+        // git prints no `\\?\` prefix on Windows; canonical paths have one.
+        let dirs = git_dirs(&sub).unwrap();
+        assert_eq!(dirs.git_dir.canonicalize().unwrap(), dot_git);
+        assert_eq!(dirs.common_dir.canonicalize().unwrap(), dot_git);
     }
 
     #[test]

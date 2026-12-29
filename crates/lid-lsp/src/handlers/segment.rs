@@ -117,7 +117,7 @@ pub fn hover_in_index(repo: &LidRepo, text: &str, position: Position) -> Option<
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use lid_core::model::{Segment, SegmentId, SpecFile, SpecLine, SpecStatus, Status};
     use lid_core::{ArrowIndex, SpecId, Unmapped};
@@ -140,7 +140,8 @@ arrows:
 ";
 
     fn uri() -> Url {
-        Url::from_file_path("/r/docs/arrows/index.yaml").unwrap()
+        let root = Path::new(if cfg!(windows) { r"C:\r" } else { "/r" });
+        Url::from_file_path(root.join("docs/arrows/index.yaml")).unwrap()
     }
 
     fn pos(line: u32, character: u32) -> Position {

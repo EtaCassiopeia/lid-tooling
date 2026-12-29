@@ -124,7 +124,11 @@ mod tests {
     use super::*;
     use crate::model::{ArrowIndex, SpecFile, SpecId, SpecStatus, Unmapped};
 
-    const ROOT: &str = "/fake/root";
+    const ROOT: &str = if cfg!(windows) {
+        r"C:\fake\root"
+    } else {
+        "/fake/root"
+    };
 
     fn spec_line(id: &str, line: usize) -> SpecLine {
         SpecLine {

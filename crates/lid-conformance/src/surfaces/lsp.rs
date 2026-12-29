@@ -157,15 +157,31 @@ mod tests {
 
     #[test]
     fn uri_of_a_plain_absolute_path() {
-        assert_eq!(uri(Path::new("/x/y")), "file:///x/y");
-        assert_eq!(path_of("file:///x/y"), "/x/y");
+        let (path, expected) = if cfg!(windows) {
+            (r"C:\x\y", "file:///C:/x/y")
+        } else {
+            ("/x/y", "file:///x/y")
+        };
+        assert_eq!(uri(Path::new(path)), expected);
+        assert_eq!(path_of(expected), path);
     }
 
     #[test]
     fn uri_percent_encodes_and_path_of_decodes() {
-        assert_eq!(uri(Path::new("/a b/c")), "file:///a%20b/c");
-        for p in ["/a b/c", "/x/#y/%z"] {
-            assert_eq!(path_of(&uri(Path::new(p))), p);
+        let cases = if cfg!(windows) {
+            [
+                (r"C:\a b\c", "file:///C:/a%20b/c"),
+                (r"C:\x\#y\%z", "file:///C:/x/%23y/%25z"),
+            ]
+        } else {
+            [
+                ("/a b/c", "file:///a%20b/c"),
+                ("/x/#y/%z", "file:///x/%23y/%25z"),
+            ]
+        };
+        for (path, expected) in cases {
+            assert_eq!(uri(Path::new(path)), expected);
+            assert_eq!(path_of(expected), path);
         }
     }
 

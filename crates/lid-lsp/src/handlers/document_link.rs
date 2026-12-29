@@ -135,6 +135,10 @@ mod tests {
         (dir, root)
     }
 
+    fn uri(root: &Path, rel: &str) -> Url {
+        Url::from_file_path(root.join(rel)).unwrap()
+    }
+
     fn range(line: u32, start: u32, end: u32) -> Range {
         Range {
             start: Position {
@@ -166,10 +170,7 @@ mod tests {
             "arrows:\n  auth:\n    detail: ../intent/auth/auth-specs.md\n",
         );
         let targets: Vec<&Url> = links.iter().filter_map(|l| l.target.as_ref()).collect();
-        assert_eq!(
-            targets,
-            [&Url::from_file_path(root.join("docs/intent/auth/auth-specs.md")).unwrap()]
-        );
+        assert_eq!(targets, [&uri(&root, "docs/intent/auth/auth-specs.md")]);
     }
 
     #[test]
@@ -179,10 +180,7 @@ mod tests {
         let links = index_links(&root, text);
         assert_eq!(links.len(), 1, "a missing detail target gets no link");
         assert_eq!(links[0].range, range(2, 12, 19));
-        assert_eq!(
-            links[0].target.as_ref().unwrap().to_file_path().unwrap(),
-            root.join("docs/arrows/auth.md")
-        );
+        assert_eq!(links[0].target, Some(uri(&root, "docs/arrows/auth.md")));
     }
 
     #[test]
@@ -193,18 +191,21 @@ mod tests {
         ]);
         let text = "# Arrow: auth\n\n## References\n\n### LLD\n- docs/intent/auth/auth-design.md\n\n### EARS\n- `docs/intent/auth/auth-specs.md` — specs\n\n### Tests\n- tests/missing.rs\n- docs/intent\n";
         let links = arrow_doc_links(&root, text);
-        let got: Vec<(Range, std::path::PathBuf)> = links
+        let got: Vec<(Range, Url)> = links
             .iter()
-            .map(|l| (l.range, l.target.as_ref().unwrap().to_file_path().unwrap()))
+            .map(|l| (l.range, l.target.clone().unwrap()))
             .collect();
         assert_eq!(
             got,
             vec![
                 (
                     range(5, 2, 33),
-                    root.join("docs/intent/auth/auth-design.md")
+                    uri(&root, "docs/intent/auth/auth-design.md")
                 ),
-                (range(8, 3, 33), root.join("docs/intent/auth/auth-specs.md")),
+                (
+                    range(8, 3, 33),
+                    uri(&root, "docs/intent/auth/auth-specs.md")
+                ),
             ]
         );
     }
@@ -214,10 +215,10 @@ mod tests {
         let (_d, root) = tempdir_with(&["evals/core.json"]);
         let text = "## References\n\n### Tests / Evals\n- evals/core.json\n";
         let links = arrow_doc_links(&root, text);
-        let got: Vec<(Range, std::path::PathBuf)> = links
+        let got: Vec<(Range, Url)> = links
             .iter()
-            .map(|l| (l.range, l.target.as_ref().unwrap().to_file_path().unwrap()))
+            .map(|l| (l.range, l.target.clone().unwrap()))
             .collect();
-        assert_eq!(got, vec![(range(3, 2, 17), root.join("evals/core.json"))]);
+        assert_eq!(got, vec![(range(3, 2, 17), uri(&root, "evals/core.json"))]);
     }
 }
