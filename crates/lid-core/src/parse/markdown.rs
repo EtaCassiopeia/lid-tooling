@@ -25,6 +25,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
 use crate::error::{LidError, Result};
+use crate::line_ending::{LineEnding, replace_line};
 use crate::model::{
     ArrowDoc, ArrowReferences, DecisionDoc, DecisionRow, DecisionScope, LldDoc, MalformedSpecLine,
     MalformedSpecReason, SpecFile, SpecId, SpecLine, SpecStatus, reference_section,
@@ -590,11 +591,7 @@ fn marker_of<'h>(caps: &regex::Captures<'h>) -> Option<regex::Match<'h>> {
 #[must_use]
 pub fn append_spec_line_edit(content: &str, line: &str) -> (usize, String) {
     let lines = content.lines().count();
-    let nl = if content.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
+    let nl = LineEnding::of(content).as_str();
     if content.is_empty() || content.ends_with('\n') {
         (lines, format!("{line}{nl}"))
     } else {
@@ -613,8 +610,8 @@ pub fn status_marker(status: SpecStatus) -> char {
 }
 
 /// Rewrite the first visible spec line that defines `spec_id` with
-/// `render`, keeping every other line byte for byte and the trailing
-/// newline as it was. `None` if no visible line defines `spec_id`.
+/// `render`, keeping every other byte, that line's ending included. `None` if
+/// no visible line defines `spec_id`.
 fn replace_definition_line(
     content: &str,
     spec_id: &SpecId,
@@ -627,23 +624,7 @@ fn replace_definition_line(
         ""
     };
     let replacement = format!("{bom}{}", render(&m));
-    let updated = content
-        .lines()
-        .enumerate()
-        .map(|(idx, line)| {
-            if idx == target_idx {
-                replacement.as_str()
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if content.ends_with('\n') {
-        Some(updated + "\n")
-    } else {
-        Some(updated)
-    }
+    Some(replace_line(content, target_idx, &replacement))
 }
 
 /// Load and parse an EARS spec file.
@@ -2381,6 +2362,19 @@ prefix: CORE
             (1, "\nL\n".to_owned())
         );
         assert_eq!(append_spec_line_edit("", "L"), (0, "L\n".to_owned()));
+    }
+
+    #[test]
+    fn spec_lines_read_the_same_with_crlf() {
+        let lf =
+            "# a\n\n- [x] **A-1**: one.\n```\n- [ ] **A-2**: no\n```\n- `[D]` **A-3**: three.\n";
+        let read = |text: &str| -> Vec<(usize, String)> {
+            spec_line_matches(text)
+                .map(|(i, m)| (i, format!("{m:?}")))
+                .collect()
+        };
+        assert_eq!(read(lf).len(), 2);
+        assert_eq!(read(&lf.replace('\n', "\r\n")), read(lf));
     }
 
     #[test]
