@@ -21,8 +21,9 @@ prefix: XS
 - [x] **XS-013**: While a stamped spec's text or a test block citing it is edited in an open, unsaved buffer, lid-lsp shall publish its staleness warning, and shall clear it when the edit is undone or the buffer is closed with the files on disk unchanged.
 - [x] **XS-014**: The lid-mcp tool results and the lidc --json query outputs shall give every `file` and `path` relative to the project root, `/`-separated.
 - [x] **XS-015**: Every path of a project file that lidc text output, a finding or edit message, or an editor hover names shall be relative to the project root and `/`-separated on every OS, except the baseline file and the paths in I/O errors.
-- [x] **XS-020**: When settings.baseline starts to name another file and that file is written while lid-lsp reloads the project, lid-lsp shall apply the written baseline without a further change.
 - [x] **XS-016**: While blank lines have been added to an open, unsaved file, lid-lsp shall answer a rename with edits that give the text the same rename gives on the saved files, with those lines added.
 - [x] **XS-017**: While blank lines have been added to an open, unsaved file, lid-lsp shall answer references with the locations of the saved files, moved down by the lines added above them.
 - [x] **XS-018**: Where the project root is opened through a symlink, lid-lsp shall answer rename and references as for the resolved root, with every file under the URI the client opened it by, or else under the client's spelling of the root.
 - [x] **XS-019**: Every absolute path that lidc, lid-mcp or lid-lsp gives in a result or in an error message of its own shall be without the Windows `\\?\` prefix, unless the path could name another file without it.
+- [x] **XS-020**: When settings.baseline starts to name another file and that file is written while lid-lsp reloads the project, lid-lsp shall apply the written baseline without a further change.
+- [x] **XS-021**: When a file the project reads changes on disk while lid-lsp first loads the project, lid-lsp shall publish the findings of the changed file without a further change.
