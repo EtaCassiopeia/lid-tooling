@@ -184,6 +184,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   nothing, so moving the base did not refresh `lost-links`.
 - `lid_add_spec` and the error for a `next:` that is not a whole number name the specs file relative to the project root,
   not by its full path.
+- Edits keep CRLF line endings. Setting a spec's status or text, `lidc fix --apply` and `lidc stamp` rewrote the whole
+  file with LF, and adding a spec or appending to a design doc wrote LF lines into a CRLF file. Text appended to a
+  design doc now takes the doc's ending.
 - Navigator: a segment of a schema 1 project offers its design doc whatever the file is called. A doc such as
   `docs/llds/auth.md` was missing from its node unless it was named `<segment>-design.md`.
 - Editors: workspace symbols, hover and the list a code lens opens showed the lines of the last save while a file had

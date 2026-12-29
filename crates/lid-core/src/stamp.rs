@@ -62,6 +62,7 @@ use serde::{Deserialize, Serialize};
 use crate::LidRepo;
 use crate::checks::{Category, CheckId, Finding, Location, Severity};
 use crate::edit;
+use crate::line_ending::LineEnding;
 use crate::lock::LockedRepo;
 use crate::model::{CitationKind, SpecCitation, SpecFile, SpecId, SpecLine, SpecStatus};
 
@@ -214,16 +215,18 @@ fn write_if_unchanged(
     write(root, stamps)
 }
 
-/// Write `stamps` to the project's stamps file, atomically.
+/// Write `stamps` to the project's stamps file, atomically, keeping the line
+/// ending the file has.
 ///
 /// # Errors
-/// [`StampError::Io`] when the file cannot be written.
+/// [`StampError::Io`] when the file cannot be read or written.
 pub fn write(root: &Path, stamps: &Stamps) -> Result<(), StampError> {
     let path = root.join(STAMPS_PATH);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    edit::atomic_write(&path, &stamps.to_yaml()?)?;
+    let ending = LineEnding::of(&read_text(root)?.unwrap_or_default());
+    edit::atomic_write(&path, &ending.convert(&stamps.to_yaml()?))?;
     Ok(())
 }
 
@@ -829,6 +832,27 @@ mod tests {
         let now = fs::read_to_string(root.join(STAMPS_PATH)).unwrap();
         write_if_unchanged(root, Some(&now), &stamp("B-1")).unwrap();
         assert_eq!(read(root).unwrap().unwrap(), stamp("B-1"));
+    }
+
+    // @spec CORE-069
+    #[test]
+    fn a_stamps_file_keeps_its_line_ending() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(project(dir.path()));
+        let path = dir.path().join(STAMPS_PATH);
+        let stamped = |id: &str| {
+            let repo = LockedRepo::open(dir.path()).unwrap();
+            stamp(&repo, Some(&[SpecId::parse(id).unwrap()]), "ok").unwrap();
+            fs::read_to_string(&path).unwrap()
+        };
+        let lf = stamped("AUTH-001");
+        assert!(lf.contains("AUTH-001") && !lf.contains('\r'), "{lf:?}");
+        assert!(!stamped("AUTH-001").contains('\r'));
+
+        fs::write(&path, lf.replace('\n', "\r\n")).unwrap();
+        let crlf = stamped("AUTH-002");
+        assert!(crlf.contains("AUTH-001") && crlf.contains("AUTH-002"));
+        assert_eq!(crlf.matches('\n').count(), crlf.matches("\r\n").count());
     }
 
     #[test]

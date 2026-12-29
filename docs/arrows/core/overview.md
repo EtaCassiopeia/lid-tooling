@@ -14,4 +14,5 @@ conformance harness in `crates/lid-conformance` checks them.
 - `docs/intent/core/core-specs.md`
 
 ### Tests
+- `crates/lid-core/src/edit.rs`
 - `crates/lid-conformance/tests/`
