@@ -14,6 +14,9 @@
    summary. A load reads the disk at one instant. That is safe only because
    every write is followed by a file event, which this module assumes: a
    write that sends none, or whose event the server ignores, is not covered.
+   One event is ignored wrongly: that of a baseline which only the load in
+   progress names. A reload that moves settings.baseline is followed by
+   another, which is that event taken late.
 
    ReloadGenCheck, ReloadRootCheck, DiscGenCheck, DiscRepoCheck,
    DiscKeepsKnown, PanicSetsError and WsRootFallback are TRUE in the code,
