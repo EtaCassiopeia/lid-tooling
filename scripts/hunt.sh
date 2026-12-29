@@ -29,7 +29,7 @@ pass_status=$?
 
 echo "2/4 known gaps (#[ignore]d tests; each should fail until fixed)"
 # The corpus field test is ignored for needing LID_CORPUS, not as a gap.
-cargo test -p lid-conformance --no-fail-fast -- --ignored \
+cargo test -p lid-conformance -p lid-lsp --no-fail-fast -- --ignored \
   --skip real_projects_load_and_every_surface_agrees >"$out/gaps.log" 2>&1
 gaps_status=$?
 

@@ -16,9 +16,9 @@
    with an interleaving point at every `.await` between them.
    GenCheck = FALSE is the vacuity mutant: no generation check.
 
-   Not modelled: discovery, loads that fail or panic, open buffers, and a
-   Navigator edit that retries when its reload is superseded. Here such an
-   edit gives up. *)
+   Here a Navigator edit gives up when its reload is superseded. That it
+   retries is in LspLoad.tla, with discovery and loads that fail or panic.
+   Open buffers are in LspBuffers.tla. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS MaxEvents, AtomicApply, GenCheck
