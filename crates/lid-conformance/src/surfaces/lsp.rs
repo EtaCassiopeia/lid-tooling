@@ -1,18 +1,23 @@
-//! `lid-lsp` as a subprocess: the workspace diagnostics it publishes after
-//! its first check, collected until `lid/checkSummary` arrives.
+//! `lid-lsp` as a subprocess. A [`Session`] opens and edits documents and
+//! sends requests; [`findings`] takes the diagnostics of the first check.
+//!
+//! The session never sleeps: the server sends `lid/checkSummary` after the
+//! diagnostics of a load, and diagnostics with the document's version after
+//! each open and edit.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::norm::{Bag, bag, rel};
 
+/// How long to wait for a message before the test fails.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 fn frame(body: &str) -> Vec<u8> {
@@ -58,6 +63,162 @@ fn path_of(u: &str) -> String {
         .map_or_else(|| u.to_owned(), |p| p.to_string_lossy().into_owned())
 }
 
+/// Whether `msg` answers the request `id`. The server numbers its own
+/// requests too, so the ID alone does not tell.
+fn is_answer(msg: &Value, id: i64) -> bool {
+    msg["id"] == id && msg.get("method").is_none()
+}
+
+/// A running `lid-lsp` with one project loaded. A server keeps the first
+/// project it loads, so each project needs its own session.
+pub struct Session {
+    child: Child,
+    stdin: ChildStdin,
+    messages: mpsc::Receiver<Value>,
+    last_id: i64,
+    /// The last version sent of each open document.
+    versions: HashMap<String, i64>,
+    /// The last diagnostics published per file URI, as sent.
+    diagnostics: HashMap<String, Vec<Value>>,
+    summary: Value,
+}
+
+impl Session {
+    /// Starts the server on `root`, spelled as the client would, and waits
+    /// for its first check.
+    pub fn start(root: &Path) -> Self {
+        let mut child = Command::new(super::bin("lid-lsp"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn lid-lsp");
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, messages) = mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            while let Some(m) = read_framed(&mut stdout) {
+                if tx.send(serde_json::from_str(&m).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut session = Self {
+            child,
+            stdin,
+            messages,
+            last_id: 0,
+            versions: HashMap::new(),
+            diagnostics: HashMap::new(),
+            summary: Value::Null,
+        };
+        session.request(
+            "initialize",
+            &json!({"capabilities": {}, "rootUri": uri(root),
+                "initializationOptions": {"checkSummary": true}}),
+        );
+        session.notify("initialized", &json!({}));
+        while session.summary.is_null() {
+            session.receive("lid/checkSummary");
+        }
+        session
+    }
+
+    /// Opens the document `uri` with `text`.
+    pub fn open(&mut self, uri: &str, text: &str) {
+        let known = self.versions.insert(uri.to_owned(), 1);
+        assert!(known.is_none(), "{uri} is already open");
+        self.notify(
+            "textDocument/didOpen",
+            &json!({"textDocument":
+                {"uri": uri, "languageId": "plaintext", "version": 1, "text": text}}),
+        );
+        self.wait_until_published(uri, 1);
+    }
+
+    /// Replaces the text of the open document `uri`, without saving it.
+    pub fn change(&mut self, uri: &str, text: &str) {
+        let version = self.versions.get_mut(uri).expect("an open document");
+        *version += 1;
+        let version = *version;
+        self.notify(
+            "textDocument/didChange",
+            &json!({"textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{"text": text}]}),
+        );
+        self.wait_until_published(uri, version);
+    }
+
+    /// The result of a request.
+    ///
+    /// # Panics
+    ///
+    /// When the server answers with an error, exits, or does not answer.
+    pub fn request(&mut self, method: &str, params: &Value) -> Value {
+        self.last_id += 1;
+        let id = self.last_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let mut msg = self.receive(method);
+            if is_answer(&msg, id) {
+                assert!(msg.get("error").is_none(), "{method} {params}: {msg}");
+                return msg["result"].take();
+            }
+        }
+    }
+
+    fn notify(&mut self, method: &str, params: &Value) {
+        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn send(&mut self, msg: &Value) {
+        self.stdin.write_all(&frame(&msg.to_string())).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn wait_until_published(&mut self, uri: &str, version: i64) {
+        loop {
+            let msg = self.receive("textDocument/publishDiagnostics");
+            let params = &msg["params"];
+            if msg["method"] == "textDocument/publishDiagnostics"
+                && params["uri"] == uri
+                && params["version"].as_i64().is_some_and(|v| v >= version)
+            {
+                return;
+            }
+        }
+    }
+
+    /// The next message, after noting what it publishes or answering what it
+    /// asks. `awaited` is what the caller waits for, to name in a failure.
+    fn receive(&mut self, awaited: &str) -> Value {
+        let msg = self
+            .messages
+            .recv_timeout(TIMEOUT)
+            .unwrap_or_else(|e| panic!("lid-lsp: waiting for {awaited}: {e}"));
+        match msg["method"].as_str() {
+            Some("textDocument/publishDiagnostics") => {
+                let uri = msg["params"]["uri"].as_str().unwrap().to_owned();
+                let published = msg["params"]["diagnostics"].as_array().unwrap().clone();
+                self.diagnostics.insert(uri, published);
+            }
+            Some("lid/checkSummary") => self.summary = msg["params"].clone(),
+            Some(_) if msg.get("id").is_some() => {
+                self.send(&json!({"jsonrpc": "2.0", "id": msg["id"], "result": null}));
+            }
+            _ => {}
+        }
+        msg
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub struct Published {
     pub diagnostics: Bag,
     pub summary: Value,
@@ -67,59 +228,9 @@ pub struct Published {
 
 pub fn findings(root: &Path) -> Published {
     let root = root.canonicalize().unwrap();
-    let mut child = Command::new(super::bin("lid-lsp"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn lid-lsp");
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        while let Some(m) = read_framed(&mut stdout) {
-            if tx.send(serde_json::from_str(&m).unwrap()).is_err() {
-                break;
-            }
-        }
-    });
-    let mut send = |v: &Value| {
-        stdin.write_all(&frame(&v.to_string())).unwrap();
-        stdin.flush().unwrap();
-    };
-    send(&json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-        "params":{"capabilities":{},"rootUri":uri(&root),"initializationOptions":{"checkSummary":true}}}));
-    let deadline = Instant::now() + TIMEOUT;
-    let mut latest: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut summary = Value::Null;
-    let mut initialized = false;
-    while summary.is_null() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let msg = rx
-            .recv_timeout(left)
-            .expect("lid-lsp: no checkSummary before timeout");
-        if !initialized && msg["id"] == 1 {
-            send(&json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
-            initialized = true;
-        }
-        match msg["method"].as_str() {
-            Some("textDocument/publishDiagnostics") => {
-                let u = msg["params"]["uri"].as_str().unwrap().to_owned();
-                latest.insert(u, msg["params"]["diagnostics"].as_array().unwrap().clone());
-            }
-            Some("lid/checkSummary") => summary = msg["params"].clone(),
-            _ => {}
-        }
-    }
-    // Diagnostics may trail the summary by a moment.
-    while let Ok(msg) = rx.recv_timeout(Duration::from_millis(300)) {
-        if msg["method"] == "textDocument/publishDiagnostics" {
-            let u = msg["params"]["uri"].as_str().unwrap().to_owned();
-            latest.insert(u, msg["params"]["diagnostics"].as_array().unwrap().clone());
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+    let mut session = Session::start(&root);
+    let latest = std::mem::take(&mut session.diagnostics);
+    let summary = session.summary.take();
     let sev = |n: u64| match n {
         1 => "error",
         2 => "warning",
@@ -152,8 +263,23 @@ pub fn findings(root: &Path) -> Published {
 
 #[cfg(test)]
 mod tests {
-    use super::{path_of, uri};
+    use super::{is_answer, path_of, uri};
+    use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    fn a_request_of_the_server_with_the_same_id_is_not_an_answer() {
+        let asked = json!({"jsonrpc": "2.0", "id": 2, "method": "client/registerCapability"});
+        assert!(!is_answer(&asked, 2));
+        assert!(is_answer(
+            &json!({"jsonrpc": "2.0", "id": 2, "result": null}),
+            2
+        ));
+        assert!(!is_answer(
+            &json!({"jsonrpc": "2.0", "id": 1, "result": null}),
+            2
+        ));
+    }
 
     #[test]
     fn uri_of_a_plain_absolute_path() {
