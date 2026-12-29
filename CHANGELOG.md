@@ -186,6 +186,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   hovers named project files with `\`. They now use `/`, as on other systems. A baseline entry for a skipped link or
   reference was recorded with `\` and no longer matches; write the baseline again. An `AGENTS.md` that `lidc init` or `lid_init`
   creates now has LF line endings.
+- Windows: the project root and other full paths in the output and error messages of `lidc`, lid-mcp and lid-lsp no
+  longer start with `\\?\`, unless they could name another file without it. With that prefix, a path made by appending
+  `/docs/…` to the root did not open.
 - Windows: with `settings.base`, an editor that does not support relative watch patterns was given one that matched
   nothing, so moving the base did not refresh `lost-links`.
 - Editors: renaming a spec ID fails and names the file when a file that may hold the ID exists but cannot be read, for

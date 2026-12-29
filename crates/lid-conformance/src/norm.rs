@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `(check, severity, root-relative path, line)`.
 pub type Norm = (String, String, Option<String>, Option<usize>);
@@ -39,28 +39,13 @@ pub fn without_lines(b: &Bag) -> Bag {
 pub fn rel(root: &Path, path: &str) -> String {
     let p = Path::new(path);
     let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let plain_root = without_verbatim(&canon_root);
-    for base in [
-        Some(root),
-        Some(canon_root.as_path()),
-        plain_root.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    let plain_root = lid_core::path::plain(&canon_root);
+    for base in [root, canon_root.as_path(), &plain_root] {
         if let Ok(r) = p.strip_prefix(base) {
             return r.to_string_lossy().replace('\\', "/");
         }
     }
     path.to_owned()
-}
-
-/// `path` without a leading verbatim-disk prefix (`\\?\C:\x` is `C:\x`), or
-/// `None` when it has none. A verbatim UNC path (`\\?\UNC\...`) is left
-/// alone: its plain spelling (`\\server\...`) is not a suffix of it.
-fn without_verbatim(path: &Path) -> Option<PathBuf> {
-    let rest = path.to_str()?.strip_prefix(r"\\?\")?;
-    (!rest.starts_with(r"UNC\")).then(|| PathBuf::from(rest))
 }
 
 /// A readable diff of two bags: entries only in `left`, then only in `right`.
@@ -81,24 +66,13 @@ pub fn diff(left_name: &str, left: &Bag, right_name: &str, right: &Bag) -> Strin
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_verbatim_disk_prefix_is_dropped() {
-        assert_eq!(
-            without_verbatim(Path::new(r"\\?\C:\work\p")),
-            Some(PathBuf::from(r"C:\work\p"))
-        );
-        assert_eq!(without_verbatim(Path::new(r"\\?\UNC\server\share")), None);
-        assert_eq!(without_verbatim(Path::new("/tmp/p")), None);
-    }
-
     /// A path read back from lid-lsp's `file:///C:/...` URIs, against the
     /// canonical (verbatim) root the LSP driver uses.
-    #[cfg(windows)]
     #[test]
     fn rel_strips_a_verbatim_root() {
         let d = tempfile::tempdir().unwrap();

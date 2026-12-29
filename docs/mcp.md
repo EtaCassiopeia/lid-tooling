@@ -80,7 +80,7 @@ Each client registers the server under a name (here `lid`) with the command `lid
 
 Every tool except `lid_init` and `lid_discover` takes `project_root`: the project root (the directory that holds `docs/`) or any directory inside it. The project is discovered from there by walking up to the nearest `docs/arrows/index.yaml`, as `lid_discover` does.
 
-- `lid_discover` takes any path at or below the root, finds the nearest `docs/arrows/index.yaml` above it, loads the project and returns the canonical `root`. Calling it first is recommended: it confirms the project loads and gives you the exact `root` to pass to the other tools.
+- `lid_discover` takes any path at or below the root, finds the nearest `docs/arrows/index.yaml` above it, loads the project and returns the canonical `root`. Calling it first is recommended: it confirms the project loads and gives you the exact `root` to pass to the other tools. On Windows, `root` has no `\\?\` prefix, so you can append `/docs/…` to it, unless it could name another directory without the prefix.
 - It is not required. Every tool discovers and loads the project from `project_root` itself.
 - One server can work on several projects; each call names its root.
 

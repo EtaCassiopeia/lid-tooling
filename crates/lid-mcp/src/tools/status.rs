@@ -56,7 +56,9 @@ pub async fn lid_status(registry: &RepoRegistry, input: StatusInput) -> Result<S
     }
 
     let out = StatusOutput {
-        root: repo.root.to_string_lossy().into_owned(),
+        root: lid_core::path::plain(&repo.root)
+            .to_string_lossy()
+            .into_owned(),
         schema_version: repo.index.schema_version,
         total_segments: repo.index.arrows.len(),
         segments,

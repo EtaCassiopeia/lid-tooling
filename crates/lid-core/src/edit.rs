@@ -594,7 +594,10 @@ pub fn ensure_within(root: &Path, target: &Path) -> Result<(), std::io::Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && existing.is_symlink() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                format!("{} is a symlink to a missing path", existing.display()),
+                format!(
+                    "{} is a symlink to a missing path",
+                    crate::path::plain(existing).display()
+                ),
             ));
         }
         Err(e) => return Err(e),
@@ -602,7 +605,10 @@ pub fn ensure_within(root: &Path, target: &Path) -> Result<(), std::io::Error> {
     let Ok(inside) = resolved.strip_prefix(&root) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!("{} resolves outside the project", target.display()),
+            format!(
+                "{} resolves outside the project",
+                crate::path::plain(target).display()
+            ),
         ));
     };
     // A rename onto a link to `.env` would leave a visible copy of it behind.
@@ -612,7 +618,10 @@ pub fn ensure_within(root: &Path, target: &Path) -> Result<(), std::io::Error> {
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!("{} resolves to a hidden file", target.display()),
+            format!(
+                "{} resolves to a hidden file",
+                crate::path::plain(target).display()
+            ),
         ));
     }
     Ok(())

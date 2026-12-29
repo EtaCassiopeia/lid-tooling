@@ -22,7 +22,7 @@ pub enum GitError {
         source: io::Error,
     },
     /// The project is not inside a git work tree.
-    #[error("{} is not inside a git repository: {stderr}", path.display())]
+    #[error("{} is not inside a git repository: {stderr}", crate::path::plain(path).display())]
     NotARepo { path: PathBuf, stderr: String },
     /// The revision does not name a commit.
     #[error("unknown revision `{rev}`: {stderr}")]
@@ -31,7 +31,7 @@ pub enum GitError {
     #[error("extracting `{rev}` failed: {stderr}")]
     Extract { rev: String, stderr: String },
     /// A filesystem error around the temporary directory.
-    #[error("io error at {}: {source}", path.display())]
+    #[error("io error at {}: {source}", crate::path::plain(path).display())]
     Io {
         path: PathBuf,
         #[source]

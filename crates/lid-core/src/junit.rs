@@ -34,13 +34,13 @@ pub struct TestCase {
 /// Why test results could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum JunitError {
-    #[error("{}: {source}", path.display())]
+    #[error("{}: {source}", crate::path::plain(path).display())]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("{}: not a JUnit XML report (no <testcase> elements)", path.display())]
+    #[error("{}: not a JUnit XML report (no <testcase> elements)", crate::path::plain(path).display())]
     NotJunit { path: PathBuf },
     #[error("invalid results pattern `{pattern}`: {message}")]
     Pattern { pattern: String, message: String },

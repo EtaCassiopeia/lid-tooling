@@ -388,7 +388,7 @@ fn cmd_init(root: Option<&Path>, json: bool, args: &InitArgs) -> Result<ExitCode
         let root =
             fs::canonicalize(&dir).with_context(|| format!("resolving {}", dir.display()))?;
         let out = serde_json::json!({
-            "root": root.display().to_string(),
+            "root": lid_core::path::plain(&root).display().to_string(),
             "segment": seg,
             "files_created": paths(true),
             "files_kept": paths(false),
@@ -618,6 +618,7 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
         // The resolved path, not `shown`: --write-baseline reads its path
         // from the working directory, which need not be the project root.
         if let (Some(b), Some((path, _))) = (&summary, &baseline_path) {
+            let path = lid_core::path::plain(path);
             println!(
                 "baseline {}: {} findings baselined, {} recorded findings no longer occur",
                 path.display(),
@@ -641,7 +642,7 @@ fn cmd_check(root: Option<&Path>, as_json: bool, args: &CheckArgs) -> Result<Exi
 }
 
 fn read_baseline(path: &Path) -> Result<Baseline> {
-    let context = || format!("reading baseline {}", path.display());
+    let context = || format!("reading baseline {}", lid_core::path::plain(path).display());
     let text = fs::read_to_string(path).with_context(context)?;
     Baseline::parse(&text).with_context(context)
 }
@@ -773,7 +774,7 @@ fn cmd_status(root: Option<&Path>, as_json: bool) -> Result<ExitCode> {
 
     if as_json {
         let json = serde_json::json!({
-            "root": repo.root,
+            "root": lid_core::path::plain(&repo.root),
             "schema_version": repo.index.schema_version,
             "segments": {
                 "total": total_segments,
@@ -795,7 +796,7 @@ fn cmd_status(root: Option<&Path>, as_json: bool) -> Result<ExitCode> {
     } else {
         println!(
             "LID repo: {}   schema v{}",
-            repo.root.display(),
+            lid_core::path::plain(&repo.root).display(),
             repo.index.schema_version
         );
         println!();

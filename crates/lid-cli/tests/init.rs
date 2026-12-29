@@ -513,7 +513,8 @@ fn json_init_root_is_absolute() {
         "root is not absolute: {}",
         root.display()
     );
-    assert_eq!(root, fs::canonicalize(dir.path().join("proj")).unwrap());
+    let want = fs::canonicalize(dir.path().join("proj")).unwrap();
+    assert_eq!(root, lid_core::path::plain(&want));
 }
 
 #[test]

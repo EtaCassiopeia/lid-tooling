@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use lid_core::path::plain;
 use lid_core::{DocStore, LidRepo};
 use tower_lsp::lsp_types::Url;
 
@@ -59,10 +60,10 @@ impl ClientRoot {
     }
 
     /// `path` as the client spells it (`/var/...`, not `/private/var/...`),
-    /// when it lies under the root.
-    pub(crate) fn path(&self, path: &Path) -> PathBuf {
+    /// when it lies under the root; else its plain form.
+    fn path(&self, path: &Path) -> PathBuf {
         path.strip_prefix(&self.resolved)
-            .map_or_else(|_| path.to_path_buf(), |rest| self.spelled.join(rest))
+            .map_or_else(|_| plain(path).into_owned(), |rest| self.spelled.join(rest))
     }
 }
 
@@ -152,10 +153,10 @@ impl<'a> ProjectFiles<'a> {
     pub(crate) fn read(&self, path: &Path) -> Option<(Url, Arc<String>)> {
         let read = self
             .try_read(path)
-            .inspect_err(|e| tracing::warn!(path = %path.display(), "not readable: {e}"))
+            .inspect_err(|e| tracing::warn!(path = %plain(path).display(), "not readable: {e}"))
             .ok()?;
         if read.is_none() {
-            tracing::warn!(path = %path.display(), "not readable: it is gone");
+            tracing::warn!(path = %plain(path).display(), "not readable: it is gone");
         }
         read
     }
@@ -195,8 +196,13 @@ fn is_gone(path: &Path, error: &io::Error) -> bool {
 /// The URI of `path` as the client spells it: rebased onto its workspace root
 /// when there is one and `path` lies under it.
 pub(crate) fn client_uri(root: Option<&ClientRoot>, path: &Path) -> Option<Url> {
-    let spelled = root.map(|root| root.path(path));
-    Url::from_file_path(spelled.as_deref().unwrap_or(path)).ok()
+    Url::from_file_path(client_path(root, path)).ok()
+}
+
+/// `path` for the client: as [`ClientRoot::path`] gives it when there is a
+/// workspace root, else its plain form.
+pub(crate) fn client_path(root: Option<&ClientRoot>, path: &Path) -> PathBuf {
+    root.map_or_else(|| plain(path).into_owned(), |root| root.path(path))
 }
 
 #[cfg(test)]
@@ -295,6 +301,21 @@ mod tests {
         assert_eq!(
             under_root(&root, &root.join("loop/docs/new.md")),
             Some(root.join("docs/new.md"))
+        );
+    }
+
+    // @spec XS-019
+    #[test]
+    fn a_path_outside_the_client_root_has_no_verbatim_prefix() {
+        let (_dir, top) = temp();
+        let path = Path::new(r"\\?\C:\p\a.md");
+        let root = ClientRoot::new(&top).unwrap();
+        for root in [None, Some(&root)] {
+            assert_eq!(client_path(root, path), Path::new(r"C:\p\a.md"));
+        }
+        assert_eq!(
+            client_path(Some(&root), &top.join("a.md")),
+            top.join("a.md")
         );
     }
 }
