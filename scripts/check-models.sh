@@ -14,11 +14,37 @@ set -euo pipefail
 #   violates-liveness        the temporal property is violated; TLC does not
 #                            name it, so list only one in the configuration
 MODELS='
-LspReload | MC_fixed               | pass
-LspReload | MC_fixed5              | pass
-LspReload | MC_current             | violates NoOlderOverwrite
-LspReload | MC_mutant_no_gen_check | violates NoOlderOverwrite
-LspReload | MC_mutant_quiescent    | violates QuiescentFresh
+LspReload  | MC_fixed                  | pass
+LspReload  | MC_fixed5                 | pass
+LspReload  | MC_current                | violates NoOlderOverwrite
+LspReload  | MC_mutant_no_gen_check    | violates NoOlderOverwrite
+LspReload  | MC_mutant_quiescent       | violates QuiescentFresh
+LspLoad    | MC_load_inside            | pass
+LspLoad    | MC_load_inside_edit       | pass
+LspLoad    | MC_load_above             | pass
+LspLoad    | MC_load_none              | pass
+LspLoad    | MC_load_panic             | pass
+LspLoad    | MC_load_panic_edit        | pass
+LspLoad    | MC_load_answered          | pass
+LspLoad    | MC_load_above_lost        | violates NoLostDiscovery
+LspLoad    | MC_load_none_lost         | violates NoLostDiscovery
+LspLoad    | MC_load_above_summary     | violates QuiescentConsistent
+LspLoad    | MC_load_outside_summary   | violates QuiescentConsistent
+LspLoad    | MC_load_mutant_reload_gen | violates QuiescentConsistent
+LspLoad    | MC_load_mutant_disc_gen   | violates QuiescentConsistent
+LspLoad    | MC_load_mutant_disc_repo  | violates-action RepoNotRediscovered
+LspLoad    | MC_load_mutant_panic      | violates PanicShown
+LspLoad    | MC_load_mutant_root       | violates NoLostDiscovery
+LspLoad    | MC_load_mutant_no_retry   | violates NavInSnapshot
+LspLoad    | MC_load_mutant_same_gen   | violates-liveness
+LspBuffers | MC_buffers                | pass
+LspBuffers | MC_buffers_discovery      | pass
+LspBuffers | MC_buffers_panic_open     | violates LastPublishOpen
+LspBuffers | MC_buffers_panic_edit     | violates LastPublishOpen
+LspBuffers | MC_buffers_panic_close    | violates LastPublishClosed
+LspBuffers | MC_buffers_mutant_reread  | violates LastPublishOpen
+LspBuffers | MC_buffers_mutant_close   | violates LastPublishClosed
+LspBuffers | MC_buffers_mutant_fifo    | violates LastPublishOpen
 '
 LIMIT_SECONDS=120
 

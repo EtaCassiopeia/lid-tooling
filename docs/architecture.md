@@ -103,7 +103,9 @@ runs the project's checks (`settings.checks`, else all but the opt-in ones), set
 place, such as the first definition of a duplicated spec ID, carries it as the diagnostic's related information. Open
 buffers are also checked as you type, for unknown citations, uncovered specs and out-of-date markers. A reload that has
 been overtaken by a newer one is dropped, and the check, store and publish of a reload happen under one lock, so an
-older snapshot never replaces a newer one. `formal/lid-lsp/LspReload.tla` models this. Loading, and the requests that
+older snapshot never replaces a newer one. `formal/lid-lsp` has TLA+ models of this: `LspReload.tla`
+of that lock, `LspLoad.tla` of discovery, failed loads and Navigator edits, and `LspBuffers.tla` of what is
+published for open buffers. Loading, and the requests that
 read other files from disk (references, rename and code actions read every file citing a spec, and go to definition
 reads the one defining it) or resolve paths there (hover, workspace symbols, code lenses and document links), run on
 blocking threads, so they do not hold up the async workers serving other requests.
@@ -185,7 +187,7 @@ extensions/
   orca/            the Orca plugin
   test-fixtures/   a small LID project used by the extension tests
 docs/              this site, plus lid-tooling's own LID project (docs/arrows/, docs/intent/)
-formal/            TLA+ models (lid-lsp's reload)
+formal/            TLA+ models (lid-lsp's reloads, loads and open buffers)
 scripts/           the bug-hunt and mutation-testing scripts, the install-script test
 ```
 

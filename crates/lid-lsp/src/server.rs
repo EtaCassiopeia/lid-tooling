@@ -3728,6 +3728,10 @@ mod tests {
 
     impl Harness {
         async fn start() -> Self {
+            Self::start_with(load).await
+        }
+
+        async fn start_with(loader: Loader) -> Self {
             use futures::StreamExt;
             use tower::Service;
 
@@ -3742,7 +3746,8 @@ mod tests {
             let repo = Box::new(LidRepo::discover(&root).unwrap());
             let uri = Url::from_file_path(root.join("src/x.rs")).unwrap();
 
-            let (mut service, mut socket) = tower_lsp::LspService::new(LidServer::new);
+            let (mut service, mut socket) =
+                tower_lsp::LspService::new(|client| LidServer::with_loader(client, loader));
             let state = Arc::clone(&service.inner().state);
             let published = Arc::new(std::sync::Mutex::new(Vec::new()));
             tokio::spawn({
@@ -4104,5 +4109,305 @@ mod tests {
         Harness::settle().await;
 
         assert_eq!(h.publishes(), [(None, 0)]);
+    }
+
+    /// A project whose spec AUTH-001 is stamped with its test `tests/a.rs`.
+    fn stamped_project() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        for (path, text) in [
+            (
+                "docs/arrows/index.yaml",
+                "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n",
+            ),
+            (
+                "docs/arrows/auth.md",
+                "# auth\n\n## References\n\n### EARS\n- docs/intent/auth/auth-specs.md\n",
+            ),
+            (
+                "docs/intent/auth/auth-specs.md",
+                "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n",
+            ),
+            ("tests/a.rs", STAMPED_TEST),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let repo = lid_core::lock::LockedRepo::open(&root).unwrap();
+        lid_core::stamp::stamp(&repo, None, "ok").unwrap();
+        (dir, root)
+    }
+
+    const STAMPED_TEST: &str = "// @spec AUTH-001\n#[test]\nfn a() {\n    assert!(true);\n}\n";
+
+    /// Wait up to three seconds for `done`.
+    async fn eventually(mut done: impl AsyncFnMut() -> bool) -> bool {
+        for _ in 0..300 {
+            if done().await {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    static SLOW_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static RELEASE_SLOW_LOAD: AtomicBool = AtomicBool::new(false);
+
+    /// [`load`], but the first call waits for `RELEASE_SLOW_LOAD`.
+    fn slow_first_load(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        if SLOW_LOADS.fetch_add(1, Ordering::SeqCst) == 0 {
+            while !RELEASE_SLOW_LOAD.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        load(start, base_cache)
+    }
+
+    /// `LspLoad.tla`, `NoLostDiscovery`: the reload that supersedes a discovery
+    /// has no root to load when the client sent no workspace root.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "gap #301"]
+    async fn a_project_loads_after_a_save_during_its_discovery() {
+        let (_dir, root) = stamped_project();
+        let (service, state) = state_with(slow_first_load);
+        let discovery = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { state.discover_and_store(root).await }
+        });
+        assert!(eventually(async || SLOW_LOADS.load(Ordering::SeqCst) == 1).await);
+        service.inner().schedule_reload();
+        RELEASE_SLOW_LOAD.store(true, Ordering::SeqCst);
+        discovery.await.unwrap();
+        assert!(
+            eventually(async || state.repo.read().await.is_some()).await,
+            "the project was found but never stored"
+        );
+    }
+
+    static ABOVE_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static RELEASE_ABOVE_LOAD: AtomicBool = AtomicBool::new(false);
+
+    /// [`load`], but the first call waits for `RELEASE_ABOVE_LOAD`.
+    fn slow_load_above(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        if ABOVE_LOADS.fetch_add(1, Ordering::SeqCst) == 0 {
+            while !RELEASE_ABOVE_LOAD.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        load(start, base_cache)
+    }
+
+    /// `LspLoad.tla`, `NoLostDiscovery` with the workspace root above the
+    /// project: the reload starts there, before a request finds the project.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "gap #307"]
+    async fn a_reload_from_above_the_project_does_not_unload_it() {
+        let (_dir, root) = stamped_project();
+        let (_service, state) = state_with(slow_load_above);
+        let above = root.parent().unwrap().to_path_buf();
+        state.workspace_root.set(above).unwrap();
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let reload = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { state.reload_now(generation).await }
+        });
+        assert!(eventually(async || ABOVE_LOADS.load(Ordering::SeqCst) == 1).await);
+        assert!(state.discover_and_store(root).await.is_some());
+
+        RELEASE_ABOVE_LOAD.store(true, Ordering::SeqCst);
+        reload.await.unwrap();
+
+        assert!(
+            state.repo.read().await.is_some(),
+            "the project was unloaded"
+        );
+    }
+
+    /// `LspLoad.tla`, `QuiescentConsistent`: a request from a file outside the
+    /// project discovers from there.
+    #[tokio::test]
+    #[ignore = "gap #302"]
+    async fn a_request_outside_a_broken_project_keeps_its_load_error_in_the_summary() {
+        let (_dir, root) = stamped_project();
+        std::fs::write(root.join("docs/arrows/index.yaml"), "arrows: [a]\n").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let (_service, state) = state_with(load);
+        state.check_summary.store(true, Ordering::Relaxed);
+
+        assert!(state.discover_and_store(root).await.is_none());
+        let failed = state.last_summary.lock().await.clone();
+        assert!(failed.as_ref().is_some_and(|s| s.message.is_some()));
+        let elsewhere = outside.path().to_path_buf();
+        assert!(state.discover_and_store(elsewhere).await.is_none());
+
+        assert!(state.last_load_error.lock().await.is_some());
+        assert_eq!(*state.last_summary.lock().await, failed);
+    }
+
+    static ONE_PANIC_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn one_panic(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        let calls = ONE_PANIC_LOADS.fetch_add(1, Ordering::SeqCst);
+        assert!(calls > 0, "a defect in the first load");
+        load(start, base_cache)
+    }
+
+    /// `LspBuffers.tla`, `LastPublishOpen`: the discovery that then succeeds
+    /// finds a clean project, so it publishes nothing.
+    #[tokio::test]
+    #[ignore = "gap #303"]
+    async fn a_buffer_opened_in_a_discovery_that_panicked_is_checked_once_the_project_loads() {
+        let h = Harness::start_with(one_panic).await;
+        std::fs::create_dir_all(h.repo.root.join("src")).unwrap();
+        let _ = h
+            .state
+            .store
+            .upsert(h.uri.as_str(), UNKNOWN_CITATION.into(), 1);
+        h.state.publish_diagnostics_for(h.uri.clone()).await;
+        assert!(h.state.repo.read().await.is_none());
+
+        let other = h.repo.root.join("src/y.rs");
+        std::fs::write(&other, "").unwrap();
+        let other = Url::from_file_path(other).unwrap();
+        assert!(h.state.get_repo(&other).await.is_some());
+
+        let published = eventually(async || h.publishes().last() == Some(&(Some(1), 1))).await;
+        assert!(published, "{:?}", h.publishes());
+    }
+
+    static PANIC_NOW: AtomicBool = AtomicBool::new(false);
+
+    fn panic_when_told(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        assert!(!PANIC_NOW.load(Ordering::SeqCst), "a defect in reloading");
+        load(start, base_cache)
+    }
+
+    /// `LspBuffers.tla`, `LastPublishOpen`: a panicked reload keeps the findings,
+    /// so an edit must not take the `staleness` ones away.
+    #[tokio::test]
+    #[ignore = "gap #304"]
+    async fn an_edit_after_a_panicked_reload_keeps_the_staleness_findings() {
+        let (_dir, root) = stamped_project();
+        let test = root.join("tests/a.rs");
+        let edited = STAMPED_TEST.replace("assert!(true)", "assert!(false)");
+        std::fs::write(&test, &edited).unwrap();
+        let (_service, state) = state_with(panic_when_told);
+        assert!(state.discover_and_store(root).await.is_some());
+        let before = state.live_staleness.read().await.clone();
+        assert_eq!(before.len(), 1, "{before:?}");
+
+        PANIC_NOW.store(true, Ordering::SeqCst);
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_eq!(state.reload_now(generation).await, Reload::Panicked);
+        let uri = Url::from_file_path(&test).unwrap();
+        let _ = state.store.upsert(uri.as_str(), edited, 1);
+        state.publish_diagnostics_for(uri).await;
+
+        assert_eq!(*state.live_staleness.read().await, before);
+    }
+
+    static BASELINE_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn counted_load(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        let loaded = load(start, base_cache);
+        BASELINE_LOADS.fetch_add(1, Ordering::SeqCst);
+        loaded
+    }
+
+    /// The event is judged by the stored snapshot, whose settings do not
+    /// name the baseline yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "gap #305"]
+    async fn a_baseline_written_while_the_reload_that_names_it_waits_is_read() {
+        use tower_lsp::lsp_types::{DidChangeWatchedFilesParams, FileChangeType, FileEvent};
+        let (_dir, root) = stamped_project();
+        let index = root.join("docs/arrows/index.yaml");
+        let baseline = root.join(".lid-baseline.json");
+        let (service, state) = state_with(counted_load);
+        assert!(state.discover_and_store(root).await.is_some());
+
+        let text = std::fs::read_to_string(&index).unwrap();
+        std::fs::write(
+            &index,
+            format!("{text}settings:\n  baseline: .lid-baseline.json\n"),
+        )
+        .unwrap();
+        let publishing = state.publish_lock.lock().await;
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let reload = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { state.reload_now(generation).await }
+        });
+        assert!(eventually(async || BASELINE_LOADS.load(Ordering::SeqCst) == 2).await);
+        std::fs::write(&baseline, "{\"version\": 1, \"findings\": []}\n").unwrap();
+        service
+            .inner()
+            .did_change_watched_files(DidChangeWatchedFilesParams {
+                changes: vec![FileEvent {
+                    uri: Url::from_file_path(&baseline).unwrap(),
+                    typ: FileChangeType::CREATED,
+                }],
+            })
+            .await;
+        drop(publishing);
+        reload.await.unwrap();
+
+        let read_again = eventually(async || BASELINE_LOADS.load(Ordering::SeqCst) == 3).await;
+        assert!(read_again, "the baseline was never read");
+        let applied =
+            eventually(async || !state.workspace_diags.read().await.contains_key(&index)).await;
+        assert!(applied, "the reload was not applied");
+    }
+
+    static RELEASE_STARTUP_LOAD: AtomicBool = AtomicBool::new(false);
+
+    fn slow_startup_load(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        while !RELEASE_STARTUP_LOAD.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        load(start, base_cache)
+    }
+
+    /// A change on disk during the first load sends no event unless the
+    /// files are watched by then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "gap #306"]
+    async fn the_files_are_watched_while_the_first_load_runs() {
+        use futures::StreamExt;
+        let (_dir, root) = stamped_project();
+        let (mut service, mut socket) =
+            tower_lsp::LspService::new(|client| LidServer::with_loader(client, slow_startup_load));
+        let watching = Arc::new(AtomicBool::new(false));
+        tokio::spawn({
+            let watching = Arc::clone(&watching);
+            async move {
+                while let Some(message) = socket.next().await {
+                    if message.method() == "client/registerCapability" {
+                        watching.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        });
+        let request = |method: &'static str, params| {
+            tower_lsp::jsonrpc::Request::build(method).params(params)
+        };
+        let uri = Url::from_file_path(&root).unwrap();
+        let initialize = request(
+            "initialize",
+            serde_json::json!({"capabilities": {}, "rootUri": uri}),
+        );
+        tower::Service::call(&mut service, initialize.id(1).finish())
+            .await
+            .unwrap();
+        let initialized = request("initialized", serde_json::json!({})).finish();
+        let first_load = tokio::spawn(tower::Service::call(&mut service, initialized));
+
+        let early = eventually(async || watching.load(Ordering::SeqCst)).await;
+        RELEASE_STARTUP_LOAD.store(true, Ordering::SeqCst);
+        first_load.await.unwrap().unwrap();
+        assert!(eventually(async || watching.load(Ordering::SeqCst)).await);
+        assert!(early, "not watched until the first load was done");
     }
 }
