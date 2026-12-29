@@ -54,6 +54,14 @@ class RenameTest {
             var ms = MS.stateForComponent(dw.getContentPane());
             if (wait) { app.invokeAndWait(r, ms); } else { app.invokeLater(r, ms); }
         }
+        // LSP4IJ drops the failure of a rename it cannot apply, and the future
+        // of the answer once the file closes. Keep it for the report.
+        function keepRenameAnswer() {
+            var file = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(editor().getDocument());
+            var support = lsp4ij('LSPFileSupport')
+                .getMethod('getSupport', [com.intellij.psi.PsiFile]).invoke(null, [file]);
+            java.lang.System.getProperties().put('lid.renameAnswer', support.getRenameSupport().getFuture());
+        }
     """.trimIndent()
 
     @BeforeAll
@@ -138,7 +146,8 @@ class RenameTest {
             $dialog
             var dw = renameDialog();
             inDialog(dw, function () { nameField(dw.getContentPane()).setText(${Ide.jsString(newName)}); }, true);
-            inDialog(dw, function () { dw.clickDefaultButton(); }, false);
+            java.lang.System.getProperties().remove('lid.renameAnswer');
+            inDialog(dw, function () { dw.clickDefaultButton(); keepRenameAnswer(); }, false);
             'ok';
             """.trimIndent(),
             edt = false,
@@ -165,14 +174,60 @@ class RenameTest {
         return placeholder
     }
 
+    /**
+     * What became of the answer to the last rename in LSP4IJ, which applies it
+     * only if the request was not cancelled and no document has changed since.
+     */
+    private fun renameAnswer(): String = js(
+        """
+        var app = com.intellij.openapi.application.ApplicationManager.getApplication();
+        var out = [];
+        function describe() {
+            var answer = java.lang.System.getProperties().get('lid.renameAnswer');
+            if (answer == null) { out.push('no request was kept'); return; }
+            if (!answer.isDone()) { out.push('not answered'); return; }
+            if (answer.isCancelled()) { out.push('cancelled'); return; }
+            if (answer.isCompletedExceptionally()) {
+                try { answer.getNow(null); } catch (e) { out.push('failed: ' + (e.javaException || e)); }
+                return;
+            }
+            var edits = answer.getNow(null);
+            out.push('answered by ' + (edits == null ? 0 : edits.size()) + ' server(s)');
+            for (var i = 0; edits != null && i < edits.size(); i++) {
+                var refusal = edits.get(i).snapshot().validate(edits.get(i).edit());
+                out.push(refusal == null ? 'the edit could still be applied' : 'the edit is refused: ' + refusal);
+            }
+        }
+        // The check of the edit needs write access.
+        app.invokeAndWait(new java.lang.Runnable({ run: function () {
+            app.runWriteAction(new java.lang.Runnable({ run: function () {
+                try { describe(); } catch (e) { out.push('not readable: ' + (e.javaException || e)); }
+            } }));
+        } }), com.intellij.openapi.application.ModalityState.nonModal());
+        // A rename that waits for the write lock is not applied either.
+        var stacks = java.lang.Thread.getAllStackTraces().entrySet().iterator();
+        while (stacks.hasNext()) {
+            var stack = stacks.next();
+            var frames = java.util.Arrays.asList(stack.getValue());
+            if (/lsp4ij\.features\.rename/.test(String(frames))) {
+                out.push('still running in ' + stack.getKey().getName() + ': ' + String(frames));
+            }
+        }
+        out.join('\n');
+        """.trimIndent(),
+        edt = false,
+    )
+
     /** What the IDE shows after a rename that never reached disk. */
     private fun renameReport(placeholder: String, newName: String, appeared: Set<String>): String {
         val onScreen = Ide.visibleText()
+        val answer = runCatching { renameAnswer() }.getOrElse { "not readable: ${it.message}" }
         val inEditor = Ide.read(specs).contains("**$newName**")
         val lspLog = System.getenv("UI_LSP_LOG_DIR")?.let { "$it (in CI, the intellij-ide-log artifact)" } ?: "not recorded"
         return """
             |the rename to $newName never reached disk
             |server: ${Ide.serverStatus()}
+            |answer in LSP4IJ: $answer
             |$specs document has $newName: $inEditor
             |files with $placeholder: ${filesContaining(placeholder)}
             |files with $newName: ${filesContaining(newName)}
