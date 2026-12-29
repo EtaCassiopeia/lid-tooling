@@ -342,7 +342,7 @@ async fn lid_check_reports_discovered_root() {
     let want = fs::canonicalize(dir.path()).unwrap();
     assert_eq!(
         v["root"].as_str(),
-        Some(want.to_string_lossy().as_ref()),
+        lid_core::path::plain(&want).to_str(),
         "{v}"
     );
 }

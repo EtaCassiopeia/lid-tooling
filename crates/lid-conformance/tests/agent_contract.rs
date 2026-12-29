@@ -212,14 +212,8 @@ fn mcp_check_reports_discovered_root() {
     let sub = dir.path().join("docs/intent");
     let mut m = Mcp::start();
     let v = m.call("lid_check", &json!({"project_root": sub})).json();
-    assert_eq!(
-        v["root"],
-        dir.path()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .as_ref()
-    );
+    let want = dir.path().canonicalize().unwrap();
+    assert_eq!(v["root"].as_str(), lid_core::path::plain(&want).to_str());
 }
 
 // @spec XS-010
@@ -249,8 +243,13 @@ fn check_json_has_root_relative_paths_and_stable_ids() {
     let canonical = dir.path().canonicalize().unwrap();
     for findings in [&cli_f, &mcp_f] {
         let text = findings.to_string();
-        for root in [dir.path(), canonical.as_path()] {
-            assert!(!text.contains(root.to_str().unwrap()), "{text}");
+        let plain = lid_core::path::plain(&canonical);
+        for root in [dir.path(), &*canonical, &*plain] {
+            let root = root.to_str().unwrap();
+            // Doubled as in JSON.
+            for shown in [root.to_owned(), root.replace('\\', r"\\")] {
+                assert!(!text.contains(&shown), "{text}");
+            }
         }
         assert_eq!(orphan(findings)["location"]["path"], "tests/t.rs");
     }
@@ -2402,4 +2401,83 @@ fn append_to_design_doc_appends_to_a_schema_1_lld() {
     assert!(r.failed(), "{}", r.text);
     assert!(r.text.contains("schema_version 2"), "{}", r.text);
     assert!(!root.join("docs/intent").exists());
+}
+
+/// `text`, once it is seen to have no `\\?\`, also not with the backslashes
+/// doubled as in JSON.
+fn plain_text(text: String) -> String {
+    assert!(!text.contains(r"\\?\"), "{text}");
+    text
+}
+
+// @spec XS-019
+#[test]
+fn no_output_has_the_windows_verbatim_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    adversarial(&project);
+    let canonical = project.canonicalize().unwrap();
+    let root = lid_core::path::plain(&canonical)
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let mut m = Mcp::start();
+    let mut call = |tool: &str, args: Value| plain_text(m.call(tool, &args).text);
+    let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let lidc = |root: &Path, args: &[&str]| {
+        let out = cli::run(&[&["--root", root.to_str().unwrap()], args].concat());
+        plain_text(String::from_utf8(out.stdout).unwrap())
+            + &plain_text(String::from_utf8(out.stderr).unwrap())
+    };
+
+    let found = json(&call("lid_discover", json!({"path": project})));
+    assert_eq!(found["root"], *root);
+    // The root is good as an argument, as given and with `/`.
+    for given in [root.clone(), root.replace('\\', "/")] {
+        for tool in ["lid_status", "lid_check"] {
+            let v = json(&call(tool, json!({"project_root": given})));
+            assert_eq!(v["root"], *root, "{tool} {given}");
+        }
+    }
+    assert_eq!(json(&lidc(&project, &["--json", "status"]))["root"], *root);
+    assert!(lidc(&project, &["status"]).contains(&root));
+
+    // A new project, and a second init of it.
+    let new = dir.path().join("new");
+    fs::create_dir_all(&new).unwrap();
+    let args = json!({"path": new, "segment": "auth"});
+    let new_root = new.canonicalize().unwrap();
+    let new_root = lid_core::path::plain(&new_root);
+    assert_eq!(
+        json(&call("lid_init", args.clone()))["root"],
+        new_root.to_str().unwrap()
+    );
+    let again = call("lid_init", args);
+    assert!(again.contains("already"), "{again}");
+    let other = dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    let v = json(&lidc(&other, &["--json", "init"]));
+    let other_root = other.canonicalize().unwrap();
+    let other_root = lid_core::path::plain(&other_root);
+    assert_eq!(v["root"], other_root.to_str().unwrap());
+
+    // The project's baseline, missing and then there.
+    let index = project.join("docs/arrows/index.yaml");
+    let text = fs::read_to_string(&index).unwrap();
+    fs::write(&index, format!("{text}settings:\n  baseline: base.json\n")).unwrap();
+    let missing = lidc(&project, &["check"]);
+    assert!(missing.contains("reading baseline"), "{missing}");
+    fs::write(
+        project.join("base.json"),
+        r#"{"version": 1, "findings": []}"#,
+    )
+    .unwrap();
+    let applied = lidc(&project, &["check"]);
+    assert!(applied.contains("findings baselined"), "{applied}");
+
+    // A project that does not load.
+    fs::write(&index, "schema_version: 2\narrows: [\n").unwrap();
+    assert!(lidc(&project, &["check"]).contains("YAML parse error"));
+    let broken = call("lid_check", json!({"project_root": project}));
+    assert!(broken.contains("YAML parse error"), "{broken}");
 }

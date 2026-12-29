@@ -960,7 +960,7 @@ impl State {
         }
         match loaded {
             Ok(Load::Loaded(repo, map, git)) => {
-                tracing::info!(root = ?repo.root, "LID repo discovered");
+                tracing::info!(root = %lid_core::path::plain(&repo.root).display(), "LID repo discovered");
                 *self.last_load_error.lock().await = None;
                 self.watch_evidence(&repo, git.as_ref());
                 let arc = self.store_repo(repo).await;
@@ -1082,7 +1082,7 @@ impl State {
         let before = spec_files_without_the_name(self.repo.read().await.as_deref());
         match loaded {
             Load::Loaded(repo, map, git) => {
-                tracing::info!(root = ?repo.root, "LID repo reloaded");
+                tracing::info!(root = %lid_core::path::plain(&repo.root).display(), "LID repo reloaded");
                 *self.last_load_error.lock().await = None;
                 self.watch_evidence(&repo, git.as_ref());
                 self.store_repo(repo).await;
@@ -1544,15 +1544,14 @@ impl LidServer {
         }
         let repo = self.navigator_repo(params.root.as_ref()).await?;
         let mut graph = lid_core::navigator::build_graph(&repo);
-        if let Some(root) = self.client_root.get() {
-            for node in &mut graph.nodes {
-                let paths = (node.spec_file.iter_mut())
-                    .chain(&mut node.lld_file)
-                    .chain(&mut node.arrow_doc)
-                    .chain(&mut node.decision_docs);
-                for path in paths {
-                    *path = root.path(path);
-                }
+        let root = self.client_root.get();
+        for node in &mut graph.nodes {
+            let paths = (node.spec_file.iter_mut())
+                .chain(&mut node.lld_file)
+                .chain(&mut node.arrow_doc)
+                .chain(&mut node.decision_docs);
+            for path in paths {
+                *path = handlers::files::client_path(root, path);
             }
         }
         Ok(graph)

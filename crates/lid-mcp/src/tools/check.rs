@@ -142,7 +142,9 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
     .collect();
     let result_files = result_files(registry, &input.project_root, &patterns).await?;
     let root_path = repo.root.clone();
-    let root = repo.root.to_string_lossy().into_owned();
+    let root = lid_core::path::plain(&repo.root)
+        .to_string_lossy()
+        .into_owned();
     let (findings, ran) = tokio::task::spawn_blocking(move || {
         let requested = (!filter.is_empty()).then_some(filter);
         let ran = lid_core::settings::checks_that_ran(

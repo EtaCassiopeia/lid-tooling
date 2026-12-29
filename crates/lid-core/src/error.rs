@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use crate::path::plain;
+
 /// Top-level error returned by `lid-core` operations.
 ///
 /// Marked `#[non_exhaustive]` so new variants (one per parser/check group)
@@ -18,7 +20,7 @@ use thiserror::Error;
 #[non_exhaustive]
 pub enum LidError {
     /// Filesystem error encountered while reading a LID artifact.
-    #[error("io error at {path}: {source}")]
+    #[error("io error at {}: {source}", plain(path).display())]
     Io {
         path: PathBuf,
         #[source]
@@ -28,7 +30,7 @@ pub enum LidError {
     /// YAML deserialization error. `hint` says what LID expects when the
     /// file parses as YAML but is not in LID's index format; it comes first,
     /// so the message still ends with its source.
-    #[error("YAML parse error in {path}: {}{source}", hint_prefix(hint.as_deref()))]
+    #[error("YAML parse error in {}: {}{source}", plain(path).display(), hint_prefix(hint.as_deref()))]
     Yaml {
         path: PathBuf,
         #[source]
@@ -46,7 +48,7 @@ pub enum LidError {
     /// (`InvalidSpecId`, future variants) can be wrapped with a locatable
     /// position without forcing every markdown caller to know which
     /// concrete variant is underneath.
-    #[error("{path}:{line}: {source}")]
+    #[error("{}:{line}: {source}", plain(path).display())]
     Markdown {
         path: PathBuf,
         line: usize,
@@ -68,13 +70,14 @@ pub enum LidError {
 
     /// No LID repository (no `docs/arrows/index.yaml`) was found at or above
     /// the starting path during discovery.
-    #[error("no LID repository found at or above {start}")]
+    #[error("no LID repository found at or above {}", plain(start).display())]
     NotALidRepo { start: PathBuf },
 
     /// `docs/arrows/index.yaml` resolves outside the project or to a hidden
     /// file (a symlink). Only the path is reported: its content is not ours.
     #[error(
-        "{path} resolves outside the project or to a hidden file; LID reads only files inside it"
+        "{} resolves outside the project or to a hidden file; LID reads only files inside it",
+        plain(path).display()
     )]
     IndexOutsideProject { path: PathBuf },
 
@@ -90,13 +93,14 @@ pub enum LidError {
 
     /// The project's lock stayed taken for as long as an edit waits.
     #[error(
-        "another edit of the project at {root} is still running after {} seconds; nothing was written, try again",
+        "another edit of the project at {} is still running after {} seconds; nothing was written, try again",
+        plain(root).display(),
         waited.as_secs()
     )]
     Busy { root: PathBuf, waited: Duration },
 
     /// Nothing could be locked, so an edit would not be safe.
-    #[error("could not lock {path} to edit the project: {source}; nothing was written")]
+    #[error("could not lock {} to edit the project: {source}; nothing was written", plain(path).display())]
     Lock {
         path: PathBuf,
         #[source]
@@ -186,5 +190,66 @@ mod tests {
             supported: &[2],
         };
         assert!(e.location().is_none());
+    }
+
+    // @spec XS-019
+    #[test]
+    fn messages_show_paths_without_the_verbatim_prefix() {
+        use crate::git::GitError;
+        use crate::junit::JunitError;
+        let path = || PathBuf::from(r"\\?\C:\p\a.md");
+        let io = || io::Error::other("gone");
+        let yaml = serde_yaml_ng::from_str::<u32>("[").unwrap_err();
+        let messages = [
+            LidError::Io {
+                path: path(),
+                source: io(),
+            }
+            .to_string(),
+            LidError::Yaml {
+                path: path(),
+                source: Box::new(yaml),
+                hint: None,
+            }
+            .to_string(),
+            LidError::Markdown {
+                path: path(),
+                line: 7,
+                source: "bad".into(),
+            }
+            .to_string(),
+            LidError::NotALidRepo { start: path() }.to_string(),
+            LidError::IndexOutsideProject { path: path() }.to_string(),
+            LidError::Busy {
+                root: path(),
+                waited: Duration::from_secs(30),
+            }
+            .to_string(),
+            LidError::Lock {
+                path: path(),
+                source: io(),
+            }
+            .to_string(),
+            GitError::NotARepo {
+                path: path(),
+                stderr: String::new(),
+            }
+            .to_string(),
+            GitError::Io {
+                path: path(),
+                source: io(),
+            }
+            .to_string(),
+            JunitError::Io {
+                path: path(),
+                source: io(),
+            }
+            .to_string(),
+            JunitError::NotJunit { path: path() }.to_string(),
+        ];
+        for message in messages {
+            assert!(message.contains(r"C:\p\a.md"), "{message}");
+            assert!(!message.contains(r"\\?\"), "{message}");
+        }
     }
 }

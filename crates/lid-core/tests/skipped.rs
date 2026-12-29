@@ -96,7 +96,8 @@ fn only_skip_warning<'a>(findings: &'a [Finding], outside: &Path) -> &'a Finding
     assert_eq!(w.severity, Severity::Warning);
     let shown = text(w);
     let real = fs::canonicalize(outside).unwrap_or_else(|_| outside.to_path_buf());
-    for leak in [outside.display().to_string(), real.display().to_string()] {
+    let plain = lid_core::path::plain(&real);
+    for leak in [outside, &*real, &*plain].map(|p| p.display().to_string()) {
         assert!(!shown.contains(&leak), "names the outside path: {shown}");
     }
     assert!(

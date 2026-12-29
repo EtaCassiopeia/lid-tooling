@@ -94,7 +94,7 @@ fn init_blocking(
     if index_path.exists() {
         return Err(McpToolError::NotALidRepo(format!(
             "docs/arrows/index.yaml already exists at {}; project already initialized",
-            root.display()
+            lid_core::path::plain(&root).display()
         )));
     }
 
@@ -145,7 +145,7 @@ fn init_blocking(
     }
 
     Ok(InitOutput {
-        root: root.to_string_lossy().into_owned(),
+        root: lid_core::path::plain(&root).to_string_lossy().into_owned(),
         segment: segment.to_owned(),
         files_created,
         files_kept,

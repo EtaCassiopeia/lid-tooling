@@ -1130,3 +1130,36 @@ fn an_unsaved_spec_file_gets_the_next_id_through_a_symlinked_root() {
     );
     assert_eq!(completion["result"][0]["label"], "NEW-001", "{completion}");
 }
+
+/// The paths in `lid/graph` and the message of a load error, as the client
+/// gets them.
+// @spec XS-019
+#[test]
+fn paths_have_no_verbatim_prefix_without_a_workspace_root_above_them() {
+    let p = Project::new();
+    let sub = p.root.join("src");
+    fs::create_dir_all(&sub).unwrap();
+    let arrow_doc = lid_core::path::plain(&p.root).join("docs/arrows/auth.md");
+    for workspace in [None, Some(sub.as_path())] {
+        let mut s = Session::start_at(workspace);
+        let resp = s.request("lid/graph", &json!({"root": uri(&p.index())}));
+        let shown = PathBuf::from(node(&resp["result"], "auth")["arrowDoc"].as_str().unwrap());
+        assert_eq!(shown, arrow_doc, "{workspace:?}");
+        assert!(!resp.to_string().contains(r"\\?\"), "{resp}");
+    }
+
+    fs::write(p.index(), "schema_version: 2\narrows: [\n").unwrap();
+    let mut s = Session::start(&p.root);
+    let resp = s.request("lid/graph", &json!({}));
+    let message = resp["error"]["message"].as_str().unwrap();
+    assert!(message.contains("index.yaml"), "{message}");
+    assert!(!message.contains(r"\\?\"), "{message}");
+    let diagnostics = s.diagnostics.borrow();
+    let shown = diagnostics
+        .iter()
+        .flat_map(|(_, params)| params["diagnostics"].as_array().unwrap())
+        .filter_map(|d| d["message"].as_str())
+        .find(|m| m.contains("index.yaml"))
+        .expect("a load diagnostic");
+    assert!(!shown.contains(r"\\?\"), "{shown}");
+}

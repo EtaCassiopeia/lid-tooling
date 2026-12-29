@@ -24,3 +24,4 @@ prefix: XS
 - [x] **XS-016**: While blank lines have been added to an open, unsaved file, lid-lsp shall answer a rename with edits that give the text the same rename gives on the saved files, with those lines added.
 - [x] **XS-017**: While blank lines have been added to an open, unsaved file, lid-lsp shall answer references with the locations of the saved files, moved down by the lines added above them.
 - [x] **XS-018**: Where the project root is opened through a symlink, lid-lsp shall answer rename and references as for the resolved root, with every file under the URI the client opened it by, or else under the client's spelling of the root.
+- [x] **XS-019**: Every absolute path that lidc, lid-mcp or lid-lsp gives in a result or in an error message of its own shall be without the Windows `\\?\` prefix, unless the path could name another file without it.
