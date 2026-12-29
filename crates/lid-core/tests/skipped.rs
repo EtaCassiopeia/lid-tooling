@@ -112,7 +112,9 @@ fn only_skip_warning<'a>(findings: &'a [Finding], outside: &Path) -> &'a Finding
 
 const REF_MESSAGE: &str = "arrow `docs/arrows/auth.md` lists `../shared/x-specs.md`, which leads \
 outside the project or to a hidden path; it was not loaded";
-const REMEDIATION: &str = "copy the file into the project, or remove the link or reference";
+const LINK_REMEDIATION: &str = "copy the file into the project, or remove the link or reference";
+const REF_REMEDIATION: &str = "write the path relative to the project root, copy the file into the \
+project, or remove the reference";
 
 #[test]
 fn a_schema_1_dotdot_reference_to_an_existing_file_is_one_warning() {
@@ -123,7 +125,7 @@ fn a_schema_1_dotdot_reference_to_an_existing_file_is_one_warning() {
 
     let w = only_skip_warning(&findings, &dir.path().join("shared"));
     assert_eq!(w.message, REF_MESSAGE);
-    assert_eq!(w.remediation.as_deref(), Some(REMEDIATION));
+    assert_eq!(w.remediation.as_deref(), Some(REF_REMEDIATION));
     assert_eq!(
         w.location.as_ref().unwrap().path,
         repo.root.join("docs/arrows/auth.md")
@@ -151,7 +153,7 @@ fn a_schema_1_dotdot_reference_to_a_missing_file_reads_the_same() {
 
     let w = only_skip_warning(&findings, &dir.path().join("shared"));
     assert_eq!(w.message, REF_MESSAGE);
-    assert_eq!(w.remediation.as_deref(), Some(REMEDIATION));
+    assert_eq!(w.remediation.as_deref(), Some(REF_REMEDIATION));
     assert!(
         of(&findings, CheckId::ReferenceCoherence).is_empty(),
         "{findings:#?}"
@@ -199,7 +201,7 @@ fn a_schema_2_symlinked_node_folder_is_one_warning() {
         w.message,
         "`docs/intent/auth` leads outside the project or to a hidden path and was not loaded"
     );
-    assert_eq!(w.remediation.as_deref(), Some(REMEDIATION));
+    assert_eq!(w.remediation.as_deref(), Some(LINK_REMEDIATION));
     assert_eq!(
         w.location.as_ref().unwrap().path,
         repo.root.join("docs/intent/auth")

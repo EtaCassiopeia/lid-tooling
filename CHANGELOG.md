@@ -184,6 +184,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   nothing, so moving the base did not refresh `lost-links`.
 - `lid_add_spec` and the error for a `next:` that is not a whole number name the specs file relative to the project root,
   not by its full path.
+- An arrow doc reference with `..` in it, such as `docs/arrows/../llds/auth.md`, is resolved from the project root
+  everywhere. Its file was loaded, but `orphan` and `coverage` warned about it, a `### Tests` or `### Code` entry had no
+  effect, and in a schema 1 project the segment did not have the file. The same goes for `detail:` and `unmapped` paths.
+  The `schema` warning for a reference that leaves the project now says that paths are relative to the project root.
 - Navigator: a segment of a schema 1 project offers its design doc whatever the file is called. A doc such as
   `docs/llds/auth.md` was missing from its node unless it was named `<segment>-design.md`.
 - Editors: workspace symbols, hover and the list a code lens opens showed the lines of the last save while a file had

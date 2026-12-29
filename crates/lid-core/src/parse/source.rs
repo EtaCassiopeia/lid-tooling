@@ -140,12 +140,16 @@ impl PathClassifier {
     }
 }
 
+/// The paths `bullets` name, with `.` and `..` resolved by name. One outside
+/// the project declares nothing, and neither does the root itself: it would
+/// make every file a test.
 fn declared_paths<'a>(bullets: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
     bullets
         .filter_map(|raw| crate::parse::markdown::arrow_ref_path(raw))
-        .map(|path| path.trim_start_matches("./").trim_end_matches('/'))
-        .filter(|path| !path.is_empty() && !Path::new(path).has_root())
-        .map(PathBuf::from)
+        .map(Path::new)
+        .filter(|path| !path.has_root())
+        .filter_map(|path| crate::repo::lexically_under_root(Path::new(""), path))
+        .filter(|path| !path.as_os_str().is_empty())
         .collect()
 }
 

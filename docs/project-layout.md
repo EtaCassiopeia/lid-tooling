@@ -44,7 +44,7 @@ The tools find files by name and location:
 
 `README.md` (in any case) and files whose name starts with `_` are skipped everywhere, so a folder can carry notes that are not LID artifacts.
 
-A file or directory is loaded only when its resolved path is inside the project and no part of it below the project root is hidden (starts with `.`). A `..` reference in an arrow doc, or a symlink that leads out of the project or to a hidden file, is skipped. A visible symlink of that kind that could be an artifact (a `.md` file or a folder), and an `### HLD`, `### LLD` or `### EARS` reference that leaves the project, names a hidden path or passes through such a link, are each reported as a [`schema`](checks.md#schema) warning that names only the link or the reference, never its target, and reads the same whether or not the target exists. A hidden file or directory is skipped without a word.
+A file or directory is loaded only when its resolved path is inside the project and no part of it below the project root is hidden (starts with `.`). A reference in an arrow doc, or a symlink, that leads out of the project or to a hidden file is skipped. A visible symlink of that kind that could be an artifact (a `.md` file or a folder), and an `### HLD`, `### LLD` or `### EARS` reference that leaves the project, names a hidden path or passes through such a link, are each reported as a [`schema`](checks.md#schema) warning that names only the link or the reference, never its target, and reads the same whether or not the target exists. A hidden file or directory is skipped without a word.
 
 A file loaded through a symlink is known by the link's path, not its target's: findings name that path, and the editor plugins give the file its findings and features when you open it there. Rename and find references also work in a linked file opened by its target's path.
 
@@ -261,7 +261,8 @@ Password login and session management.
 - A nested bullet is a bullet of its own and does not change its parent: in `- docs/a.md` with a sub-bullet `- see the
   overview`, the parent is the path `docs/a.md` and the prose sub-bullet is ignored, and a label bullet such as
   `- Design docs:` can list its paths as sub-bullets.
-- Paths are relative to the project root.
+- Paths are relative to the project root, not to the arrow doc. `.` and `..` are resolved by name, and a path that
+  leaves the project is not read.
 - `path.md §Section` points at a section of a document. Only the path is checked to exist.
 - Bullets under `### Tests` and `### Code` also decide [which files count as tests and code](#which-files-count-as-tests-and-code).
 - The references may instead, or as well, be a table under `## References` whose first column names the artifact and

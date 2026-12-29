@@ -61,7 +61,8 @@ A symlink with a visible name that leads outside the project or to a hidden path
 arrow doc's `### HLD`, `### LLD` or `### EARS` reference that does, are not loaded; each is a warning here that \
 names the link, or the reference as written, and never what it leads to.\n\n\
 **Fix:** correct the segment name, path, status or cluster, or add the missing segment. For a link or reference \
-that was not loaded, copy the file into the project, or remove the link or reference.",
+that was not loaded, copy the file into the project, or remove the link or reference; a reference's path is \
+relative to the project root, not to the arrow doc.",
             ),
             Self::Dag => (
                 "error",

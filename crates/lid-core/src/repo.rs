@@ -282,9 +282,7 @@ fn flat_paths<'a>(
         if refusal(root, raw).is_some() {
             continue;
         }
-        let Some(p) = parse::markdown::arrow_ref_path(raw)
-            .and_then(|rel| lexically_under_root(root, Path::new(rel)))
-        else {
+        let Some(p) = listed_path(root, raw) else {
             continue;
         };
         if p.is_file()
@@ -385,7 +383,7 @@ fn walkable(root: &Path, dir: &Path, skipped: &mut Vec<Skipped>) -> bool {
 /// stands on its own. `rel`'s own components are resolved, so a `..` is
 /// never folded into a verbatim (`\\?\`) root. No filesystem access, so
 /// the answer says nothing about what exists outside the project.
-fn lexically_under_root(root: &Path, rel: &Path) -> Option<PathBuf> {
+pub(crate) fn lexically_under_root(root: &Path, rel: &Path) -> Option<PathBuf> {
     let mut out = if rel.has_root() {
         PathBuf::new()
     } else {
@@ -403,6 +401,13 @@ fn lexically_under_root(root: &Path, rel: &Path) -> Option<PathBuf> {
         }
     }
     out.starts_with(root).then_some(out)
+}
+
+/// The file or folder an arrow-doc bullet names, resolved by name as
+/// [`lexically_under_root`] does. `None` when the bullet names no path, or
+/// one outside the project.
+pub(crate) fn listed_path(root: &Path, raw: &str) -> Option<PathBuf> {
+    lexically_under_root(root, Path::new(parse::markdown::arrow_ref_path(raw)?))
 }
 
 /// Why discovery refuses the path an `### HLD`, `### LLD` or `### EARS`
@@ -660,6 +665,30 @@ impl LidRepo {
         crate::spec_ids::at_least_recorded_next(from_ids, &text)
     }
 
+    /// The path an arrow doc writes as `path`: relative to the project root,
+    /// with `.` and `..` resolved by name. One that leaves the project is
+    /// joined to the root as written.
+    #[must_use]
+    pub fn reference_path(&self, path: &str) -> PathBuf {
+        let path = Path::new(path);
+        lexically_under_root(&self.root, path).unwrap_or_else(|| self.root.join(path))
+    }
+
+    /// The file the segment's `detail:` names, resolved by name from
+    /// `docs/arrows/`. `None` without one, or when it leaves the project.
+    pub(crate) fn detail_path(&self, segment: &crate::model::Segment) -> Option<PathBuf> {
+        let detail = Path::new("docs/arrows").join(segment.detail.as_ref()?);
+        lexically_under_root(&self.root, &detail)
+    }
+
+    /// The arrow doc the segment's `detail:` names.
+    pub(crate) fn arrow_doc_of(&self, segment: &crate::model::Segment) -> Option<&ArrowDoc> {
+        let path = self.detail_path(segment)?;
+        self.arrow_docs
+            .iter()
+            .find(|d| self.root.join(&d.path) == path)
+    }
+
     /// The spec file of segment `segment`: the one named
     /// `<segment>-specs.md`, as the Intent Navigator does. Matching by file
     /// name rather than ID prefix keeps `auth` from counting `authz` specs.
@@ -733,18 +762,12 @@ impl LidRepo {
         if self.layout() != Layout::Flat {
             return Vec::new();
         }
-        let arrows = self.root.join("docs").join("arrows");
         let doc = self
             .index
             .arrows
             .iter()
             .find(|(id, _)| id.as_ref() == segment)
-            .and_then(|(_, seg)| {
-                let doc_path = arrows.join(seg.detail.as_ref()?);
-                self.arrow_docs
-                    .iter()
-                    .find(|d| self.root.join(&d.path) == doc_path)
-            });
+            .and_then(|(_, seg)| self.arrow_doc_of(seg));
         let refs = doc.map_or(&[][..], |d| {
             if kind == "llds" {
                 &d.references.lld[..]
@@ -754,8 +777,7 @@ impl LidRepo {
         });
         let mut paths: Vec<PathBuf> = refs
             .iter()
-            .filter_map(|raw| parse::markdown::arrow_ref_path(raw))
-            .map(|rel| self.root.join(rel))
+            .filter_map(|raw| listed_path(&self.root, raw))
             .collect();
         paths.push(
             self.root

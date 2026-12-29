@@ -86,7 +86,7 @@ pub(crate) fn links_for_arrow_doc(
                 line,
                 &(start - line_start..r.byte_range.end - line_start),
             );
-            link(files, range, &resolve(&repo.root, &r.path))
+            link(files, range, &repo.reference_path(&r.path))
         })
         .collect()
 }
@@ -208,6 +208,19 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    // @spec CORE-068
+    #[test]
+    fn a_reference_with_a_missing_folder_before_dotdot_is_linked() {
+        let (_d, root) = tempdir_with(&["docs/llds/x.md"]);
+        let text = "## References\n\n### LLD\n- docs/gone/../llds/x.md\n";
+        let links = arrow_doc_links(&root, text);
+        let got: Vec<(Range, Url)> = links
+            .iter()
+            .map(|l| (l.range, l.target.clone().unwrap()))
+            .collect();
+        assert_eq!(got, vec![(range(3, 2, 24), uri(&root, "docs/llds/x.md"))]);
     }
 
     #[test]

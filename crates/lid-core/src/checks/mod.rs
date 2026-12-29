@@ -369,15 +369,10 @@ pub trait Check: Send + Sync {
 /// * `` `docs/llds/auth.md` — short description ``
 /// * `` `docs/specs/auth-specs.md` (12 specs, prefix `AUTH-*`) ``
 ///
-/// The path is extracted by [`crate::parse::markdown::arrow_ref_path`];
-/// relative paths resolve against the repo root.
+/// The path is extracted by [`crate::parse::markdown::arrow_ref_path`] and
+/// resolved by [`LidRepo::reference_path`].
 pub(crate) fn resolve_arrow_ref(repo: &LidRepo, raw: &str) -> Option<std::path::PathBuf> {
-    let p = std::path::Path::new(crate::parse::markdown::arrow_ref_path(raw)?);
-    Some(if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        repo.root.join(p)
-    })
+    crate::parse::markdown::arrow_ref_path(raw).map(|path| repo.reference_path(path))
 }
 
 #[cfg(test)]
