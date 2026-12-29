@@ -6,26 +6,28 @@
 //! that spec across the workspace: the definition (when
 //! `include_declaration` is set), every cited site and every reliance entry.
 //!
-//! Each location covers the spec ID itself, read from the editor's
-//! buffer when the file is open and from disk otherwise. All references
-//! to one ID then have the same length, so none contains another: LSP4IJ
-//! drops a usage whose range strictly contains another usage's range,
-//! and it compares offsets without checking that both are in the same
-//! file. A line that no longer holds the ID falls back to the whole line.
-//! A reliance entry's short form (`-020`) is shorter than the ID, so there
-//! LSP4IJ may still drop another usage at the same offsets.
+//! The last load says which files define or cite the ID. Where it is in them
+//! comes from their current text, the editor's buffer when the file is open
+//! and the disk otherwise, so unsaved edits count and a file that no longer
+//! holds the ID is left out. A file that cannot be read gives the whole lines
+//! stored at the last load.
+//!
+//! Each location covers the spec ID itself. All references to one ID then
+//! have the same length, so none contains another: LSP4IJ drops a usage whose
+//! range strictly contains another usage's range, and it compares offsets
+//! without checking that both are in the same file. A reliance entry's short
+//! form (`-020`) is shorter than the ID, so there LSP4IJ may still drop
+//! another usage at the same offsets.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use super::files::ProjectFiles;
-use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
+use super::position::{citation_at, citation_ranges, definition_ranges, line_and_cursor};
 use super::reliance;
 use lid_core::LidRepo;
 use lid_core::SpecId;
-use lid_core::parse::markdown::{find_spec_line_match, spec_line_match_at};
-use lid_core::parse::source::{TextCitation, find_citations_in_text};
+use lid_core::parse::markdown::spec_line_match_at;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
 /// Compute the reference list for the spec ID at the given position.
@@ -42,25 +44,33 @@ pub fn references_at_position(
     let id = spec_id_at_cursor(path, text, position)
         .or_else(|| reliance::mention_at(repo, path, text, position).map(|(id, _)| id))?;
 
-    let mut scanned = FileCache::new(files);
     let mut locations = Vec::new();
     if include_declaration {
         for spec_file in &repo.specs {
-            for line in &spec_file.specs {
-                if line.id == id
-                    && let Some(loc) = scanned.id_location(&spec_file.path, line.line, &id)
-                {
-                    locations.push(loc);
-                }
+            let stored: Vec<usize> = spec_file
+                .specs
+                .iter()
+                .filter(|s| s.id == id)
+                .map(|s| s.line)
+                .collect();
+            if !stored.is_empty() {
+                locations.extend(id_locations(files, &spec_file.path, &stored, |text| {
+                    definition_ranges(text, &id)
+                }));
             }
         }
     }
-    for citation in &repo.citations {
-        if citation.id == id
-            && let Some(loc) = scanned.id_location(&citation.file, citation.line, &id)
-        {
-            locations.push(loc);
-        }
+    let mut citing: BTreeMap<&Path, Vec<usize>> = BTreeMap::new();
+    for citation in repo.citations.iter().filter(|c| c.id == id) {
+        citing
+            .entry(&citation.file)
+            .or_default()
+            .push(citation.line);
+    }
+    for (file, stored) in citing {
+        locations.extend(id_locations(files, file, &stored, |text| {
+            citation_ranges(file, text, &id)
+        }));
     }
     locations.extend(
         reliance::mentions_of(repo, files, &id)
@@ -74,60 +84,27 @@ pub fn references_at_position(
     Some(locations)
 }
 
-/// A file's URI, its text and the citations in it.
-struct ScannedFile {
-    uri: Url,
-    text: Arc<String>,
-    citations: Vec<TextCitation>,
-}
-
-/// Reads and scans each file at most once while building one reference
-/// list.
-struct FileCache<'a> {
-    files: &'a ProjectFiles<'a>,
-    scanned: HashMap<PathBuf, Option<ScannedFile>>,
-}
-
-impl<'a> FileCache<'a> {
-    fn new(files: &'a ProjectFiles<'a>) -> Self {
-        Self {
-            files,
-            scanned: HashMap::new(),
-        }
+/// The places `ranges` finds in the current text of the file at `path`, or
+/// the whole `stored` lines (1-based) when the file cannot be read.
+fn id_locations(
+    files: &ProjectFiles<'_>,
+    path: &Path,
+    stored: &[usize],
+    ranges: impl FnOnce(&str) -> Vec<Range>,
+) -> Vec<Location> {
+    if let Some((uri, text)) = files.read(path) {
+        return ranges(&text)
+            .into_iter()
+            .map(|range| Location::new(uri.clone(), range))
+            .collect();
     }
-
-    /// The range of `id` on 1-based `line` of `path`: the ID in a citation
-    /// or in a spec line's `**ID**`. The whole line when the file can't be
-    /// read or the line no longer holds the ID.
-    fn id_location(&mut self, path: &Path, line: usize, id: &SpecId) -> Option<Location> {
-        let files = self.files;
-        let file = self.scanned.entry(path.to_path_buf()).or_insert_with(|| {
-            files.read(path).map(|(uri, text)| ScannedFile {
-                uri,
-                citations: find_citations_in_text(path, &text),
-                text,
-            })
-        });
-        let idx = line.checked_sub(1)?;
-        let found = file.as_ref().and_then(|f| {
-            let l = f.text.lines().nth(idx)?;
-            let bytes = f
-                .citations
-                .iter()
-                .find(|c| c.line == idx && &c.id == id)
-                .map(|c| c.byte_range.clone())
-                .or_else(|| {
-                    find_spec_line_match(l)
-                        .filter(|m| &m.id == id)
-                        .map(|m| m.id_byte_range)
-                })?;
-            Some(Location {
-                uri: f.uri.clone(),
-                range: byte_range_to_lsp_range(u32::try_from(idx).unwrap_or(u32::MAX), l, &bytes),
-            })
-        });
-        found.or_else(|| Some(line_location(files.uri(path)?, line)))
-    }
+    let Some(uri) = files.uri(path) else {
+        return Vec::new();
+    };
+    stored
+        .iter()
+        .map(|line| line_location(uri.clone(), *line))
+        .collect()
 }
 
 /// Locate the spec ID at the cursor — either inside a citation or inside
@@ -152,7 +129,7 @@ pub(crate) fn file_line_location(path: &std::path::Path, line: usize) -> Option<
 }
 
 /// The whole 1-based `line` of `uri`.
-fn line_location(uri: Url, line: usize) -> Location {
+pub(crate) fn line_location(uri: Url, line: usize) -> Location {
     let target = u32::try_from(line.saturating_sub(1)).unwrap_or(0);
     Location {
         uri,
@@ -374,26 +351,111 @@ mod tests {
         assert_eq!(by_file(&locs)["a.rs"], (0, 21, 29));
     }
 
+    /// The citations of AUTH-001, as file name, line, start and end column.
+    fn cited(repo: &LidRepo, store: &DocStore) -> Vec<(String, u32, u32, u32)> {
+        references_at_position(
+            repo,
+            &ProjectFiles::of(repo, store),
+            Path::new("src/x.rs"),
+            "// @spec AUTH-001\n",
+            position(0, 12),
+            false,
+        )
+        .unwrap()
+        .iter()
+        .map(|l| {
+            let name = l.uri.path().rsplit('/').next().unwrap().to_owned();
+            let (line, start, end) = span(l);
+            (name, line, start, end)
+        })
+        .collect()
+    }
+
+    // @spec CORE-059
     #[test]
-    fn a_line_that_lost_the_id_falls_back_to_the_whole_line() {
+    fn two_citations_on_one_line_are_two_places() {
+        let (dir, mut repo) = repo_on_disk();
+        let b = dir.path().join("src/b.ts");
+        std::fs::write(&b, "// @spec AUTH-001, AUTH-001\n").unwrap();
+        // The load has one citation per place.
+        let twice = repo.citations[1].clone();
+        repo.citations.push(twice);
+        assert_eq!(
+            cited(&repo, &DocStore::new()),
+            [
+                ("a.rs".into(), 0, 11, 19),
+                ("b.ts".into(), 0, 9, 17),
+                ("b.ts".into(), 0, 19, 27),
+            ]
+        );
+    }
+
+    // @spec CORE-059
+    #[test]
+    fn a_citation_added_to_a_citing_file_is_listed() {
         let (dir, repo) = repo_on_disk();
+        let store = DocStore::new();
+        let uri = Url::from_file_path(dir.path().join("src/b.ts")).unwrap();
+        store.upsert(
+            uri.as_str(),
+            "// @spec AUTH-001\n\n// @spec AUTH-001\n".into(),
+            2,
+        );
+        assert_eq!(
+            cited(&repo, &store),
+            [
+                ("a.rs".into(), 0, 11, 19),
+                ("b.ts".into(), 0, 9, 17),
+                ("b.ts".into(), 2, 9, 17),
+            ]
+        );
+    }
+
+    // @spec CORE-059
+    #[test]
+    fn a_file_that_lost_the_id_is_left_out() {
+        let (dir, mut repo) = repo_on_disk();
         std::fs::write(dir.path().join("src/b.ts"), "// nothing here\n").unwrap();
+        // On a line it still has, and past its end.
+        for stored in [1, 7] {
+            repo.citations[1].line = stored;
+            assert_eq!(cited(&repo, &DocStore::new()), [("a.rs".into(), 0, 11, 19)]);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_gives_each_stored_line() {
+        let (dir, mut repo) = repo_on_disk();
+        std::fs::remove_file(dir.path().join("src/b.ts")).unwrap();
+        std::fs::remove_file(dir.path().join("docs/auth-specs.md")).unwrap();
+        let mut second = repo.citations[1].clone();
+        second.line = 7;
+        repo.citations.push(second);
         let locs = references_at_position(
             &repo,
             &ProjectFiles::of(&repo, &DocStore::new()),
             Path::new("src/x.rs"),
             "// @spec AUTH-001\n",
             position(0, 12),
-            false,
+            true,
         )
         .unwrap();
-        let b = locs
-            .iter()
-            .find(|l| l.uri.path().ends_with("b.ts"))
-            .unwrap();
+        let whole_lines = |name: &str| -> Vec<(Position, Position)> {
+            locs.iter()
+                .filter(|l| l.uri.path().ends_with(name))
+                .map(|l| (l.range.start, l.range.end))
+                .collect()
+        };
         assert_eq!(
-            (b.range.start, b.range.end),
-            (position(0, 0), position(1, 0))
+            whole_lines("auth-specs.md"),
+            [(position(1, 0), position(2, 0))]
+        );
+        assert_eq!(
+            whole_lines("b.ts"),
+            [
+                (position(0, 0), position(1, 0)),
+                (position(6, 0), position(7, 0))
+            ]
         );
     }
 

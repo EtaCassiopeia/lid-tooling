@@ -1,6 +1,6 @@
-//! End-to-end: rename, references and the "Add spec" quick fix read the
-//! buffer of an open file, and answer with its URI, however the client spells
-//! the path.
+//! End-to-end: rename, references, go to definition and the "Add spec" quick
+//! fix read the buffer of an open file, and answer with its URI, however the
+//! client spells the path.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -101,6 +101,9 @@ fn read_message(reader: &mut impl BufRead) -> Option<Value> {
 /// One edit: line, start and end column, new text.
 type Edit = (u64, u64, u64, String);
 
+/// A range in one line of a file: URI, line, start and end column.
+type Place = (String, u64, u64, u64);
+
 struct Session {
     child: Child,
     stdin: ChildStdin,
@@ -198,9 +201,8 @@ impl Session {
             .collect()
     }
 
-    /// The URI and line of each reference to the ID at `(line, 12)`, sorted.
-    #[cfg(unix)]
-    fn references(&mut self, uri: &str, line: u32) -> Vec<(String, u64)> {
+    /// The references to the ID at `(line, 12)` of `uri`, sorted.
+    fn references(&mut self, uri: &str, line: u32) -> Vec<Place> {
         let result = self.request(
             "textDocument/references",
             &json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 12},
@@ -211,14 +213,26 @@ impl Session {
             .unwrap()
             .iter()
             .map(|l| {
+                let (start, end) = (&l["range"]["start"], &l["range"]["end"]);
+                assert_eq!(start["line"], end["line"], "{l}");
                 (
                     l["uri"].as_str().unwrap().to_owned(),
-                    l["range"]["start"]["line"].as_u64().unwrap(),
+                    start["line"].as_u64().unwrap(),
+                    start["character"].as_u64().unwrap(),
+                    end["character"].as_u64().unwrap(),
                 )
             })
             .collect();
         found.sort();
         found
+    }
+
+    /// The URI and range the ID at `(line, 12)` of `uri` is defined at.
+    fn definition(&mut self, uri: &str, line: u32) -> Value {
+        self.request(
+            "textDocument/definition",
+            &json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 12}}),
+        )
     }
 
     /// The quick fixes for the undefined AUTH-009 cited on line 0 of `uri`:
@@ -421,13 +435,13 @@ fn references_through_a_symlinked_root_use_the_clients_uris() {
     let at = |rel: &str| uri(&alias.join(rel));
     let mut s = Session::start(&alias);
     s.open(&at(SOURCE_PATH), SOURCE);
-    let mut expected = vec![
-        (at(SPECS_PATH), 0),
-        (at(SOURCE_PATH), 0),
-        (at(DESIGN_PATH), 2),
-    ];
-    expected.sort();
+    let expected = sorted(vec![
+        (at(SPECS_PATH), 0, 8, 16),
+        (at(SOURCE_PATH), 0, 9, 17),
+        (at(DESIGN_PATH), 2, 13, 21),
+    ]);
     assert_eq!(s.references(&at(SOURCE_PATH), 0), expected);
+    assert_eq!(s.definition(&at(SOURCE_PATH), 0)["uri"], at(SPECS_PATH));
 }
 
 // @spec CORE-055
@@ -506,4 +520,85 @@ fn a_source_file_is_edited_under_its_real_path_rather_than_a_link() {
     let edits = s.rename(&specs, 0, "AUTH-101");
     assert_eq!(edits.get(&real), Some(&renamed(1, 9)), "{edits:?}");
     assert!(!edits.contains_key(&linked), "{edits:?}");
+}
+
+/// A project and the URIs of its spec file, source file and design doc.
+fn project_uris() -> (tempfile::TempDir, PathBuf, [String; 3]) {
+    let (dir, root) = temp();
+    project(&root);
+    let uris = [SPECS_PATH, SOURCE_PATH, DESIGN_PATH].map(|p| uri(&root.join(p)));
+    (dir, root, uris)
+}
+
+fn sorted(mut places: Vec<Place>) -> Vec<Place> {
+    places.sort();
+    places
+}
+
+// @spec CORE-059
+#[test]
+fn a_spec_moved_by_an_unsaved_line_is_found_on_its_new_line() {
+    let (_dir, root, [specs, source, design]) = project_uris();
+    let mut s = Session::start(&root);
+    s.open(&source, SOURCE);
+    s.open(&specs, &unsaved(SPECS));
+    assert_eq!(
+        s.references(&source, 0),
+        sorted(vec![
+            (specs.clone(), 1, 8, 16),
+            (source.clone(), 0, 9, 17),
+            (design, 2, 13, 21),
+        ])
+    );
+    assert_eq!(
+        s.definition(&source, 0),
+        json!({"uri": specs, "range": {"start": {"line": 1, "character": 0},
+            "end": {"line": 2, "character": 0}}})
+    );
+}
+
+// @spec CORE-059
+#[test]
+fn citations_moved_by_an_unsaved_line_are_each_listed_once() {
+    let (_dir, root, [specs, source, design]) = project_uris();
+    let text = "// @spec AUTH-001\nfn a() {}\n// @spec AUTH-001\n";
+    write(&root, SOURCE_PATH, text);
+    let mut s = Session::start(&root);
+    s.open(&source, &unsaved(text));
+    assert_eq!(
+        s.references(&source, 1),
+        sorted(vec![
+            (specs, 0, 8, 16),
+            (source.clone(), 1, 9, 17),
+            (source.clone(), 3, 9, 17),
+            (design, 2, 13, 21),
+        ])
+    );
+}
+
+// @spec CORE-059
+#[test]
+fn a_citation_removed_from_the_buffer_is_not_listed() {
+    let (_dir, root, [specs, source, design]) = project_uris();
+    let mut s = Session::start(&root);
+    s.open(&specs, SPECS);
+    s.open(&source, "fn a() {}\n");
+    assert_eq!(
+        s.references(&specs, 0),
+        sorted(vec![(specs.clone(), 0, 8, 16), (design, 2, 13, 21)])
+    );
+}
+
+// @spec CORE-059
+#[test]
+fn a_spec_removed_from_the_buffer_has_no_definition() {
+    let (_dir, root, [specs, source, design]) = project_uris();
+    let mut s = Session::start(&root);
+    s.open(&source, SOURCE);
+    s.open(&specs, "# Auth\n");
+    assert_eq!(s.definition(&source, 0), Value::Null);
+    assert_eq!(
+        s.references(&source, 0),
+        sorted(vec![(source.clone(), 0, 9, 17), (design, 2, 13, 21)])
+    );
 }
