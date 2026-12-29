@@ -10,7 +10,6 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
 
 use lid_core::parse::reliance::{RelianceMention, Span, reliance_mentions, short_form_prefix};
 use lid_core::{LidRepo, SpecId};
@@ -18,6 +17,7 @@ use tower_lsp::lsp_types::{Position, Range, TextEdit, Url};
 
 use super::files::ProjectFiles;
 use super::position::{byte_range_to_lsp_range, line_and_cursor};
+use super::rename::{RenameError, read_to_rename};
 
 /// The spec ID under `position` in an entry of the Markdown file `path`, and
 /// its range. In a range of IDs only its two ends are written out.
@@ -76,7 +76,10 @@ pub(crate) fn mentions_of(
     id: &SpecId,
 ) -> Vec<(Url, Range)> {
     let mut out = Vec::new();
-    for (uri, text) in design_docs(repo, files) {
+    for (uri, text) in design_docs(repo)
+        .into_iter()
+        .filter_map(|path| files.read(path))
+    {
         for mention in reliance_mentions(&text) {
             let span = match single_id(repo, &mention) {
                 Some((single, span)) if single == id => span,
@@ -94,14 +97,22 @@ pub(crate) fn mentions_of(
 /// A short form becomes the whole new ID. A range is left as written: another
 /// end would name other specs. When the prefix changes, a short form after
 /// the renamed ID gets the old prefix, so that it names the same spec still.
+///
+/// # Errors
+///
+/// A design doc exists but cannot be read, whether or not it named `old` at
+/// the last load: it may by now.
 pub(crate) fn rename_edits(
     repo: &LidRepo,
     files: &ProjectFiles<'_>,
     old: &SpecId,
     new: &SpecId,
-) -> Vec<(Url, Vec<TextEdit>)> {
+) -> Result<Vec<(Url, Vec<TextEdit>)>, RenameError> {
     let mut out = Vec::new();
-    for (uri, text) in design_docs(repo, files) {
+    for path in design_docs(repo) {
+        let Some((uri, text)) = read_to_rename(repo, files, path)? else {
+            continue;
+        };
         let mut edits = Vec::new();
         // Whether the mention before now ends in another prefix than it did.
         let mut prefix_changed = false;
@@ -128,7 +139,7 @@ pub(crate) fn rename_edits(
             out.push((uri, edits));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Turns the hyphen of the range `-5-12` into an en dash: with its prefix
@@ -190,21 +201,15 @@ fn covers(span: &Span, (line, byte): (usize, usize)) -> bool {
     span.line == line && span.bytes.start <= byte && byte <= span.bytes.end
 }
 
-/// The URI and text of every design doc, from the editor's buffer when it is
-/// open. A doc loaded under two paths comes twice, with the same URI.
-/// All are read, not only those that named the ID at the last load: there are
+/// The path of every design doc. A doc loaded under two paths comes twice.
+/// All are to be read, not only those that named the ID at the last load: there are
 /// few, and an unsaved entry counts too.
-fn design_docs(
-    repo: &LidRepo,
-    files: &ProjectFiles<'_>,
-) -> impl Iterator<Item = (Url, Arc<String>)> {
-    let paths: BTreeSet<&Path> = repo
-        .llds
+fn design_docs(repo: &LidRepo) -> BTreeSet<&Path> {
+    repo.llds
         .iter()
         .chain(&repo.root_hld)
         .map(|doc| doc.path.as_path())
-        .collect();
-    paths.into_iter().filter_map(|path| files.read(path))
+        .collect()
 }
 
 fn edit(text: &str, span: &Span, new_text: String) -> Option<TextEdit> {
@@ -738,6 +743,135 @@ mod tests {
                 (slice(PAGE, range).as_str(), placeholder.as_str()),
                 (text, id)
             );
+        }
+    }
+
+    const PAGE_DOC: &str = "docs/intent/page/page-design.md";
+    const SPEC_DOC: &str = "docs/intent/auth/auth-specs.md";
+    const ROOT_DOC: &str = "docs/high-level-design.md";
+    const NOT_UTF8: &[u8] = b"// @spec AUTH-001 \xff\n";
+
+    /// Rename AUTH-001 to AUTH-009 from the open buffer of `rel`, which holds
+    /// `text`: the names of the files edited, or the error.
+    fn rename_001(f: &Fixture, rel: &str, text: &str, at: Position) -> Result<Vec<String>, String> {
+        let path = f.root.join(rel);
+        rename::rename_at_position(&f.repo, &f.files(), &path, text, at, "AUTH-009")
+            .map(|edit| {
+                let mut names: Vec<String> = edit
+                    .changes
+                    .unwrap()
+                    .into_keys()
+                    .map(|uri| uri.path_segments().unwrap().next_back().unwrap().to_owned())
+                    .collect();
+                names.sort();
+                names
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    fn from_the_spec_file(f: &Fixture) -> Result<Vec<String>, String> {
+        rename_001(f, SPEC_DOC, SPECS, Position::new(0, 10))
+    }
+
+    // @spec CORE-067
+    #[test]
+    fn rename_fails_and_names_a_file_that_is_not_utf8() {
+        for (rel, text) in [
+            ("src/auth.rs", SOURCE),
+            (PAGE_DOC, PAGE),
+            // Names another spec only, but nothing says it still does.
+            (ROOT_DOC, "# HLD\n"),
+        ] {
+            let f = Fixture::new(PAGE);
+            fs::write(f.root.join(rel), NOT_UTF8).unwrap();
+            assert_eq!(
+                from_the_spec_file(&f),
+                Err(format!(
+                    "nothing was renamed: `{rel}` cannot be read: stream did not contain valid UTF-8"
+                ))
+            );
+            // The buffer is read first, whatever is on disk.
+            f.open(&f.root.join(rel), text);
+            assert!(from_the_spec_file(&f).is_ok(), "{rel}");
+        }
+    }
+
+    // @spec CORE-067
+    #[test]
+    fn rename_fails_when_the_spec_file_is_not_utf8() {
+        let f = Fixture::new(PAGE);
+        fs::write(f.root.join(SPEC_DOC), NOT_UTF8).unwrap();
+        assert_eq!(
+            rename_001(&f, "src/auth.rs", SOURCE, Position::new(0, 12)),
+            Err(format!(
+                "nothing was renamed: `{SPEC_DOC}` cannot be read: stream did not contain valid UTF-8"
+            ))
+        );
+    }
+
+    // @spec CORE-067
+    #[cfg(unix)]
+    #[test]
+    fn rename_fails_and_names_a_file_without_read_permission() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (locked, unreadable) in [
+            ("src/auth.rs", "src/auth.rs"),
+            (PAGE_DOC, PAGE_DOC),
+            (ROOT_DOC, ROOT_DOC),
+            // The folder: whether the file is there cannot be told.
+            ("src", "src/auth.rs"),
+        ] {
+            let f = Fixture::new(PAGE);
+            let path = f.root.join(locked);
+            let mode = fs::metadata(&path).unwrap().permissions();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+            // Root reads it all the same.
+            let readable = fs::read(f.root.join(unreadable)).is_ok();
+            let renamed = from_the_spec_file(&f);
+            fs::set_permissions(&path, mode).unwrap();
+            if readable {
+                return;
+            }
+            let error = renamed.unwrap_err();
+            assert!(
+                error.starts_with(&format!(
+                    "nothing was renamed: `{unreadable}` cannot be read: "
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    // @spec CORE-067
+    #[test]
+    fn rename_skips_a_file_that_is_gone() {
+        type Remove = fn(&Path);
+        let removals: [Remove; 3] = [
+            |file| fs::remove_file(file).unwrap(),
+            |file| {
+                fs::remove_file(file).unwrap();
+                fs::create_dir(file).unwrap();
+            },
+            |file| {
+                let folder = file.parent().unwrap();
+                fs::remove_dir_all(folder).unwrap();
+                fs::write(folder, "").unwrap();
+            },
+        ];
+        for remove in removals {
+            for (rel, edited) in [
+                ("src/auth.rs", ["auth-specs.md", "page-design.md"]),
+                (PAGE_DOC, ["auth-specs.md", "auth.rs"]),
+            ] {
+                let f = Fixture::new(PAGE);
+                remove(&f.root.join(rel));
+                assert_eq!(
+                    from_the_spec_file(&f),
+                    Ok(edited.map(str::to_owned).to_vec()),
+                    "{rel}"
+                );
+            }
         }
     }
 }

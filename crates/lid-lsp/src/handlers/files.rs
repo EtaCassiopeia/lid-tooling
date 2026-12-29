@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -146,16 +147,49 @@ impl<'a> ProjectFiles<'a> {
     }
 
     /// The URI of the file at `path` and its text: the buffer when it is
-    /// open, else the file on disk. `None` when it is not readable.
+    /// open, else the file on disk. `None` when it is not readable, for a
+    /// caller that can answer without the file; see [`Self::try_read`].
     pub(crate) fn read(&self, path: &Path) -> Option<(Url, Arc<String>)> {
-        if let Some(buffer) = self.buffers.get(&resolved(path)) {
-            return Some(buffer.clone());
-        }
-        let text = std::fs::read_to_string(path)
+        let read = self
+            .try_read(path)
             .inspect_err(|e| tracing::warn!(path = %path.display(), "not readable: {e}"))
             .ok()?;
-        Some((self.uri(path)?, Arc::new(text)))
+        if read.is_none() {
+            tracing::warn!(path = %path.display(), "not readable: it is gone");
+        }
+        read
     }
+
+    /// Like [`Self::read`], but `None` only when no file is there any more.
+    ///
+    /// # Errors
+    ///
+    /// The file exists, or may exist, and cannot be read.
+    pub(crate) fn try_read(&self, path: &Path) -> io::Result<Option<(Url, Arc<String>)>> {
+        if let Some(buffer) = self.buffers.get(&resolved(path)) {
+            return Ok(Some(buffer.clone()));
+        }
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if is_gone(path, &e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let uri = self
+            .uri(path)
+            .ok_or_else(|| io::Error::other("its path has no file URI"))?;
+        Ok(Some((uri, Arc::new(text))))
+    }
+}
+
+/// Whether reading `path` failed with `error` because no file is there. Not
+/// `!path.is_file()`, which also holds when a folder above it is not
+/// searchable. A folder is asked for by its metadata: Windows reports one as
+/// "permission denied".
+fn is_gone(path: &Path, error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) || std::fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// The URI of `path` as the client spells it: rebased onto its workspace root

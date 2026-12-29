@@ -71,6 +71,7 @@ prefix: CORE
 - [x] **CORE-070**: When the system edits an existing specs file or design doc, it shall leave every line the edit does not change as it was, line ending included.
 - [x] **CORE-058**: If an edit has waited 30 seconds for the edits before it, then the system shall fail it and write nothing.
 - [x] **CORE-059**: When references to a spec ID or its definition are requested, the editor server shall locate the ID in the current text of each file that defined or cited it at the last load, unsaved edits included, shall list each place once, and shall leave out a file whose text no longer holds the ID.
+- [x] **CORE-067**: If a file that a rename has to read exists but cannot be read, then the editor server shall make no edits and answer with an error that names the file.
 - [x] **CORE-060**: When the client opens the project root through a symlink, the editor server shall name the project's files under the client's spelling of the root in every location, link, related location and Navigator graph path it answers with.
 - [x] **CORE-061**: While a file is open with unsaved edits, the editor server shall take the lines in workspace symbols, hover and code lens lists from its buffer.
 - [x] **CORE-062**: When an edit, open or close changes where a file cites specs, the editor server shall ask a client that supports it to refresh its code lenses.
