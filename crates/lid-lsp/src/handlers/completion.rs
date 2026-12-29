@@ -333,15 +333,24 @@ fn make_completion_item(spec: &SpecLine) -> CompletionItem {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use lid_core::model::{SpecFile, SpecLine, SpecStatus};
     use lid_core::{ArrowIndex, SpecId, Unmapped};
 
     use super::*;
 
+    const ROOT: &str = if cfg!(windows) { r"C:\repo" } else { "/repo" };
+
+    /// The URI of `rel` in the project.
+    fn uri(rel: &str) -> String {
+        Url::from_file_path(Path::new(ROOT).join(rel))
+            .unwrap()
+            .into()
+    }
+
     fn repo_with_specs(ids: &[&str]) -> LidRepo {
-        let root = PathBuf::from("/repo");
+        let root = PathBuf::from(ROOT);
         let specs = vec![SpecFile {
             path: root.join("docs/specs/auth-specs.md"),
             specs: ids
@@ -405,7 +414,7 @@ mod tests {
     fn after_at_spec_space_offers_all_specs() {
         let repo = repo_with_specs(&["AUTH-001", "BILL-002"]);
         let text = "// @spec ";
-        let resp = complete(&repo, "file:///repo/src/auth.rs", text, position(0, 9)).unwrap();
+        let resp = complete(&repo, &uri("src/auth.rs"), text, position(0, 9)).unwrap();
         assert_eq!(labels(&resp), vec!["AUTH-001", "BILL-002"]);
     }
 
@@ -413,7 +422,7 @@ mod tests {
     fn prefix_filters_by_start() {
         let repo = repo_with_specs(&["AUTH-001", "AUTH-002", "BILL-001"]);
         let text = "// @spec AU";
-        let resp = complete(&repo, "file:///repo/src/auth.rs", text, position(0, 11)).unwrap();
+        let resp = complete(&repo, &uri("src/auth.rs"), text, position(0, 11)).unwrap();
         let labels = labels(&resp);
         assert_eq!(labels, vec!["AUTH-001", "AUTH-002"]);
     }
@@ -422,7 +431,7 @@ mod tests {
     fn full_prefix_returns_single_exact_match() {
         let repo = repo_with_specs(&["AUTH-001", "AUTH-002"]);
         let text = "// @spec AUTH-001";
-        let resp = complete(&repo, "file:///repo/src/auth.rs", text, position(0, 17)).unwrap();
+        let resp = complete(&repo, &uri("src/auth.rs"), text, position(0, 17)).unwrap();
         assert_eq!(labels(&resp), vec!["AUTH-001"]);
     }
 
@@ -430,7 +439,7 @@ mod tests {
     fn after_comma_offers_all_specs_again() {
         let repo = repo_with_specs(&["AUTH-001", "BILL-002"]);
         let text = "// @spec AUTH-001, ";
-        let resp = complete(&repo, "file:///repo/src/auth.rs", text, position(0, 19)).unwrap();
+        let resp = complete(&repo, &uri("src/auth.rs"), text, position(0, 19)).unwrap();
         assert_eq!(labels(&resp), vec!["AUTH-001", "BILL-002"]);
     }
 
@@ -438,7 +447,7 @@ mod tests {
     fn after_comma_with_prefix_filters() {
         let repo = repo_with_specs(&["AUTH-001", "AUTH-002", "BILL-003"]);
         let text = "// @spec AUTH-001, B";
-        let resp = complete(&repo, "file:///repo/src/auth.rs", text, position(0, 20)).unwrap();
+        let resp = complete(&repo, &uri("src/auth.rs"), text, position(0, 20)).unwrap();
         assert_eq!(labels(&resp), vec!["BILL-003"]);
     }
 
@@ -446,7 +455,7 @@ mod tests {
     fn outside_at_spec_context_returns_none() {
         let repo = repo_with_specs(&["AUTH-001"]);
         let text = "fn login() {}";
-        assert!(complete(&repo, "file:///repo/src/auth.rs", text, position(0, 5)).is_none());
+        assert!(complete(&repo, &uri("src/auth.rs"), text, position(0, 5)).is_none());
     }
 
     #[test]
@@ -455,7 +464,7 @@ mod tests {
         // `@specification` looks like `@spec` followed by `ification`,
         // which is a word continuation — must not trigger completion.
         let text = "// @specification of AUTH-";
-        assert!(complete(&repo, "file:///repo/src/auth.rs", text, position(0, 26)).is_none());
+        assert!(complete(&repo, &uri("src/auth.rs"), text, position(0, 26)).is_none());
     }
 
     #[test]
@@ -465,14 +474,14 @@ mod tests {
         // (uppercase / digit / hyphen). Lowercase means we're not in
         // a citation list anymore.
         let text = "// @spec foo";
-        assert!(complete(&repo, "file:///repo/src/auth.rs", text, position(0, 12)).is_none());
+        assert!(complete(&repo, &uri("src/auth.rs"), text, position(0, 12)).is_none());
     }
 
     #[test]
     fn completion_item_carries_status_and_docs() {
         let repo = repo_with_specs(&["AUTH-001"]);
         let text = "// @spec ";
-        let resp = complete(&repo, "file:///repo/src/auth.rs", text, position(0, 9)).unwrap();
+        let resp = complete(&repo, &uri("src/auth.rs"), text, position(0, 9)).unwrap();
         let items = match &resp {
             CompletionResponse::Array(items) => items,
             CompletionResponse::List(list) => &list.items,
@@ -495,14 +504,14 @@ mod tests {
     fn empty_repo_returns_empty_array() {
         let repo = repo_with_specs(&[]);
         let text = "// @spec ";
-        let resp = complete(&repo, "file:///repo/src/auth.rs", text, position(0, 9)).unwrap();
+        let resp = complete(&repo, &uri("src/auth.rs"), text, position(0, 9)).unwrap();
         assert_eq!(labels(&resp), Vec::<String>::new());
     }
 
     // ── Section heading completions ────────────────────────────────────
 
-    const ARROW_URI: &str = "file:///repo/docs/arrows/auth.md";
-    const NON_ARROW_URI: &str = "file:///repo/docs/intent/auth/auth-design.md";
+    const ARROW: &str = "docs/arrows/auth.md";
+    const NON_ARROW: &str = "docs/intent/auth/auth-design.md";
 
     const ARROW_TEXT: &str = "\
 # Arrow: auth
@@ -519,7 +528,7 @@ ok
     fn section_completions_trigger_on_triple_hash_in_references() {
         let repo = repo_with_specs(&[]);
         // Cursor after "### " on line 8 (0-indexed)
-        let resp = complete(&repo, ARROW_URI, ARROW_TEXT, position(8, 4)).unwrap();
+        let resp = complete(&repo, &uri(ARROW), ARROW_TEXT, position(8, 4)).unwrap();
         assert_eq!(labels(&resp).len(), 5);
     }
 
@@ -528,10 +537,10 @@ ok
         // `*` is a trigger character; `### **` is not a section name being typed.
         let repo = repo_with_specs(&[]);
         let text = format!("{ARROW_TEXT}**");
-        assert!(complete(&repo, ARROW_URI, &text, position(8, 6)).is_none());
+        assert!(complete(&repo, &uri(ARROW), &text, position(8, 6)).is_none());
         let text = format!("{ARROW_TEXT}HL");
         assert_eq!(
-            labels(&complete(&repo, ARROW_URI, &text, position(8, 6)).unwrap()).len(),
+            labels(&complete(&repo, &uri(ARROW), &text, position(8, 6)).unwrap()).len(),
             5
         );
     }
@@ -539,7 +548,7 @@ ok
     #[test]
     fn section_completions_return_five_items_with_docs() {
         let repo = repo_with_specs(&[]);
-        let resp = complete(&repo, ARROW_URI, ARROW_TEXT, position(8, 4)).unwrap();
+        let resp = complete(&repo, &uri(ARROW), ARROW_TEXT, position(8, 4)).unwrap();
         let items = match &resp {
             CompletionResponse::Array(items) => items,
             CompletionResponse::List(l) => &l.items,
@@ -558,7 +567,7 @@ ok
     fn section_completions_do_not_trigger_in_non_arrow_doc() {
         let repo = repo_with_specs(&[]);
         // Same content but URI is not under docs/arrows/ → falls through to @spec (None)
-        assert!(complete(&repo, NON_ARROW_URI, ARROW_TEXT, position(8, 4)).is_none());
+        assert!(complete(&repo, &uri(NON_ARROW), ARROW_TEXT, position(8, 4)).is_none());
     }
 
     #[test]
@@ -569,7 +578,7 @@ ok
 
 ### ";
         // Nearest H2 is "Architecture", not "References"
-        assert!(complete(&repo, ARROW_URI, text, position(2, 4)).is_none());
+        assert!(complete(&repo, &uri(ARROW), text, position(2, 4)).is_none());
     }
 
     #[test]
@@ -586,7 +595,7 @@ ok
 
 ### ";
         // Nearest H2 before line 8 is "Architecture" — not inside References anymore
-        assert!(complete(&repo, ARROW_URI, text, position(8, 4)).is_none());
+        assert!(complete(&repo, &uri(ARROW), text, position(8, 4)).is_none());
     }
 
     #[test]
@@ -597,7 +606,7 @@ ok
 
 ## ";
         // "## " is an H2 line, not H3 — no section completions
-        assert!(complete(&repo, ARROW_URI, text, position(2, 3)).is_none());
+        assert!(complete(&repo, &uri(ARROW), text, position(2, 3)).is_none());
     }
 
     #[test]
@@ -629,7 +638,7 @@ ok
 
     // ── New spec line: next free ID ──────────────────────────────────────
 
-    const SPECS: &str = "file:///repo/docs/intent/auth/auth-specs.md";
+    const SPECS: &str = "docs/intent/auth/auth-specs.md";
 
     /// `repo_with_specs` plus another spec file elsewhere in the project.
     fn with_other_file(mut repo: LidRepo, ids: &[&str]) -> LidRepo {
@@ -671,7 +680,7 @@ ok
     fn new_spec_line_offers_the_next_free_id_as_a_snippet() {
         let repo = repo_with_specs(&["AUTH-001", "AUTH-002", "AUTH-004"]);
         let text = format!("{AUTH_FILE}- [ ] **");
-        let item = next_id(&repo, SPECS, &text, true).unwrap();
+        let item = next_id(&repo, &uri(SPECS), &text, true).unwrap();
         assert_eq!(item.label, "AUTH-005");
         assert_eq!(item.insert_text_format, Some(InsertTextFormat::SNIPPET));
         assert_eq!(item.kind, Some(CompletionItemKind::VALUE));
@@ -691,7 +700,7 @@ ok
             "{}- [ ] **",
             AUTH_FILE.replacen("prefix: AUTH\n", "prefix: AUTH\nnext: 9\n", 1)
         );
-        let item = next_id(&repo, SPECS, &text, true).unwrap();
+        let item = next_id(&repo, &uri(SPECS), &text, true).unwrap();
         assert_eq!(item.label, "AUTH-009");
     }
 
@@ -699,7 +708,7 @@ ok
     fn plain_text_when_the_client_has_no_snippets() {
         let repo = repo_with_specs(&["AUTH-001"]);
         let text = format!("{AUTH_FILE}- [ ] **");
-        let item = next_id(&repo, SPECS, &text, false).unwrap();
+        let item = next_id(&repo, &uri(SPECS), &text, false).unwrap();
         assert_eq!(item.insert_text_format, Some(InsertTextFormat::PLAIN_TEXT));
         assert_eq!(edit(&item).new_text, "AUTH-005**: The system shall ");
     }
@@ -710,7 +719,7 @@ ok
         for marker in ["x", "D"] {
             let text = format!("{AUTH_FILE}- [{marker}] **");
             assert_eq!(
-                next_id(&repo, SPECS, &text, true).unwrap().label,
+                next_id(&repo, &uri(SPECS), &text, true).unwrap().label,
                 "AUTH-005"
             );
         }
@@ -721,7 +730,7 @@ ok
         let repo = repo_with_specs(&[]);
         for marker in ["`[ ]`", "`[x]`", "`[D]`"] {
             let text = format!("{AUTH_FILE}- {marker} **");
-            let item = next_id(&repo, SPECS, &text, true).unwrap();
+            let item = next_id(&repo, &uri(SPECS), &text, true).unwrap();
             assert_eq!(item.label, "AUTH-005", "{marker}");
         }
     }
@@ -850,14 +859,17 @@ ok
     fn without_frontmatter_the_prefix_is_inferred_from_the_ids() {
         let repo = repo_with_specs(&[]);
         let text = "# auth\n\n- [x] **BILL-001**: a\n- [x] **BILL-002**: b\n- [ ] **";
-        assert_eq!(next_id(&repo, SPECS, text, true).unwrap().label, "BILL-003");
+        assert_eq!(
+            next_id(&repo, &uri(SPECS), text, true).unwrap().label,
+            "BILL-003"
+        );
     }
 
     #[test]
     fn empty_file_without_frontmatter_uses_the_path() {
         let repo = repo_with_specs(&[]);
         assert_eq!(
-            next_id(&repo, SPECS, "- [ ] **", true).unwrap().label,
+            next_id(&repo, &uri(SPECS), "- [ ] **", true).unwrap().label,
             "AUTH-001"
         );
     }
@@ -872,9 +884,9 @@ ok
             prefix: Some("TASK".into()),
             ..lid_core::model::LldDoc::default()
         });
-        let uri = "file:///repo/docs/intent/task-tracker/task-tracker-specs.md";
+        let uri = uri("docs/intent/task-tracker/task-tracker-specs.md");
         assert_eq!(
-            next_id(&repo, uri, "- [ ] **", true).unwrap().label,
+            next_id(&repo, &uri, "- [ ] **", true).unwrap().label,
             "TASK-001"
         );
     }
@@ -883,9 +895,9 @@ ok
     fn nested_scheme_continues_its_own_sequence() {
         let repo = repo_with_specs(&["AUTH-007"]);
         let text = "---\nprefix: AUTH-UI\n---\n- [x] **AUTH-UI-003**: a\n- [ ] **";
-        let uri = "file:///repo/docs/intent/auth/ui/ui-specs.md";
+        let uri = uri("docs/intent/auth/ui/ui-specs.md");
         assert_eq!(
-            next_id(&repo, uri, text, true).unwrap().label,
+            next_id(&repo, &uri, text, true).unwrap().label,
             "AUTH-UI-004"
         );
     }
@@ -895,7 +907,7 @@ ok
         let repo = with_other_file(repo_with_specs(&["AUTH-001"]), &["AUTH-009"]);
         let text = format!("{AUTH_FILE}- [ ] **");
         assert_eq!(
-            next_id(&repo, SPECS, &text, true).unwrap().label,
+            next_id(&repo, &uri(SPECS), &text, true).unwrap().label,
             "AUTH-010"
         );
     }
@@ -906,7 +918,7 @@ ok
         let repo = repo_with_specs(&["AUTH-001"]);
         let text = format!("{AUTH_FILE}- [ ] **AUTH-005**: d\n- [ ] **");
         assert_eq!(
-            next_id(&repo, SPECS, &text, true).unwrap().label,
+            next_id(&repo, &uri(SPECS), &text, true).unwrap().label,
             "AUTH-006"
         );
     }
@@ -915,7 +927,7 @@ ok
     fn typed_id_characters_are_replaced() {
         let repo = repo_with_specs(&[]);
         let text = format!("{AUTH_FILE}- [ ] **AU");
-        let item = next_id(&repo, SPECS, &text, true).unwrap();
+        let item = next_id(&repo, &uri(SPECS), &text, true).unwrap();
         let r = edit(&item).range;
         assert_eq!((r.start.character, r.end.character), (8, 10));
     }
@@ -926,7 +938,7 @@ ok
         let text = format!("{AUTH_FILE}- [ ] ****:");
         let pos = position(8, 8);
         let Some(CompletionResponse::Array(items)) =
-            completions_at_position(&repo, SPECS, &text, pos, true)
+            completions_at_position(&repo, &uri(SPECS), &text, pos, true)
         else {
             panic!("items expected");
         };
@@ -939,21 +951,22 @@ ok
         let repo = repo_with_specs(&["AUTH-001"]);
         // Real text after the cursor: an existing spec line is being edited.
         let text = format!("{AUTH_FILE}- [ ] **AUTH-003**: text");
-        assert!(completions_at_position(&repo, SPECS, &text, position(8, 8), true).is_none());
+        assert!(completions_at_position(&repo, &uri(SPECS), &text, position(8, 8), true).is_none());
         // Not shaped like a spec line.
         for line in ["* **", "- **", "- [?] **"] {
             let text = format!("{AUTH_FILE}{line}");
-            assert!(next_id(&repo, SPECS, &text, true).is_none(), "{line}");
+            assert!(next_id(&repo, &uri(SPECS), &text, true).is_none(), "{line}");
         }
         // Not a specs file.
         let text = format!("{AUTH_FILE}- [ ] **");
+        let outside = Path::new(ROOT).with_file_name("elsewhere/auth-specs.md");
         for uri in [
-            "file:///repo/docs/intent/auth/auth-design.md",
-            "file:///repo/docs/arrows/auth.md",
-            "file:///repo/src/auth.rs",
-            "file:///elsewhere/auth-specs.md",
+            uri("docs/intent/auth/auth-design.md"),
+            uri("docs/arrows/auth.md"),
+            uri("src/auth.rs"),
+            Url::from_file_path(outside).unwrap().into(),
         ] {
-            assert!(next_id(&repo, uri, &text, true).is_none(), "{uri}");
+            assert!(next_id(&repo, &uri, &text, true).is_none(), "{uri}");
         }
     }
 
@@ -962,7 +975,7 @@ ok
         let repo = repo_with_specs(&[]);
         let text = "---\r\nprefix: AUTH\r\n---\r\n- [x] **AUTH-001**: a\r\n- [ ] ****\r\n";
         let Some(CompletionResponse::Array(items)) =
-            completions_at_position(&repo, SPECS, text, position(4, 8), true)
+            completions_at_position(&repo, &uri(SPECS), text, position(4, 8), true)
         else {
             panic!("items expected");
         };

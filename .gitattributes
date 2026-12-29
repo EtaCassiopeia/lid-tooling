@@ -1,0 +1,4 @@
+# LF everywhere, on Windows too: tests compare fixtures byte for byte, and
+# lidc embeds the AGENTS.md template from the checkout it is built from.
+* text=auto eol=lf
+*.bat -text

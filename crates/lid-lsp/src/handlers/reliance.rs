@@ -493,7 +493,7 @@ mod tests {
         let [(uri, range)] = &found[..] else {
             panic!("{found:?}");
         };
-        assert_eq!(uri.to_file_path().unwrap(), f.page());
+        assert_eq!(*uri, Url::from_file_path(f.page()).unwrap());
         assert_eq!(slice(PAGE, *range), "AUTH-10-12");
         assert_eq!(range.start.line, 3);
     }

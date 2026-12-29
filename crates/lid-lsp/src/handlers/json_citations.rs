@@ -76,6 +76,12 @@ impl Fixture {
         Url::from_file_path(self.path(rel)).unwrap()
     }
 
+    /// The path of `uri` in the project.
+    fn rel(&self, uri: &Url) -> String {
+        let root = Url::from_directory_path(&self.root).unwrap();
+        uri.as_str().strip_prefix(root.as_str()).unwrap().to_owned()
+    }
+
     fn evals(&self) -> PathBuf {
         self.path("evals/evals.json")
     }
@@ -116,16 +122,7 @@ fn rename_edits(
         .changes
         .unwrap()
         .into_iter()
-        .map(|(uri, edits)| {
-            let rel = uri
-                .to_file_path()
-                .unwrap()
-                .strip_prefix(&f.root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            (rel, sorted(edits))
-        })
+        .map(|(uri, edits)| (f.rel(&uri), sorted(edits)))
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
@@ -213,18 +210,8 @@ fn references_start_from_an_entry_and_not_from_spec_text_in_strings() {
         true,
     )
     .unwrap();
-    let mut got: Vec<(String, Range)> = locations
-        .iter()
-        .map(|l| {
-            let rel = l.uri.to_file_path().unwrap();
-            let rel = rel
-                .strip_prefix(&f.root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            (rel, l.range)
-        })
-        .collect();
+    let mut got: Vec<(String, Range)> =
+        locations.iter().map(|l| (f.rel(&l.uri), l.range)).collect();
     got.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         got,

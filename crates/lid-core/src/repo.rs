@@ -1348,8 +1348,8 @@ arrows:
                 f.path
                     .strip_prefix(&repo.root)
                     .unwrap_or(&f.path)
-                    .display()
-                    .to_string()
+                    .to_string_lossy()
+                    .replace('\\', "/")
             })
             .collect();
         assert_eq!(files, ["docs/other/ok.md"]);
