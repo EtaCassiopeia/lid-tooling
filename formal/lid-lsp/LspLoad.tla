@@ -14,6 +14,9 @@
    summary. A load reads the disk at one instant. That is safe only because
    every write is followed by a file event, which this module assumes: a
    write that sends none, or whose event the server ignores, is not covered.
+   A write before the client watches the files sends none, so the server
+   reloads once the client does: that is the event, taken late. So is a file
+   event during a discovery, which waits for it; a save does not wait.
    One event is ignored wrongly: that of a baseline which only the load in
    progress names. A reload that moves settings.baseline is followed by
    another, which is that event taken late.

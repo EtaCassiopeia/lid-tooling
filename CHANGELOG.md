@@ -204,6 +204,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   design doc now takes the doc's ending.
 - Navigator: a segment of a schema 1 project offers its design doc whatever the file is called. A doc such as
   `docs/llds/auth.md` was missing from its node unless it was named `<segment>-design.md`.
+- Editors: a change made on disk while `lid-lsp` first loads the project, and test results written while it reloads the
+  settings that name them, are no longer missed.
 - Editors: the finding that `settings.baseline` cannot be read no longer stays when that file is written while the project
   reloads the `index.yaml` that starts to name it.
 - Editors: a file opened before its project loaded, for example before `index.yaml` existed, could stay without

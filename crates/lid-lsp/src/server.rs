@@ -16,9 +16,10 @@
 //! * **`workspace/didChangeWatchedFiles`** — something outside the editor
 //!   (an AI agent, `git checkout`) changed files. Watchers for every file
 //!   a finding can come from are registered in `initialized`
-//!   ([`watcher_globs`]) and on each load ([`evidence_globs`]).
+//!   ([`watcher_globs`]) and on each load ([`evidence_globs`]). Once the
+//!   client watches them, one reload reads what changed before that.
 //!
-//! Both go through one trailing debounce ([`RELOAD_DEBOUNCE`]) with a
+//! All go through one trailing debounce ([`RELOAD_DEBOUNCE`]) with a
 //! generation counter, so a burst of events causes one reload and an older
 //! reload never overwrites a newer one.
 //!
@@ -53,7 +54,7 @@ use lid_core::lost_links::BaseCache;
 use lid_core::settings::EvidenceError;
 use lid_core::store::Document;
 use lid_core::{DocStore, LidError, LidRepo};
-use tokio::sync::{Mutex, OnceCell, RwLock};
+use tokio::sync::{Mutex, OnceCell, RwLock, watch};
 use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::{
     ClientCapabilities, CodeActionKind, CodeActionOptions, CodeActionParams,
@@ -736,6 +737,9 @@ pub struct State {
     /// Bumped by every reload request; a reload only applies its result
     /// while it is still the latest.
     reload_gen: AtomicU64,
+    /// How many discoveries are in progress. A file change waits for them,
+    /// as only a loaded project tells whether it reads the file.
+    discovering: watch::Sender<usize>,
     /// Held while computing and sending diagnostics, so publishes reach the
     /// client in the order their inputs were read. A reload runs alongside
     /// the handlers: without this, its publish of an open buffer, computed
@@ -759,7 +763,7 @@ pub struct State {
     base_cache: Arc<StdMutex<BaseCache>>,
     /// The [`evidence_globs`] registered with the client, so they are
     /// registered again only when they change.
-    evidence_watchers: Arc<Mutex<Vec<WatchGlob>>>,
+    evidence_watchers: Mutex<Vec<WatchGlob>>,
     /// Loads the repo; [`load`] but in tests.
     loader: Loader,
 }
@@ -792,6 +796,23 @@ impl LidServer {
     }
 }
 
+/// One discovery in progress, counted until it is dropped: a request that
+/// the client cancels drops its handler in the middle of one.
+struct Discovering<'a>(&'a watch::Sender<usize>);
+
+impl<'a> Discovering<'a> {
+    fn start(count: &'a watch::Sender<usize>) -> Self {
+        count.send_modify(|count| *count += 1);
+        Self(count)
+    }
+}
+
+impl Drop for Discovering<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
 impl State {
     fn new(client: Client, loader: Loader) -> Self {
         Self {
@@ -809,13 +830,14 @@ impl State {
             live_staleness: RwLock::new(WorkspaceMap::new()),
             workspace_diags: RwLock::new(WorkspaceMap::new()),
             reload_gen: AtomicU64::new(0),
+            discovering: watch::Sender::new(0),
             publish_lock: Mutex::new(()),
             edit_lock: Mutex::new(()),
             last_load_error: Mutex::new(None),
             workspace_root: OnceCell::new(),
             client_root: OnceCell::new(),
             base_cache: Arc::new(StdMutex::new(BaseCache::default())),
-            evidence_watchers: Arc::new(Mutex::new(Vec::new())),
+            evidence_watchers: Mutex::new(Vec::new()),
         }
     }
 
@@ -830,15 +852,16 @@ impl State {
     }
 
     /// Watch what only `repo`'s own files name ([`evidence_globs`]),
-    /// replacing the watchers registered for the previous load. Spawned, like the other client requests: awaiting
-    /// one in a handler blocks the dispatch loop that delivers its answer.
-    fn watch_evidence(&self, repo: &LidRepo, git: Option<&GitDirs>) {
+    /// replacing the watchers registered for the previous load, then reload:
+    /// a change since the load that named them sent no event. Spawned, as a
+    /// handler that waits for the client holds up other requests.
+    fn watch_evidence(self: &Arc<Self>, repo: &LidRepo, git: Option<&GitDirs>) {
         let globs = evidence_globs(repo, git);
         let relative_patterns = self.relative_pattern_support.load(Ordering::Relaxed);
-        let client = self.client.clone();
-        let registered = Arc::clone(&self.evidence_watchers);
+        let state = Arc::clone(self);
         tokio::spawn(async move {
-            let mut registered = registered.lock().await;
+            let client = &state.client;
+            let mut registered = state.evidence_watchers.lock().await;
             if *registered == globs {
                 return;
             }
@@ -867,10 +890,42 @@ impl State {
             };
             // A client that cannot register watchers is not asked again
             // until the globs change.
-            if let Err(e) = client.register_capability(vec![reg]).await {
-                tracing::warn!(error = %e, "could not register the evidence watchers");
-            }
+            let watching = client.register_capability(vec![reg]).await;
             *registered = globs;
+            match watching {
+                Ok(()) => state.schedule_reload(),
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not register the evidence watchers");
+                }
+            }
+        });
+    }
+
+    /// Ask the client to watch the files of any project ([`watcher_globs`]).
+    /// Once it does, and the project's first load is applied, reload: a
+    /// change before that sent no event.
+    fn watch_files(self: &Arc<Self>) {
+        let watchers = watcher_globs()
+            .into_iter()
+            .map(|glob| FileSystemWatcher {
+                glob_pattern: GlobPattern::String(glob),
+                kind: None,
+            })
+            .collect();
+        let opts = DidChangeWatchedFilesRegistrationOptions { watchers };
+        let reg = Registration {
+            id: "lid-file-watcher".to_owned(),
+            method: "workspace/didChangeWatchedFiles".to_owned(),
+            register_options: serde_json::to_value(opts).ok(),
+        };
+        let state = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(e) = state.client.register_capability(vec![reg]).await {
+                tracing::warn!(error = %e, "could not register file watchers");
+                return;
+            }
+            state.discovered().await;
+            state.schedule_reload();
         });
     }
 
@@ -930,6 +985,7 @@ impl State {
     /// meanwhile, that one loads the project, or a new one if it may not
     /// have known the root.
     async fn discover_and_store(self: &Arc<Self>, hint: PathBuf) -> Option<Arc<LidRepo>> {
+        let _discovering = Discovering::start(&self.discovering);
         let generation = self.reload_gen.load(Ordering::SeqCst);
         let loaded = self.load_blocking(hint).await;
         // A reload requested meanwhile, or another discovery that already
@@ -1024,11 +1080,38 @@ impl State {
         arc
     }
 
-    /// Reload after a save, a file change, a superseded discovery or a
-    /// reload that moved the baseline. Debounced in a spawned task, so that
-    /// the caller goes on at once: wait [`RELOAD_DEBOUNCE`], and give up if
-    /// another reload was requested meanwhile, or once loaded if one was
-    /// requested while loading.
+    /// Wait until no discovery is in progress.
+    async fn discovered(&self) {
+        let mut discovering = self.discovering.subscribe();
+        // It fails only once the sender is gone, and `self` holds that.
+        let _ = discovering.wait_for(|count| *count == 0).await;
+    }
+
+    /// Reload after the files `uris` changed on disk, unless the project
+    /// reads none of them. The event does not replace a first load in
+    /// progress: a build that keeps writing could keep it from ever finishing.
+    async fn files_changed(self: &Arc<Self>, uris: Vec<Url>) {
+        self.discovered().await;
+        // JSON and code are watched everywhere, so build output and
+        // dependencies (`target/`, `node_modules/`) send events for files
+        // no load reads.
+        if let Some(repo) = self.repo.read().await.clone() {
+            let unread = tokio::task::spawn_blocking(move || {
+                !uris.is_empty() && uris.iter().all(|uri| is_unread(&repo, uri))
+            })
+            .await;
+            if unread.unwrap_or(false) {
+                return;
+            }
+        }
+        self.schedule_reload();
+    }
+
+    /// Reload after a save, a file change, new watchers, a superseded
+    /// discovery or a reload that moved the baseline. Debounced in a spawned
+    /// task, so that the caller goes on at once: wait [`RELOAD_DEBOUNCE`],
+    /// and give up if another reload was requested meanwhile, or once loaded
+    /// if one was requested while loading.
     fn schedule_reload(self: &Arc<Self>) {
         let generation = self.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let state = Arc::clone(self);
@@ -1671,6 +1754,11 @@ impl LanguageServer for LidServer {
     }
 
     async fn initialized(&self, _: InitializedParams) {
+        // Watch the files before they are read, or a change made while the
+        // project loads would go unnoticed.
+        let discovering = Discovering::start(&self.discovering);
+        self.watch_files();
+
         // Load the repo now, so the problem list fills before any file is
         // opened. A request may already have loaded it.
         if let Some(root) = self.workspace_root.get().cloned()
@@ -1678,43 +1766,15 @@ impl LanguageServer for LidServer {
         {
             self.discover_and_store(root).await;
         }
+        drop(discovering);
 
         tracing::info!("client connected, server is ready");
-
-        // Spawn all client calls in a background task so the handler
-        // returns immediately. `register_capability` sends a server→client
-        // REQUEST and then awaits the response on stdin. Awaiting it inline
-        // in the tower-lsp dispatch loop deadlocks: the loop can't process
-        // the response because it's blocked waiting for the handler to return.
-        let client = self.client.clone();
-        tokio::spawn(async move {
-            client
-                .log_message(
-                    MessageType::INFO,
-                    format!("lid-lsp {} ready", env!("CARGO_PKG_VERSION")),
-                )
-                .await;
-
-            let watchers = watcher_globs()
-                .into_iter()
-                .map(|glob| FileSystemWatcher {
-                    glob_pattern: GlobPattern::String(glob),
-                    kind: None,
-                })
-                .collect::<Vec<_>>();
-
-            let opts = DidChangeWatchedFilesRegistrationOptions { watchers };
-            if let Ok(opts_value) = serde_json::to_value(opts) {
-                let reg = Registration {
-                    id: "lid-file-watcher".to_owned(),
-                    method: "workspace/didChangeWatchedFiles".to_owned(),
-                    register_options: Some(opts_value),
-                };
-                if let Err(e) = client.register_capability(vec![reg]).await {
-                    tracing::warn!(error = %e, "could not register file watchers");
-                }
-            }
-        });
+        self.client
+            .log_message(
+                MessageType::INFO,
+                format!("lid-lsp {} ready", env!("CARGO_PKG_VERSION")),
+            )
+            .await;
     }
 
     // ── Text document lifecycle ─────────────────────────────────────────────
@@ -1788,20 +1848,15 @@ impl LanguageServer for LidServer {
             .filter_map(|e| e.uri.to_file_path().ok())
             .collect();
         tracing::debug!(?paths, "did_change_watched_files");
-        // JSON and code are watched everywhere, so build output and
-        // dependencies (`target/`, `node_modules/`) send events for files
-        // no load reads.
-        if let Some(repo) = self.repo.read().await.clone() {
-            let uris: Vec<Url> = params.changes.into_iter().map(|e| e.uri).collect();
-            let unread = tokio::task::spawn_blocking(move || {
-                !uris.is_empty() && uris.iter().all(|uri| is_unread(&repo, uri))
-            })
-            .await;
-            if unread.unwrap_or(false) {
-                return;
-            }
+        let uris: Vec<Url> = params.changes.into_iter().map(|e| e.uri).collect();
+        if *self.discovering.borrow() == 0 {
+            self.files_changed(uris).await;
+        } else {
+            // tower-lsp runs only four handlers at once: events that wait
+            // for the first load must not take them all.
+            let state = Arc::clone(self);
+            tokio::spawn(async move { state.files_changed(uris).await });
         }
-        self.schedule_reload();
     }
 
     async fn execute_command(
@@ -4753,8 +4808,8 @@ mod tests {
 
     /// A change on disk during the first load sends no event unless the
     /// files are watched by then.
+    // @spec XS-021
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "gap #306"]
     async fn the_files_are_watched_while_the_first_load_runs() {
         use futures::StreamExt;
         let (_dir, root) = stamped_project();
@@ -4790,5 +4845,239 @@ mod tests {
         first_load.await.unwrap().unwrap();
         assert!(eventually(async || watching.load(Ordering::SeqCst)).await);
         assert!(early, "not watched until the first load was done");
+    }
+
+    /// Files that change on disk around the first load, and a client that
+    /// answers the requests to watch them.
+    mod startup {
+        use std::collections::HashMap;
+
+        use futures::{SinkExt, StreamExt};
+        use tower::Service;
+        use tower_lsp::jsonrpc::{self, Request, Response};
+        use tower_lsp::lsp_types::{FileChangeType, FileEvent};
+
+        use super::*;
+
+        /// How often each project was loaded.
+        static LOADS: StdMutex<Option<HashMap<PathBuf, usize>>> = StdMutex::new(None);
+
+        fn loads(root: &Path) -> usize {
+            let loads = LOADS.lock().unwrap();
+            loads
+                .as_ref()
+                .map_or(0, |l| l.get(root).copied().unwrap_or(0))
+        }
+
+        /// [`load`], once the project has no file named `hold`. After its
+        /// first load a file named `next-specs` replaces its spec file.
+        fn held_load(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+            let root = std::fs::canonicalize(start).unwrap();
+            let first = {
+                let mut loads = LOADS.lock().unwrap();
+                let count = loads
+                    .get_or_insert_default()
+                    .entry(root.clone())
+                    .or_default();
+                *count += 1;
+                *count == 1
+            };
+            for _ in 0..10_000 {
+                if !root.join("hold").exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let loaded = load(start, base_cache);
+            if first && root.join("next-specs").exists() {
+                let specs = root.join("docs/intent/auth/auth-specs.md");
+                std::fs::rename(root.join("next-specs"), specs).unwrap();
+            }
+            loaded
+        }
+
+        struct Client {
+            service: tower_lsp::LspService<LidServer>,
+            state: Arc<State>,
+            /// `initialized`, which loads the project.
+            first_load: tokio::task::JoinHandle<()>,
+        }
+
+        impl Client {
+            /// Start the server on `root` for a client that `accepts` the
+            /// requests to watch files, or answers them with an error.
+            async fn start(root: &Path, accepts: bool) -> Self {
+                let (mut service, socket) =
+                    tower_lsp::LspService::new(|client| LidServer::with_loader(client, held_load));
+                let state = Arc::clone(&service.inner().state);
+                let (mut requests, mut answers) = socket.split();
+                tokio::spawn(async move {
+                    while let Some(request) = requests.next().await {
+                        let Some(id) = request.id().cloned() else {
+                            continue;
+                        };
+                        let answer = if accepts {
+                            Response::from_ok(id, serde_json::Value::Null)
+                        } else {
+                            Response::from_error(id, jsonrpc::Error::method_not_found())
+                        };
+                        answers.send(answer).await.unwrap();
+                    }
+                });
+                let uri = Url::from_file_path(root).unwrap();
+                let initialize = Request::build("initialize")
+                    .params(serde_json::json!({"capabilities": {}, "rootUri": uri}))
+                    .id(1);
+                service.call(initialize.finish()).await.unwrap();
+                let initialized = Request::build("initialized").params(serde_json::json!({}));
+                let first_load = service.call(initialized.finish());
+                Self {
+                    first_load: tokio::spawn(async move {
+                        first_load.await.unwrap();
+                    }),
+                    service,
+                    state,
+                }
+            }
+
+            /// Report `path` as changed. The handler must not wait for a load.
+            async fn changed(&self, path: PathBuf) {
+                changed(&self.service, path).await;
+            }
+        }
+
+        async fn changed(service: &tower_lsp::LspService<LidServer>, path: PathBuf) {
+            let event = FileEvent {
+                uri: Url::from_file_path(path).unwrap(),
+                typ: FileChangeType::CHANGED,
+            };
+            let handled = service
+                .inner()
+                .did_change_watched_files(DidChangeWatchedFilesParams {
+                    changes: vec![event],
+                });
+            tokio::time::timeout(Duration::from_secs(5), handled)
+                .await
+                .unwrap();
+        }
+
+        /// Whether the project is loaded `count` times and then no more.
+        async fn loaded_times(root: &Path, count: usize) -> bool {
+            let reached = eventually(async || loads(root) >= count).await;
+            tokio::time::sleep(RELOAD_DEBOUNCE * 2).await;
+            reached && loads(root) == count
+        }
+
+        fn ignore_target(root: &Path) {
+            // `.gitignore` applies only inside a git repository.
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        }
+
+        // @spec XS-021
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_change_the_first_load_missed_is_read_once_the_files_are_watched() {
+            let (_dir, root) = stamped_project();
+            let specs = "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n\
+                         - [x] **AUTH-002**: The system shall log out.\n";
+            std::fs::write(root.join("next-specs"), specs).unwrap();
+            let client = Client::start(&root, true).await;
+
+            let read = eventually(async || {
+                let published = client.state.workspace_diags.read().await;
+                let mut findings = published.values().flatten();
+                findings.any(|f| f.diagnostic.message.contains("AUTH-002"))
+            })
+            .await;
+            assert!(read, "the change was never read");
+            assert!(loaded_times(&root, 2).await, "{}", loads(&root));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_client_that_cannot_watch_files_gets_the_project_from_one_load() {
+            let (_dir, root) = stamped_project();
+            let client = Client::start(&root, false).await;
+            client.first_load.await.unwrap();
+            assert!(client.state.repo.read().await.is_some());
+            assert!(loaded_times(&root, 1).await, "{}", loads(&root));
+        }
+
+        // @spec XS-021
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_change_during_the_first_load_reloads_the_project_after_it() {
+            let (_dir, root) = stamped_project();
+            ignore_target(&root);
+            std::fs::write(root.join("hold"), "").unwrap();
+            let client = Client::start(&root, false).await;
+            let loading = eventually(async || loads(&root) == 1).await;
+            client.changed(root.join("target/x.json")).await;
+            client.changed(root.join("tests/a.rs")).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let requested = client.state.reload_gen.load(Ordering::SeqCst);
+            std::fs::remove_file(root.join("hold")).unwrap();
+            client.first_load.await.unwrap();
+
+            assert!(loading);
+            assert_eq!(requested, 0, "the first load was superseded");
+            assert!(client.state.repo.read().await.is_some());
+            assert!(loaded_times(&root, 2).await, "{}", loads(&root));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn build_output_during_the_first_load_reloads_nothing() {
+            let (_dir, root) = stamped_project();
+            ignore_target(&root);
+            std::fs::write(root.join("hold"), "").unwrap();
+            let client = Client::start(&root, false).await;
+            let loading = eventually(async || loads(&root) == 1).await;
+            client.changed(root.join("target/x.json")).await;
+            std::fs::remove_file(root.join("hold")).unwrap();
+            client.first_load.await.unwrap();
+
+            assert!(loading);
+            assert!(client.state.repo.read().await.is_some());
+            assert!(loaded_times(&root, 1).await, "{}", loads(&root));
+        }
+
+        /// A report written after the load that names it, but before the
+        /// client watches it, sends no event.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn newly_watched_results_are_read_once_more() {
+            let (_dir, root) = stamped_project();
+            let client = Client::start(&root, true).await;
+            client.first_load.await.unwrap();
+            assert!(loaded_times(&root, 2).await, "{}", loads(&root));
+
+            let index = root.join("docs/arrows/index.yaml");
+            let text = std::fs::read_to_string(&index).unwrap();
+            let settings = "settings:\n  results: [target/surefire/*.xml]\n";
+            std::fs::write(&index, format!("{text}{settings}")).unwrap();
+            reload_at_once(&client.state).await;
+            assert!(loaded_times(&root, 4).await, "{}", loads(&root));
+
+            reload_at_once(&client.state).await;
+            assert!(loaded_times(&root, 5).await, "{}", loads(&root));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_change_after_a_cancelled_discovery_loads_the_project() {
+            let (_dir, root) = stamped_project();
+            std::fs::write(root.join("hold"), "").unwrap();
+            let (service, state) = state_with(held_load);
+            state.workspace_root.set(root.clone()).unwrap();
+            let discovery = tokio::spawn({
+                let (state, root) = (Arc::clone(&state), root.clone());
+                async move { state.discover_and_store(root).await }
+            });
+            let loading = eventually(async || loads(&root) == 1).await;
+            discovery.abort();
+            let cancelled = discovery.await.is_err_and(|e| e.is_cancelled());
+            std::fs::remove_file(root.join("hold")).unwrap();
+
+            assert!(loading && cancelled);
+            changed(&service, root.join("tests/a.rs")).await;
+            let loaded = eventually(async || state.repo.read().await.is_some()).await;
+            assert!(loaded, "the change was never read");
+        }
     }
 }
