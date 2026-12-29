@@ -474,11 +474,14 @@ fn is_unread(repo: &LidRepo, uri: &Url) -> bool {
     };
     let path = handlers::files::resolved(&path);
     (lid_core::parse::source::is_json(&path) || has_code_extension(&path))
-        && repo
-            .settings()
-            .baseline
-            .is_none_or(|b| repo.root.join(b) != path)
+        && baseline_path(repo).is_none_or(|baseline| baseline != path)
         && !lid_core::parse::source::would_scan(&repo.root, &path)
+}
+
+/// The file `settings.baseline` names.
+fn baseline_path(repo: &LidRepo) -> Option<PathBuf> {
+    let baseline = repo.settings().baseline?;
+    Some(repo.root.join(baseline))
 }
 
 /// Whether `path` has an extension `lid-core` counts as code.
@@ -1021,10 +1024,11 @@ impl State {
         arc
     }
 
-    /// Reload after a save, a file change or a superseded discovery,
-    /// debounced in a spawned task so that the caller goes on at once: wait
-    /// [`RELOAD_DEBOUNCE`], and give up if another reload was requested
-    /// meanwhile, or once loaded if one was requested while loading.
+    /// Reload after a save, a file change, a superseded discovery or a
+    /// reload that moved the baseline. Debounced in a spawned task, so that
+    /// the caller goes on at once: wait [`RELOAD_DEBOUNCE`], and give up if
+    /// another reload was requested meanwhile, or once loaded if one was
+    /// requested while loading.
     fn schedule_reload(self: &Arc<Self>) {
         let generation = self.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let state = Arc::clone(self);
@@ -1032,7 +1036,7 @@ impl State {
     }
 
     /// The reload requested as `generation` by [`State::schedule_reload`].
-    async fn reload(&self, generation: u64) {
+    async fn reload(self: &Arc<Self>, generation: u64) {
         let current = || self.reload_gen.load(Ordering::SeqCst) == generation;
         tokio::time::sleep(RELOAD_DEBOUNCE).await;
         if !current() {
@@ -1045,7 +1049,7 @@ impl State {
     /// newer reload was requested, or a discovery found the project,
     /// meanwhile. That discovery read the disk after the change that asked
     /// for this reload, or it would have been superseded itself.
-    async fn reload_now(&self, generation: u64) -> Reload {
+    async fn reload_now(self: &Arc<Self>, generation: u64) -> Reload {
         let known = self.repo_root.get();
         let current = || {
             self.reload_gen.load(Ordering::SeqCst) == generation
@@ -1085,7 +1089,14 @@ impl State {
                 tracing::info!(root = %lid_core::path::plain(&repo.root).display(), "LID repo reloaded");
                 *self.last_load_error.lock().await = None;
                 self.watch_evidence(&repo, git.as_ref());
-                self.store_repo(repo).await;
+                let replaced = self.repo.read().await.clone();
+                let repo = self.store_repo(repo).await;
+                // Until now events were judged by the replaced snapshot, and
+                // `is_unread` dropped one for a baseline it does not name.
+                // This load may have read the disk before that write.
+                if replaced.is_some_and(|old| baseline_path(&old) != baseline_path(&repo)) {
+                    self.schedule_reload();
+                }
                 let summary = self.summarize(&map);
                 self.publish_workspace_locked(map, false, summary).await;
                 self.send_graph_changed().await;
@@ -4626,8 +4637,8 @@ mod tests {
 
     /// The event is judged by the stored snapshot, whose settings do not
     /// name the baseline yet.
+    // @spec XS-020
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "gap #305"]
     async fn a_baseline_written_while_the_reload_that_names_it_waits_is_read() {
         use tower_lsp::lsp_types::{DidChangeWatchedFilesParams, FileChangeType, FileEvent};
         let (_dir, root) = stamped_project();
@@ -4667,6 +4678,68 @@ mod tests {
         let applied =
             eventually(async || !state.workspace_diags.read().await.contains_key(&index)).await;
         assert!(applied, "the reload was not applied");
+        // It names the same baseline, so it requested no other.
+        let requested = state.reload_gen.load(Ordering::SeqCst);
+        assert_eq!(requested, generation + 1);
+    }
+
+    /// Reload `state` at once; the generations requested by then.
+    async fn reload_at_once(state: &Arc<State>) -> u64 {
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_eq!(state.reload_now(generation).await, Reload::Applied);
+        state.reload_gen.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn a_reload_requests_another_only_when_the_baseline_moved() {
+        let (_dir, root) = stamped_project();
+        let index = root.join("docs/arrows/index.yaml");
+        let text = std::fs::read_to_string(&index).unwrap();
+        let named = |name: &str| format!("{text}settings:\n  baseline: {name}\n");
+        std::fs::write(&index, named("a.json")).unwrap();
+        let (_service, state) = state_with(load);
+        // Replaces no snapshot, so no event was judged by an older baseline.
+        state.workspace_root.set(root).unwrap();
+        assert_eq!(reload_at_once(&state).await, 1);
+
+        assert_eq!(reload_at_once(&state).await, 2);
+
+        std::fs::write(&index, "schema_version: 2\narrows: [\n").unwrap();
+        assert_eq!(reload_at_once(&state).await, 3);
+
+        // The snapshot from before the failed load judged the events.
+        std::fs::write(&index, named("b.json")).unwrap();
+        assert_eq!(reload_at_once(&state).await, 5);
+    }
+
+    #[tokio::test]
+    async fn build_output_written_during_a_reload_does_not_restart_it() {
+        use tower_lsp::lsp_types::{DidChangeWatchedFilesParams, FileChangeType, FileEvent};
+        let (_dir, root) = stamped_project();
+        // `.gitignore` applies only inside a git repository.
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        let (service, state) = state_with(load);
+        assert!(state.discover_and_store(root.clone()).await.is_some());
+
+        let publishing = state.publish_lock.lock().await;
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let reload = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { state.reload_now(generation).await }
+        });
+        service
+            .inner()
+            .did_change_watched_files(DidChangeWatchedFilesParams {
+                changes: vec![FileEvent {
+                    uri: Url::from_file_path(root.join("target/x.json")).unwrap(),
+                    typ: FileChangeType::CREATED,
+                }],
+            })
+            .await;
+        assert_eq!(state.reload_gen.load(Ordering::SeqCst), generation);
+        drop(publishing);
+        assert_eq!(reload.await.unwrap(), Reload::Applied);
     }
 
     static RELEASE_STARTUP_LOAD: AtomicBool = AtomicBool::new(false);
