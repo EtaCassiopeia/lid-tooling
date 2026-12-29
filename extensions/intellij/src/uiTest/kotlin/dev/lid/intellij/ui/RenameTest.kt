@@ -56,6 +56,35 @@ class RenameTest {
         }
         // LSP4IJ drops the failure of a rename it cannot apply, and the future
         // of the answer once the file closes. Keep it for the report.
+        function note(what, stack) {
+            var log = java.lang.System.getProperties().get('lid.documentLog');
+            var d = java.lang.System.getProperties().get('lid.document');
+            var line = java.lang.System.currentTimeMillis() + ' ' + what + ' stamp=' + d.getModificationStamp()
+                + ' sequence=' + d.getModificationSequence()
+                + ' unsaved=' + com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().isDocumentUnsaved(d);
+            if (stack) {
+                var st = java.lang.Thread.currentThread().getStackTrace(); var f = [];
+                for (var i = 0; i < st.length; i++) {
+                    var n = String(st[i]);
+                    if (!/mozilla|remoterobot|reflect|jdk.internal/.test(n)) { f.push(n); }
+                }
+                line += '\n        at ' + f.slice(0, 45).join('\n        at ');
+            }
+            log.add(line);
+        }
+        function watchDocument() {
+            var d = editor().getDocument();
+            java.lang.System.getProperties().put('lid.document', d);
+            java.lang.System.getProperties().put('lid.documentLog', new java.util.concurrent.CopyOnWriteArrayList());
+            note('before OK', false);
+            d.addDocumentListener(new com.intellij.openapi.editor.event.DocumentListener({
+                beforeDocumentChange: function (e) { note('before change', false); },
+                documentChanged: function (e) {
+                    note('changed at ' + e.getOffset() + ' [' + String(e.getOldFragment()).substring(0, 60) + '] -> ['
+                        + String(e.getNewFragment()).substring(0, 60) + '] whole=' + e.isWholeTextReplaced(), true);
+                },
+            }));
+        }
         function keepRenameAnswer() {
             var file = com.intellij.psi.PsiDocumentManager.getInstance(project).getPsiFile(editor().getDocument());
             var support = lsp4ij('LSPFileSupport')
@@ -147,7 +176,8 @@ class RenameTest {
             var dw = renameDialog();
             inDialog(dw, function () { nameField(dw.getContentPane()).setText(${Ide.jsString(newName)}); }, true);
             java.lang.System.getProperties().remove('lid.renameAnswer');
-            inDialog(dw, function () { dw.clickDefaultButton(); keepRenameAnswer(); }, false);
+            inDialog(dw, function () { watchDocument(); }, true);
+            inDialog(dw, function () { note('OK', false); dw.clickDefaultButton(); keepRenameAnswer(); note('after OK', false); }, false);
             'ok';
             """.trimIndent(),
             edt = false,
@@ -171,11 +201,16 @@ class RenameTest {
         } catch (e: AssertionError) {
             throw AssertionError(renameReport(placeholder, newName, appeared), e)
         }
-        outcomes += "$newName: ${renameAnswer()}"
+        outcomes += "$newName: ${renameAnswer()}\n${documentLog()}"
         return placeholder
     }
 
     private val outcomes = mutableListOf<String>()
+
+    private fun documentLog(): String = js(
+        "$dialog\nnote('report', false); java.lang.String.join('\\n', java.lang.System.getProperties().get('lid.documentLog'));",
+        edt = false,
+    )
 
     /** Temporary: apply the kept answer again, and show what is thrown. */
     private fun applyAgain(): String = js(
@@ -260,6 +295,7 @@ class RenameTest {
             |files with $newName: ${filesContaining(newName)}
             |unsaved documents: ${Ide.unsavedDocuments()}
             |lid-lsp traffic: $lspLog
+            |document: ${runCatching { documentLog() }.getOrElse { it.message }}
             |applied again: ${runCatching { applyAgain() }.getOrElse { it.message }}
             |shown while waiting:
             |${appeared.joinToString("\n")}
