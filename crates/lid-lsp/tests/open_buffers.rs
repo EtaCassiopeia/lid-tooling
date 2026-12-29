@@ -109,11 +109,17 @@ struct Session {
     stdin: ChildStdin,
     rx: Receiver<Value>,
     next_id: u64,
+    /// Code lens refreshes seen while waiting for answers.
+    refreshes: usize,
 }
 
 impl Session {
     /// A server on the workspace at `root`, as the client spells it.
     fn start(root: &Path) -> Self {
+        Self::start_with(root, &json!({}))
+    }
+
+    fn start_with(root: &Path, capabilities: &Value) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lid-lsp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -135,10 +141,11 @@ impl Session {
             stdin,
             rx,
             next_id: 0,
+            refreshes: 0,
         };
         s.request(
             "initialize",
-            &json!({"capabilities": {}, "rootUri": uri(root)}),
+            &json!({"capabilities": capabilities, "rootUri": uri(root)}),
         );
         s.send(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
         s
@@ -159,6 +166,9 @@ impl Session {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let msg = self.rx.recv_timeout(left).expect(method);
+            if msg["method"] == "workspace/codeLens/refresh" {
+                self.refreshes += 1;
+            }
             if msg["id"] == id && msg.get("method").is_none() {
                 assert!(msg.get("error").is_none(), "{method}: {msg}");
                 return msg["result"].clone();
@@ -233,6 +243,22 @@ impl Session {
             "textDocument/definition",
             &json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 12}}),
         )
+    }
+
+    /// Name, URI and line of each spec that matches `query`.
+    fn symbols(&mut self, query: &str) -> Vec<(String, String, u64)> {
+        self.request("workspace/symbol", &json!({"query": query}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["name"].as_str().unwrap().to_owned(),
+                    s["location"]["uri"].as_str().unwrap().to_owned(),
+                    s["location"]["range"]["start"]["line"].as_u64().unwrap(),
+                )
+            })
+            .collect()
     }
 
     /// The quick fixes for the undefined AUTH-009 cited on line 0 of `uri`:
@@ -625,22 +651,6 @@ mod symlinked {
     }
 
     impl Session {
-        /// Name, URI and line of each spec that matches `query`.
-        fn symbols(&mut self, query: &str) -> Vec<(String, String, u64)> {
-            self.request("workspace/symbol", &json!({"query": query}))
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|s| {
-                    (
-                        s["name"].as_str().unwrap().to_owned(),
-                        s["location"]["uri"].as_str().unwrap().to_owned(),
-                        s["location"]["range"]["start"]["line"].as_u64().unwrap(),
-                    )
-                })
-                .collect()
-        }
-
         /// The URIs the first code lens of `uri` opens.
         fn lens_uris(&mut self, uri: &str) -> Vec<String> {
             let lenses = self.request(
@@ -851,5 +861,362 @@ mod symlinked {
         s.open(&source, SOURCE);
         assert_ne!(s.definition(&source, 0), Value::Null);
         assert_eq!(s.symbols("").len(), 1);
+    }
+}
+
+/// Symbols, hover and code lens lists give the lines of the open buffers.
+mod current_lines {
+    use super::*;
+
+    const TEST_PATH: &str = "tests/b_test.rs";
+    const TEST: &str = "fn b() {}\n// @spec AUTH-001\n";
+
+    impl Session {
+        fn change(&mut self, uri: &str, text: &str) {
+            self.send(
+                &json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params":
+                {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": text}]}}),
+            );
+        }
+
+        fn close(&mut self, uri: &str) {
+            self.send(
+                &json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params":
+                {"textDocument": {"uri": uri}}}),
+            );
+        }
+
+        /// The hover text for the ID at `(line, 12)` of `uri`, with `/` in paths.
+        fn hover(&mut self, uri: &str, line: u32) -> Option<String> {
+            let hover = self.request(
+                "textDocument/hover",
+                &json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 12}}),
+            );
+            Some(hover["contents"]["value"].as_str()?.replace('\\', "/"))
+        }
+
+        /// The title of code lens `n` of `uri`, and the URI and line of each
+        /// place it opens.
+        fn lens(&mut self, uri: &str, n: usize) -> (String, Vec<(String, u64)>) {
+            let lenses = self.request(
+                "textDocument/codeLens",
+                &json!({"textDocument": {"uri": uri}}),
+            );
+            let command = &lenses[n]["command"];
+            let places = command["arguments"][2].as_array().unwrap();
+            (
+                command["title"].as_str().unwrap().to_owned(),
+                places
+                    .iter()
+                    .map(|l| {
+                        (
+                            l["uri"].as_str().unwrap().to_owned(),
+                            l["range"]["start"]["line"].as_u64().unwrap(),
+                        )
+                    })
+                    .collect(),
+            )
+        }
+
+        /// Waits until `n` code lens refreshes have arrived, and no more.
+        fn wait_refreshes(&mut self, n: usize) {
+            let deadline = Instant::now() + TIMEOUT;
+            while self.refreshes < n {
+                assert!(Instant::now() < deadline, "{} refreshes", self.refreshes);
+                self.request("lid/graph", &json!({}));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Refreshes are sent from a task of their own.
+            std::thread::sleep(Duration::from_millis(50));
+            self.request("lid/graph", &json!({}));
+            assert_eq!(self.refreshes, n);
+        }
+    }
+
+    /// A project whose spec is cited in a source file and in a test, and a
+    /// server that has loaded it for a client with lens refresh.
+    fn loaded() -> (tempfile::TempDir, PathBuf, Session) {
+        let (dir, root) = temp();
+        project(&root);
+        write(&root, TEST_PATH, TEST);
+        let mut s = Session::start_with(&root, &lens_refresh());
+        s.request("lid/graph", &json!({}));
+        (dir, root, s)
+    }
+
+    /// The capabilities of a client with lens refresh.
+    fn lens_refresh() -> Value {
+        json!({"workspace": {"codeLens": {"refreshSupport": true}}})
+    }
+
+    fn places(found: &[(&str, u64)]) -> Vec<(String, u64)> {
+        found.iter().map(|(u, l)| ((*u).to_owned(), *l)).collect()
+    }
+
+    // @spec CORE-061
+    #[test]
+    fn symbols_list_the_specs_of_open_buffers() {
+        let (_dir, root) = temp();
+        project(&root);
+        write(
+            &root,
+            "docs/intent/login/login-specs.md",
+            "- [ ] **LOGIN-001**: a.\n",
+        );
+        let mut s = Session::start(&root);
+        s.request("lid/graph", &json!({}));
+        let specs = uri(&root.join(SPECS_PATH));
+        let login = (
+            "LOGIN-001".to_owned(),
+            uri(&root.join("docs/intent/login/login-specs.md")),
+            0,
+        );
+        let auth = |id: &str, line| (id.to_owned(), specs.clone(), line);
+
+        s.open(&specs, &unsaved(SPECS));
+        assert_eq!(s.symbols(""), [auth("AUTH-001", 1), login.clone()]);
+        s.change(&specs, "\n- [ ] **AUTH-002**: b.\n");
+        assert_eq!(s.symbols(""), [auth("AUTH-002", 1), login.clone()]);
+        assert_eq!(s.symbols("AUTH-001"), []);
+        s.close(&specs);
+        assert_eq!(s.symbols(""), [auth("AUTH-001", 0), login]);
+    }
+
+    // @spec CORE-061
+    #[test]
+    fn hover_on_a_citation_shows_the_spec_as_it_is_in_the_buffer() {
+        let (_dir, root, mut s) = loaded();
+        let (specs, source) = (uri(&root.join(SPECS_PATH)), uri(&root.join(SOURCE_PATH)));
+        s.open(&source, SOURCE);
+        s.open(&specs, "\n- [x] **AUTH-001**: sign in.\n");
+        assert_eq!(
+            s.hover(&source, 0).unwrap(),
+            "**`AUTH-001`** — `[x]` implemented\n\n> sign in.\n\nDefined at `docs/intent/auth/auth-specs.md:2`"
+        );
+        s.change(&specs, "\n");
+        assert_eq!(s.hover(&source, 0), None);
+        s.close(&specs);
+        assert_eq!(
+            s.hover(&source, 0).unwrap(),
+            "**`AUTH-001`** — `[ ]` open\n\n> log in.\n\nDefined at `docs/intent/auth/auth-specs.md:1`"
+        );
+    }
+
+    // @spec CORE-061
+    #[test]
+    fn hover_shows_the_first_loaded_definition_that_is_still_there() {
+        const FIRST: &str = "docs/intent/a/a-specs.md";
+        const LAST: &str = "docs/intent/z/z-specs.md";
+        let (_dir, root) = temp();
+        project(&root);
+        write(&root, FIRST, "- [ ] **OTHER-001**: other.\n");
+        write(&root, LAST, "- [ ] **AUTH-001**: again.\n");
+        let at = |rel: &str| uri(&root.join(rel));
+        let mut s = Session::start(&root);
+        s.request("lid/graph", &json!({}));
+        s.open(&at(SOURCE_PATH), SOURCE);
+        // Not a file that defined it at the last load.
+        s.open(&at(FIRST), "- [ ] **AUTH-001**: new.\n");
+        let hover = s.hover(&at(SOURCE_PATH), 0).unwrap();
+        assert!(hover.contains("> log in."), "{hover}");
+        s.open(&at(SPECS_PATH), "\n");
+        let hover = s.hover(&at(SOURCE_PATH), 0).unwrap();
+        assert!(hover.contains("> again."), "{hover}");
+    }
+
+    // @spec CORE-061
+    #[test]
+    fn opening_an_unchanged_spec_file_lists_the_same_symbols() {
+        let (_dir, root) = temp();
+        project(&root);
+        let text = format!("---\n- [ ] **AUTH-009**: in the frontmatter.\n---\n{SPECS}");
+        write(&root, SPECS_PATH, &text);
+        let specs = uri(&root.join(SPECS_PATH));
+        let mut s = Session::start(&root);
+        s.request("lid/graph", &json!({}));
+        let closed = s.symbols("");
+        assert_eq!(closed, [("AUTH-001".to_owned(), specs.clone(), 3)]);
+        s.open(&specs, &text);
+        assert_eq!(s.symbols(""), closed);
+    }
+
+    // @spec CORE-062
+    #[cfg(unix)]
+    #[test]
+    fn lenses_are_refreshed_when_another_buffer_of_a_file_takes_over() {
+        let (_dir, root) = temp();
+        project(&root);
+        link(&root, SOURCE_PATH, "linked/a.rs");
+        let at = |rel: &str| uri(&root.join(rel));
+        let (specs, source, linked) = (at(SPECS_PATH), at(SOURCE_PATH), at("linked/a.rs"));
+        let mut s = Session::start_with(&root, &lens_refresh());
+        s.request("lid/graph", &json!({}));
+        s.open(&specs, SPECS);
+        s.open(&linked, &unsaved(SOURCE));
+        s.wait_refreshes(1);
+        assert_eq!(s.lens(&specs, 0).1, places(&[(&linked, 1)]));
+        // Its text is the loaded one, but not the one the lens was made from.
+        s.open(&source, SOURCE);
+        s.wait_refreshes(2);
+        assert_eq!(s.lens(&specs, 0).1, places(&[(&source, 0)]));
+        s.close(&source);
+        s.wait_refreshes(3);
+        assert_eq!(s.lens(&specs, 0).1, places(&[(&linked, 1)]));
+    }
+
+    // @spec CORE-061
+    #[test]
+    fn hover_on_a_spec_lists_citations_on_their_current_lines() {
+        let (_dir, root, mut s) = loaded();
+        let (specs, source) = (uri(&root.join(SPECS_PATH)), uri(&root.join(SOURCE_PATH)));
+        s.open(&specs, SPECS);
+        s.open(&source, &unsaved(&unsaved(SOURCE)));
+        let cited = |s: &mut Session| {
+            let text = s.hover(&specs, 0).unwrap();
+            text.split_once("\n\nCited in ").unwrap().1.to_owned()
+        };
+        assert_eq!(
+            cited(&mut s),
+            "2 places:\n- `src/a.rs:3`\n- `tests/b_test.rs:2`"
+        );
+        s.change(&source, "\n");
+        assert_eq!(cited(&mut s), "1 place:\n- `tests/b_test.rs:2`");
+        s.close(&source);
+        assert_eq!(
+            cited(&mut s),
+            "2 places:\n- `src/a.rs:1`\n- `tests/b_test.rs:2`"
+        );
+    }
+
+    // @spec CORE-061, CORE-062
+    #[test]
+    fn a_lens_follows_the_citations_and_is_refreshed_when_they_move() {
+        let (_dir, root, mut s) = loaded();
+        let at = |rel: &str| uri(&root.join(rel));
+        let (specs, source, test) = (at(SPECS_PATH), at(SOURCE_PATH), at(TEST_PATH));
+        let on_disk = (
+            "2 citations · 1 test".to_owned(),
+            places(&[(&source, 0), (&test, 1)]),
+        );
+        s.open(&specs, SPECS);
+        assert_eq!(s.lens(&specs, 0), on_disk);
+
+        // Neither changes where the file cites the spec.
+        s.open(&source, SOURCE);
+        s.change(&source, &format!("{SOURCE}fn a() {{}}\n"));
+        s.wait_refreshes(0);
+
+        s.change(&source, &unsaved(&unsaved(SOURCE)));
+        s.wait_refreshes(1);
+        assert_eq!(
+            s.lens(&specs, 0),
+            (
+                "2 citations · 1 test".to_owned(),
+                places(&[(&source, 2), (&test, 1)])
+            )
+        );
+        s.change(&source, "\n");
+        s.wait_refreshes(2);
+        assert_eq!(
+            s.lens(&specs, 0),
+            ("1 citation · 1 test".to_owned(), places(&[(&test, 1)]))
+        );
+        s.close(&source);
+        s.wait_refreshes(3);
+        assert_eq!(s.lens(&specs, 0), on_disk);
+    }
+
+    // @spec CORE-062
+    #[test]
+    fn opening_a_file_with_unsaved_lines_refreshes_the_lenses() {
+        let (_dir, root, mut s) = loaded();
+        let source = uri(&root.join(SOURCE_PATH));
+        // An old revision open in a diff is not the file.
+        s.open(&source.replacen("file:", "git:", 1), &unsaved(SOURCE));
+        s.wait_refreshes(0);
+        s.open(&source, &unsaved(SOURCE));
+        s.wait_refreshes(1);
+        // The same line cites another spec.
+        s.change(&source, &unsaved("// @spec AUTH-002\n"));
+        s.wait_refreshes(2);
+    }
+
+    // @spec CORE-062
+    #[test]
+    fn a_client_without_lens_refresh_is_not_asked() {
+        let (_dir, root) = temp();
+        project(&root);
+        let mut s = Session::start(&root);
+        s.request("lid/graph", &json!({}));
+        let (specs, source) = (uri(&root.join(SPECS_PATH)), uri(&root.join(SOURCE_PATH)));
+        s.open(&source, &unsaved(SOURCE));
+        s.open(&specs, SPECS);
+        assert_eq!(s.lens(&specs, 0).1, places(&[(&source, 1)]));
+        s.wait_refreshes(0);
+    }
+
+    // @spec CORE-061
+    #[test]
+    fn two_citations_on_one_line_of_a_buffer_count_as_two() {
+        let (_dir, root) = temp();
+        project(&root);
+        let twice = "// @spec AUTH-001, AUTH-001\n";
+        write(&root, TEST_PATH, twice);
+        let mut s = Session::start_with(&root, &lens_refresh());
+        s.request("lid/graph", &json!({}));
+        let at = |rel: &str| uri(&root.join(rel));
+        let (specs, test) = (at(SPECS_PATH), at(TEST_PATH));
+        s.open(&specs, SPECS);
+        assert_eq!(s.lens(&specs, 0).0, "3 citations · 2 tests");
+        s.open(&test, &unsaved(twice));
+        assert_eq!(
+            s.lens(&specs, 0),
+            (
+                "3 citations · 2 tests".to_owned(),
+                places(&[(&at(SOURCE_PATH), 0), (&test, 1), (&test, 1)])
+            )
+        );
+        let hover = s.hover(&specs, 0).unwrap();
+        assert!(hover.contains("Cited in 3 places:"), "{hover}");
+        s.wait_refreshes(1);
+        s.change(&test, "\n// @spec AUTH-001\n");
+        s.wait_refreshes(2);
+    }
+
+    // @spec CORE-061
+    #[test]
+    fn an_id_new_to_an_open_file_is_not_listed_before_it_is_saved() {
+        let (_dir, root) = temp();
+        project(&root);
+        let two = format!("{SPECS}- [ ] **AUTH-002**: log out.\n");
+        write(&root, SPECS_PATH, &two);
+        write(&root, "src/c.rs", "fn c() {}\n");
+        write(&root, "docs/notes.md", "See @spec AUTH-001.\n");
+        let mut s = Session::start_with(&root, &lens_refresh());
+        s.request("lid/graph", &json!({}));
+        let at = |rel: &str| uri(&root.join(rel));
+        let (specs, source) = (at(SPECS_PATH), at(SOURCE_PATH));
+        s.open(&specs, &two);
+        s.open(&at("src/c.rs"), SOURCE);
+        s.open(&at("docs/notes.md"), "\nSee @spec AUTH-001.\n");
+        s.open(&source, "// @spec AUTH-002, AUTH-001\n");
+        assert_eq!(s.lens(&specs, 0).1, places(&[(&source, 0)]));
+        assert_eq!(s.lens(&specs, 1), ("no citations".to_owned(), vec![]));
+        // For the source file. Lenses do not list the other two.
+        s.wait_refreshes(1);
+    }
+
+    // @spec CORE-061
+    #[test]
+    fn an_open_file_that_is_gone_from_disk_answers_from_its_buffer() {
+        let (_dir, root, mut s) = loaded();
+        let at = |rel: &str| uri(&root.join(rel));
+        s.open(&at(SPECS_PATH), SPECS);
+        s.open(&at(SOURCE_PATH), &unsaved(SOURCE));
+        fs::remove_file(root.join(SOURCE_PATH)).unwrap();
+        assert_eq!(
+            s.lens(&at(SPECS_PATH), 0).1,
+            places(&[(&at(SOURCE_PATH), 1), (&at(TEST_PATH), 1)])
+        );
     }
 }

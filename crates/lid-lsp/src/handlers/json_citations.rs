@@ -297,13 +297,29 @@ fn diagnostics_flag_undefined_entries_only() {
 #[test]
 fn hover_and_definition_resolve_an_entry() {
     let f = Fixture::new();
-    let hover = hover::hover_at_position(&f.repo, &f.evals(), EVALS, pos(5, 12)).unwrap();
+    let hover = hover::hover_at_position(
+        &f.repo,
+        &ProjectFiles::of(&f.repo, &DocStore::new()),
+        &f.evals(),
+        EVALS,
+        pos(5, 12),
+    )
+    .unwrap();
     assert_eq!(hover.range, Some(range(5, 9, 17)));
     let HoverContents::Markup(body) = hover.contents else {
         panic!("{:?}", hover.contents);
     };
     assert!(body.value.contains("AUTH-001"), "{}", body.value);
-    assert!(hover::hover_at_position(&f.repo, &f.evals(), EVALS, pos(1, 20)).is_none());
+    assert!(
+        hover::hover_at_position(
+            &f.repo,
+            &ProjectFiles::of(&f.repo, &DocStore::new()),
+            &f.evals(),
+            EVALS,
+            pos(1, 20)
+        )
+        .is_none()
+    );
 
     let store = DocStore::new();
     let files = ProjectFiles::of(&f.repo, &store);

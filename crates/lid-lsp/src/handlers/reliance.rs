@@ -401,7 +401,14 @@ mod tests {
             (at_page(3, "AUTH-10-12", 0), "AUTH-10-12", "AUTH-10-12", 3),
             (at_page(3, "-003", 0), "AUTH-003", "-003", 2),
         ] {
-            let hover = hover::hover_at_position(&f.repo, &f.page(), PAGE, position).unwrap();
+            let hover = hover::hover_at_position(
+                &f.repo,
+                &ProjectFiles::of(&f.repo, &DocStore::new()),
+                &f.page(),
+                PAGE,
+                position,
+            )
+            .unwrap();
             let HoverContents::Markup(body) = hover.contents else {
                 panic!("not markup");
             };
@@ -422,11 +429,29 @@ mod tests {
     fn an_id_in_prose_or_in_another_kind_of_file_is_not_covered() {
         let f = Fixture::new(PAGE);
         let prose = at_page(3, "AUTH-001", 0);
-        assert!(hover::hover_at_position(&f.repo, &f.page(), PAGE, prose).is_none());
+        assert!(
+            hover::hover_at_position(
+                &f.repo,
+                &ProjectFiles::of(&f.repo, &DocStore::new()),
+                &f.page(),
+                PAGE,
+                prose
+            )
+            .is_none()
+        );
         assert!(rename::prepare_rename_at_position(&f.page(), PAGE, prose).is_none());
         let id = at_page(2, "AUTH-001", 0);
         let source = f.root.join("src/a.rs");
-        assert!(hover::hover_at_position(&f.repo, &source, PAGE, id).is_none());
+        assert!(
+            hover::hover_at_position(
+                &f.repo,
+                &ProjectFiles::of(&f.repo, &DocStore::new()),
+                &source,
+                PAGE,
+                id
+            )
+            .is_none()
+        );
     }
 
     #[test]

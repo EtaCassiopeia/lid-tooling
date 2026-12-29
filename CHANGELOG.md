@@ -176,6 +176,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Editors: workspace symbols, hover and the list a code lens opens showed the lines of the last save while a file had
+  unsaved edits; hover also showed the old spec text and status, and the lens the old counts. They now follow the open
+  files, and the lenses update when a citation moves in another file.
 - Editors: rename, find references and the "Add spec" quick fix use the open buffer of a file whose URI differs from the
   one lid-lsp builds for it: the project opened through a symlink, a linked file opened by its target, or a character
   escaped differently (`%40` for `@`). They read the file on disk instead, so with unsaved changes a rename could edit the
