@@ -964,10 +964,10 @@ impl State {
                 *self.last_load_error.lock().await = None;
                 self.watch_evidence(&repo, git.as_ref());
                 let arc = self.store_repo(repo).await;
-                // A second first-discovery (two requests racing) finds the
-                // same findings: publish only what changed.
+                // Publish even if the findings are the stored ones: there was
+                // no repo until now, and those of the open buffers need one.
                 let summary = self.summarize(&map);
-                self.publish_workspace_locked(map, true, summary).await;
+                self.publish_workspace_locked(map, false, summary).await;
                 drop(publishing);
                 self.send_graph_changed().await;
                 Some(arc)
@@ -1292,9 +1292,10 @@ impl State {
     }
 
     /// The live staleness of `repo` and the open buffers; none while the
-    /// project fails to load, whose one `load` error replaces every finding.
+    /// stored findings are a load error, which replaces every finding. The
+    /// last error does not tell: a panicked reload keeps the findings.
     async fn current_live(&self, repo: &Arc<LidRepo>) -> WorkspaceMap {
-        if self.last_load_error.lock().await.is_some() {
+        if wsd::is_load_error(&*self.workspace_diags.read().await) {
             return WorkspaceMap::new();
         }
         let repo = Arc::clone(repo);
@@ -1359,8 +1360,8 @@ impl State {
             let mut stored = self.workspace_diags.write().await;
             if only_if_changed && *stored == map {
                 drop(stored);
-                // A first discovery of a clean repo stores the empty map it
-                // started with: the summary is still news.
+                // The same load error again, but a panic in between may have
+                // sent another summary.
                 self.send_summary(summary).await;
                 return;
             }
@@ -4463,9 +4464,9 @@ mod tests {
     }
 
     /// `LspBuffers.tla`, `LastPublishOpen`: the discovery that then succeeds
-    /// finds a clean project, so it publishes nothing.
+    /// finds a clean project, whose findings equal the stored ones.
+    // @spec CORE-071
     #[tokio::test]
-    #[ignore = "gap #303"]
     async fn a_buffer_opened_in_a_discovery_that_panicked_is_checked_once_the_project_loads() {
         let h = Harness::start_with(one_panic).await;
         std::fs::create_dir_all(h.repo.root.join("src")).unwrap();
@@ -4485,6 +4486,58 @@ mod tests {
         assert!(published, "{:?}", h.publishes());
     }
 
+    // @spec CORE-071
+    #[tokio::test]
+    async fn a_buffer_opened_before_the_project_existed_is_checked_once_it_loads() {
+        let h = Harness::start().await;
+        let index = h.repo.root.join("docs/arrows/index.yaml");
+        let text = std::fs::read_to_string(&index).unwrap();
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir_all(h.repo.root.join("src")).unwrap();
+        std::fs::write(h.repo.root.join("src/x.rs"), UNKNOWN_CITATION).unwrap();
+        let _ = h
+            .state
+            .store
+            .upsert(h.uri.as_str(), UNKNOWN_CITATION.into(), 1);
+        h.state.publish_diagnostics_for(h.uri.clone()).await;
+
+        std::fs::write(&index, text).unwrap();
+        let generation = h.state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_eq!(h.state.reload_now(generation).await, Reload::Skipped);
+        Harness::settle().await;
+        assert_eq!(h.publishes(), []);
+
+        let other = h.repo.root.join("src/y.rs");
+        std::fs::write(&other, "").unwrap();
+        let other = Url::from_file_path(other).unwrap();
+        assert!(h.state.get_repo(&other).await.is_some());
+        let published = eventually(async || h.publishes().last() == Some(&(Some(1), 1))).await;
+        assert!(published, "{:?}", h.publishes());
+    }
+
+    #[tokio::test]
+    async fn requests_in_a_project_that_does_not_load_publish_the_error_once() {
+        let h = Harness::start().await;
+        let index = h.repo.root.join("docs/arrows/index.yaml");
+        std::fs::write(&index, "schema_version: 2\narrows: [\n").unwrap();
+        std::fs::create_dir_all(h.repo.root.join("src")).unwrap();
+        std::fs::write(h.repo.root.join("src/x.rs"), "").unwrap();
+        let index = Url::from_file_path(index).unwrap();
+        let errors = || {
+            let published = h.published.lock().unwrap();
+            published
+                .iter()
+                .filter(|p| p.uri == index.as_str())
+                .map(|p| p.diagnostics)
+                .collect::<Vec<_>>()
+        };
+        assert!(h.state.get_repo(&h.uri).await.is_none());
+        assert!(eventually(async || errors() == [1]).await, "{:?}", errors());
+        assert!(h.state.get_repo(&h.uri).await.is_none());
+        Harness::settle().await;
+        assert_eq!(errors(), [1]);
+    }
+
     static PANIC_NOW: AtomicBool = AtomicBool::new(false);
 
     fn panic_when_told(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
@@ -4494,14 +4547,14 @@ mod tests {
 
     /// `LspBuffers.tla`, `LastPublishOpen`: a panicked reload keeps the findings,
     /// so an edit must not take the `staleness` ones away.
+    // @spec CORE-072
     #[tokio::test]
-    #[ignore = "gap #304"]
     async fn an_edit_after_a_panicked_reload_keeps_the_staleness_findings() {
         let (_dir, root) = stamped_project();
         let test = root.join("tests/a.rs");
         let edited = STAMPED_TEST.replace("assert!(true)", "assert!(false)");
         std::fs::write(&test, &edited).unwrap();
-        let (_service, state) = state_with(panic_when_told);
+        let (service, state) = state_with(panic_when_told);
         assert!(state.discover_and_store(root).await.is_some());
         let before = state.live_staleness.read().await.clone();
         assert_eq!(before.len(), 1, "{before:?}");
@@ -4511,9 +4564,57 @@ mod tests {
         assert_eq!(state.reload_now(generation).await, Reload::Panicked);
         let uri = Url::from_file_path(&test).unwrap();
         let _ = state.store.upsert(uri.as_str(), edited, 1);
-        state.publish_diagnostics_for(uri).await;
-
+        state.publish_diagnostics_for(uri.clone()).await;
         assert_eq!(*state.live_staleness.read().await, before);
+
+        close(&service, uri).await;
+        assert_eq!(*state.live_staleness.read().await, before);
+    }
+
+    async fn close(service: &tower_lsp::LspService<LidServer>, uri: Url) {
+        use tower_lsp::lsp_types::{DidCloseTextDocumentParams, TextDocumentIdentifier};
+        let text_document = TextDocumentIdentifier { uri };
+        service
+            .inner()
+            .did_close(DidCloseTextDocumentParams { text_document })
+            .await;
+    }
+
+    /// Panics while the project has a file named `panic`.
+    fn panic_when_marked(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        assert!(!start.join("panic").exists(), "a defect in reloading");
+        load(start, base_cache)
+    }
+
+    /// The stored findings are the load error, whatever the last reload did.
+    // @spec CORE-072
+    #[tokio::test]
+    async fn an_edit_after_a_failed_and_a_panicked_reload_shows_only_the_load_error() {
+        let (_dir, root) = stamped_project();
+        let test = root.join("tests/a.rs");
+        let edited = STAMPED_TEST.replace("assert!(true)", "assert!(false)");
+        std::fs::write(&test, &edited).unwrap();
+        let (service, state) = state_with(panic_when_marked);
+        assert!(state.discover_and_store(root.clone()).await.is_some());
+        assert_eq!(state.live_staleness.read().await.len(), 1);
+
+        let index = root.join("docs/arrows/index.yaml");
+        std::fs::write(&index, "schema_version: 2\narrows: [\n").unwrap();
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_eq!(state.reload_now(generation).await, Reload::Applied);
+        let error = state.workspace_diags.read().await.clone();
+        assert!(error[&index].iter().all(|d| d.check.is_none()));
+        std::fs::write(root.join("panic"), "").unwrap();
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_eq!(state.reload_now(generation).await, Reload::Panicked);
+
+        let uri = Url::from_file_path(&test).unwrap();
+        let _ = state.store.upsert(uri.as_str(), edited, 1);
+        state.publish_diagnostics_for(uri.clone()).await;
+        assert!(state.live_staleness.read().await.is_empty());
+        close(&service, uri).await;
+        assert!(state.live_staleness.read().await.is_empty());
+        assert_eq!(*state.workspace_diags.read().await, error);
     }
 
     static BASELINE_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

@@ -74,8 +74,8 @@ TLA2TOOLS_JAR=<path to tla2tools.jar> scripts/check-models.sh
 The script lists the result each configuration must give, and a new configuration has to be added to the list. There are three kinds:
 
 - The code as it is, which must pass.
-- A mutant: the code without one of its guards, or before a fix (`MC_current`). It must violate the property listed for it, which shows that the property can fail. `tlc-current-counterexample.txt` is a trace TLC finds for `MC_current`.
-- A known gap: the code as it is, violating a property because of the open issues that the configuration names. An ignored test in `server.rs` reproduces each issue. Once all of them are fixed, change the expected result to `pass`.
+- A mutant: the code without one of its guards, before a fix (`MC_current`), or with a fix that is not enough. It must violate the property listed for it, which shows that the property can fail. `tlc-current-counterexample.txt` is a trace TLC finds for `MC_current`.
+- A known gap, of which there is none now: the code as it is, violating a property because of the open issues that the configuration names. An ignored test in `server.rs` reproduces each issue. Once all of them are fixed, change the expected result to `pass`.
 
 The **Models** workflow (`.github/workflows/formal.yml`) runs the script and its test when `formal/`, either script, the workflow or `crates/lid-lsp/src/server.rs` changes. It checks the models, not that they match the code: a change to what happens under `publish_lock`, to `reload_gen`, to discovery or to the document handlers must update them too. If a configuration of the code fails, reproduce it with a test against the server before treating it as a bug: the model may be wrong.
 
