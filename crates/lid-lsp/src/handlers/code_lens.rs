@@ -117,7 +117,11 @@ mod tests {
     use super::*;
 
     fn root() -> PathBuf {
-        PathBuf::from("/repo")
+        PathBuf::from(if cfg!(windows) { r"C:\repo" } else { "/repo" })
+    }
+
+    fn url(rel: &str) -> Url {
+        Url::from_file_path(root().join(rel)).unwrap()
     }
 
     fn repo(citations: Vec<SpecCitation>) -> LidRepo {
@@ -152,7 +156,7 @@ mod tests {
     }
 
     fn uri() -> Url {
-        Url::from_file_path(root().join("docs/intent/auth/auth-specs.md")).unwrap()
+        url("docs/intent/auth/auth-specs.md")
     }
 
     fn titles(lenses: &[CodeLens]) -> Vec<(u32, String)> {
@@ -167,10 +171,10 @@ mod tests {
             .collect()
     }
 
-    fn locations(lens: &CodeLens) -> Vec<String> {
+    fn locations(lens: &CodeLens) -> Vec<Url> {
         let args = lens.command.as_ref().unwrap().arguments.as_ref().unwrap();
         let locs: Vec<Location> = serde_json::from_value(args[2].clone()).unwrap();
-        locs.into_iter().map(|l| l.uri.path().to_owned()).collect()
+        locs.into_iter().map(|l| l.uri).collect()
     }
 
     const TEXT: &str = "# auth\n\n- [x] **AUTH-001**: a\n- [ ] **AUTH-002**: b\n";
@@ -197,9 +201,9 @@ mod tests {
         assert_eq!(args[1], serde_json::json!({"line": 2, "character": 8}));
         assert_eq!(
             locations(&lenses[0]),
-            vec!["/repo/src/a.rs", "/repo/src/b.rs", "/repo/tests/a_test.rs"]
+            [url("src/a.rs"), url("src/b.rs"), url("tests/a_test.rs")]
         );
-        assert_eq!(locations(&lenses[1]), Vec::<String>::new());
+        assert_eq!(locations(&lenses[1]), Vec::<Url>::new());
     }
 
     fn lenses_of(repo: &LidRepo, uri: &Url, text: &str) -> Vec<CodeLens> {
@@ -214,7 +218,7 @@ mod tests {
             lenses[0].command.as_ref().unwrap().title,
             "2 citations · 0 tests"
         );
-        assert_eq!(locations(&lenses[0]), ["/repo/src/a.rs", "/repo/src/a.rs"]);
+        assert_eq!(locations(&lenses[0]), [url("src/a.rs"), url("src/a.rs")]);
     }
 
     #[test]
@@ -225,7 +229,7 @@ mod tests {
         ]);
         let lenses = lenses_of(&r, &uri(), TEXT);
         assert_eq!(lenses[0].command.as_ref().unwrap().title, "no citations");
-        assert_eq!(locations(&lenses[0]), Vec::<String>::new());
+        assert_eq!(locations(&lenses[0]), Vec::<Url>::new());
     }
 
     #[test]
