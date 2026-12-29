@@ -9,12 +9,14 @@
 //! command natively; the VS Code extension maps it to a command that
 //! converts the arguments.
 //!
-//! Positions come from the buffer, counts from the repo snapshot, so lenses
-//! stay on their lines while the file is edited.
+//! Lenses are placed by the buffer of the spec file, and the citations by
+//! those of the citing files. The list is sent with the lens, so the server asks for a
+//! refresh when an edit moves a citation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use super::current;
 use super::files::ProjectFiles;
 use super::position::byte_range_to_lsp_range;
 use super::references::line_location;
@@ -35,19 +37,21 @@ pub(crate) fn code_lenses(
     uri: &Url,
     text: &str,
 ) -> Vec<CodeLens> {
+    let specs: Vec<_> = spec_line_matches(text).collect();
+    let ids: HashSet<&SpecId> = specs.iter().map(|(_, m)| &m.id).collect();
+    let citations = current::citations(repo, files, |c| {
+        c.kind.is_source_reference() && ids.contains(&c.id)
+    });
     let mut by_id: HashMap<&SpecId, Vec<&SpecCitation>> = HashMap::new();
-    for c in repo
-        .citations
-        .iter()
-        .filter(|c| c.kind.is_source_reference())
-    {
+    for c in &citations {
         by_id.entry(&c.id).or_default().push(c);
     }
 
     // Looking up a URI resolves the path on disk.
     let mut uris: HashMap<&Path, Option<Url>> = HashMap::new();
     let lines: Vec<&str> = text.lines().collect();
-    spec_line_matches(text)
+    specs
+        .into_iter()
         .filter_map(|(line_idx, m)| {
             let line = lines.get(line_idx)?;
             let range =

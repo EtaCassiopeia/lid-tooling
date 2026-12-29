@@ -139,6 +139,12 @@ impl<'a> ProjectFiles<'a> {
         Some(uri)
     }
 
+    /// The text of the file at `path` when it is open.
+    pub(crate) fn buffer(&self, path: &Path) -> Option<&str> {
+        let (_, text) = self.buffers.get(&resolved(path))?;
+        Some(text)
+    }
+
     /// The URI of the file at `path` and its text: the buffer when it is
     /// open, else the file on disk. `None` when it is not readable.
     pub(crate) fn read(&self, path: &Path) -> Option<(Url, Arc<String>)> {

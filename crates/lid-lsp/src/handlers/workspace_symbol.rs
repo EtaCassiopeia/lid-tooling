@@ -3,10 +3,11 @@
 //! Lists every spec defined in the repository as an LSP
 //! `SymbolInformation`. The optional `query` filters by
 //! case-insensitive substring against the spec ID — empty query
-//! returns everything.
+//! returns everything. An open spec file lists the specs in its buffer.
 
 use std::collections::BTreeSet;
 
+use super::current::spec_lines;
 use super::files::ProjectFiles;
 use super::references::line_location;
 use lid_core::LidRepo;
@@ -34,7 +35,7 @@ pub(crate) fn list_symbols(
             .and_then(|n| n.to_str())
             .map(str::to_owned);
 
-        for line in &spec_file.specs {
+        for line in spec_lines(files, spec_file).iter() {
             if !needle.is_empty() && !line.id.as_str().contains(&needle) {
                 continue;
             }

@@ -105,13 +105,15 @@ buffers are also checked as you type, for unknown citations, uncovered specs and
 been overtaken by a newer one is dropped, and the check, store and publish of a reload happen under one lock, so an
 older snapshot never replaces a newer one. `formal/lid-lsp/LspReload.tla` models this. Loading, and the requests that
 read other files from disk (references, rename and code actions read every file citing a spec, and go to definition
-reads the one defining it) or resolve paths there (workspace symbols, code lenses and document links), run on blocking
-threads, so they do not hold up the async workers serving other requests.
+reads the one defining it) or resolve paths there (hover, workspace symbols, code lenses and document links), run on
+blocking threads, so they do not hold up the async workers serving other requests.
 
 **Language features.** Hover, go-to-definition, find references, rename, completion, workspace symbols, code lenses
 with citation counts, quick fixes, document links, outline symbols and semantic highlighting all work on spec IDs, in
 specs, in `@spec` comments and in JSON `spec_ids`. The first four also cover the IDs in the `## Relies on` entries of
-design docs, which are not citations: they count neither as code nor as tests of a spec.
+design docs, which are not citations: they count neither as code nor as tests of a spec. The answers give the lines of
+the open buffers. The list a code lens opens is sent with the lens, so the server asks the client to refresh its lenses
+when an edit moves, adds or removes a citation in a file they list.
 
 **The Navigator protocol.** On top of LSP, `lid-lsp` serves the Intent Navigator. A server that supports it
 advertises `capabilities.experimental.lidNavigator.version = 1`.

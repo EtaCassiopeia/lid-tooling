@@ -15,6 +15,7 @@ pub mod check_summary;
 pub mod code_action;
 pub mod code_lens;
 pub mod completion;
+pub(crate) mod current;
 pub mod definition;
 pub mod diagnostics;
 pub mod document_link;

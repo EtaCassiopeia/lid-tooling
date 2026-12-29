@@ -51,6 +51,7 @@ use lid_core::git::GitDirs;
 use lid_core::lock::LockedRepo;
 use lid_core::lost_links::BaseCache;
 use lid_core::settings::EvidenceError;
+use lid_core::store::Document;
 use lid_core::{DocStore, LidError, LidRepo};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 use tower_lsp::jsonrpc::{Error, Result};
@@ -395,7 +396,7 @@ fn affects_staleness(repo: &LidRepo, path: &Path) -> bool {
 /// read in place of its file, as the last load's would be: none when the
 /// project's settings leave the check out, less what the baseline records.
 /// Blocking: call it from `spawn_blocking`.
-fn live_staleness(repo: &LidRepo, docs: &[Arc<lid_core::store::Document>]) -> WorkspaceMap {
+fn live_staleness(repo: &LidRepo, docs: &[Arc<Document>]) -> WorkspaceMap {
     if !lid_core::settings::runs_by_default(repo, CheckId::Staleness) {
         return WorkspaceMap::new();
     }
@@ -767,9 +768,9 @@ impl LidServer {
     /// Run `f` on a blocking thread with the server state. For handlers
     /// that read files from disk (references, rename and code actions read
     /// every file citing a spec, and go to definition reads the one defining
-    /// it) or resolve paths there (workspace symbols, code lenses and document
-    /// links), so a large project does not hold up an async worker serving
-    /// other requests.
+    /// it) or resolve paths there (hover, workspace symbols, code lenses and
+    /// document links), so a large project does not hold up an async worker
+    /// serving other requests.
     async fn blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(&State) -> T + Send + 'static,
@@ -904,7 +905,7 @@ impl State {
 
     /// The open document at `uri`. A request on a document the client never
     /// opened is the client's mistake: say so rather than answer `null`.
-    fn open_document(&self, uri: &Url, request: &str) -> Result<Arc<lid_core::store::Document>> {
+    fn open_document(&self, uri: &Url, request: &str) -> Result<Arc<Document>> {
         self.store.get(uri.as_str()).ok_or_else(|| {
             let message = format!("{uri} is not open in lid-lsp");
             tracing::warn!("{request}: {message}");
@@ -1417,10 +1418,10 @@ impl State {
             .store(tokens.unwrap_or(false), Ordering::Relaxed);
     }
 
-    /// Ask the client to re-request code lenses after a reload: citation
-    /// counts in an open spec file change when other files do. Spawned,
-    /// because awaiting a server-to-client request inside a handler blocks
-    /// the dispatch loop that would deliver its response.
+    /// Ask the client to re-request code lenses: the citations of an open spec
+    /// file change when other files do. Spawned, because awaiting a
+    /// server-to-client request inside a handler blocks the dispatch loop that
+    /// would deliver its response.
     fn refresh_code_lenses(&self) {
         if !self.code_lens_refresh.load(Ordering::Relaxed) {
             return;
@@ -1431,6 +1432,63 @@ impl State {
                 tracing::warn!(error = %e, "code lens refresh failed");
             }
         });
+    }
+
+    /// Store the text and version of `uri`, or drop it when it was closed.
+    async fn update_document(&self, uri: &Url, document: Option<(String, i32)>) {
+        let (before, after) = match document {
+            Some((text, version)) => (
+                self.store.get(uri.as_str()),
+                Some(self.store.upsert(uri.as_str().to_owned(), text, version)),
+            ),
+            None => (self.store.remove(uri.as_str()), None),
+        };
+        self.refresh_moved_lenses(uri, before, after).await;
+    }
+
+    /// Refresh the code lenses when the buffer of `uri` went from `before` to
+    /// `after` (`None`: not open) and its citations are other ones or on other
+    /// lines: the client keeps the lists it was sent.
+    async fn refresh_moved_lenses(
+        &self,
+        uri: &Url,
+        before: Option<Arc<Document>>,
+        after: Option<Arc<Document>>,
+    ) {
+        // As for `ProjectFiles`, an old revision (`git:`) is not the file.
+        if !self.code_lens_refresh.load(Ordering::Relaxed) || uri.scheme() != "file" {
+            return;
+        }
+        let Some(repo) = self.repo.read().await.clone() else {
+            return;
+        };
+        let Some(path) = project_path(Some(&repo), uri) else {
+            return;
+        };
+        // Lenses list no other files.
+        if !(repo.citations.iter()).any(|c| c.kind.is_source_reference() && c.file == path) {
+            return;
+        }
+        // The file may be open under another path too, and opening or closing
+        // one of its buffers changes which of them the lenses are made from.
+        let other_buffer = || {
+            self.store.snapshot_all().iter().any(|doc| {
+                *doc.uri != *uri.as_str()
+                    && Url::parse(&doc.uri).is_ok_and(|other| {
+                        other.scheme() == "file"
+                            && project_path(Some(&repo), &other).as_ref() == Some(&path)
+                    })
+            })
+        };
+        let lines = |doc: &Option<Arc<Document>>| {
+            let text = doc.as_ref().map(|d| d.text.as_str());
+            handlers::current::citation_lines(&repo, &path, text)
+        };
+        if lines(&before) != lines(&after)
+            || (before.is_none() || after.is_none()) && other_buffer()
+        {
+            self.refresh_code_lenses();
+        }
     }
 
     /// Ask the client to re-request highlighting. Spawned, as in
@@ -1627,7 +1685,7 @@ impl LanguageServer for LidServer {
         let version = td.version;
         let text = td.text;
         tracing::debug!(uri = %uri, version, "did_open");
-        let _ = self.store.upsert(uri.as_str().to_owned(), text, version);
+        self.update_document(&uri, Some((text, version))).await;
         self.publish_diagnostics_for(uri).await;
     }
 
@@ -1640,7 +1698,7 @@ impl LanguageServer for LidServer {
         };
         let text = change.text;
         tracing::debug!(uri = %uri, version, "did_change");
-        let _ = self.store.upsert(uri.as_str().to_owned(), text, version);
+        self.update_document(&uri, Some((text, version))).await;
         // Publish diagnostics against the *current* repo without reloading —
         // the user may be mid-keystroke and the on-disk state is stale.
         self.publish_diagnostics_for(uri).await;
@@ -1649,7 +1707,7 @@ impl LanguageServer for LidServer {
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         let uri = params.text_document.uri.clone();
         tracing::debug!(uri = %uri, "did_close");
-        let _ = self.store.remove(uri.as_str());
+        self.update_document(&uri, None).await;
         // Back to the saved file's workspace findings, the buffer-owned
         // checks included.
         let _publishing = self.publish_lock.lock().await;
@@ -1738,12 +1796,17 @@ impl LanguageServer for LidServer {
         {
             return Ok(Some(h));
         }
-        Ok(handlers::hover::hover_at_position(
-            &repo,
-            Path::new(uri.path()),
-            &doc.text,
-            position,
-        ))
+        self.blocking(move |state| {
+            let files = state.project_files(&repo, Some(&uri));
+            handlers::hover::hover_at_position(
+                &repo,
+                &files,
+                Path::new(uri.path()),
+                &doc.text,
+                position,
+            )
+        })
+        .await
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
@@ -3169,6 +3232,7 @@ mod tests {
                     open(&mut h, &specs, AUTH_SPECS).await;
                     open(&mut h, &index, "arrows:\n  auth:\n    detail: auth.md\n").await;
                     for (method, params) in [
+                        ("textDocument/hover", at_auth_001(&specs)),
                         ("workspace/symbol", json!({"query": ""})),
                         (
                             "textDocument/codeLens",
@@ -3195,7 +3259,10 @@ mod tests {
                             .await
                             .unwrap()
                             .unwrap();
-                        assert_eq!(answer["result"].as_array().unwrap().len(), 1, "{answer}");
+                        match answer["result"].as_array() {
+                            Some(list) => assert_eq!(list.len(), 1, "{answer}"),
+                            None => assert!(!answer["result"].is_null(), "{answer}"),
+                        }
                     }
                 });
         }
