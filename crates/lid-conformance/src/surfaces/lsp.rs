@@ -2,8 +2,8 @@
 //! sends requests; [`findings`] takes the diagnostics of the first check.
 //!
 //! The session never sleeps: the server sends `lid/checkSummary` after the
-//! diagnostics of a load, and diagnostics with the document's version after
-//! each open and edit.
+//! diagnostics of a load, diagnostics with the document's version after each
+//! open and edit, and diagnostics without a version after a close.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -84,9 +84,9 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts the server on `root`, spelled as the client would, and waits
-    /// for its first check.
-    pub fn start(root: &Path) -> Self {
+    /// Starts the server on the root with the URI `root`, spelled and escaped
+    /// as the client would, and waits for its first check.
+    pub fn start(root: &str) -> Self {
         let mut child = Command::new(super::bin("lid-lsp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -114,7 +114,7 @@ impl Session {
         };
         session.request(
             "initialize",
-            &json!({"capabilities": {}, "rootUri": uri(root),
+            &json!({"capabilities": {}, "rootUri": root,
                 "initializationOptions": {"checkSummary": true}}),
         );
         session.notify("initialized", &json!({}));
@@ -133,7 +133,7 @@ impl Session {
             &json!({"textDocument":
                 {"uri": uri, "languageId": "plaintext", "version": 1, "text": text}}),
         );
-        self.wait_until_published(uri, 1);
+        self.wait_until_published(uri, Some(1));
     }
 
     /// Replaces the text of the open document `uri`, without saving it.
@@ -146,7 +146,24 @@ impl Session {
             &json!({"textDocument": {"uri": uri, "version": version},
                 "contentChanges": [{"text": text}]}),
         );
-        self.wait_until_published(uri, version);
+        self.wait_until_published(uri, Some(version));
+    }
+
+    /// Closes the document `uri` without saving it. Its findings then go
+    /// under `shown_as`, the URI of the closed file.
+    pub fn close(&mut self, uri: &str, shown_as: &str) {
+        let known = self.versions.remove(uri);
+        assert!(known.is_some(), "{uri} is not open");
+        self.notify(
+            "textDocument/didClose",
+            &json!({"textDocument": {"uri": uri}}),
+        );
+        self.wait_until_published(shown_as, None);
+    }
+
+    /// The last diagnostics published per file URI, as sent.
+    pub fn diagnostics(&self) -> &HashMap<String, Vec<Value>> {
+        &self.diagnostics
     }
 
     /// The result of a request.
@@ -176,13 +193,15 @@ impl Session {
         self.stdin.flush().unwrap();
     }
 
-    fn wait_until_published(&mut self, uri: &str, version: i64) {
+    /// Waits for diagnostics of `uri` with `version`, which are those of an
+    /// open document, or without one.
+    fn wait_until_published(&mut self, uri: &str, version: Option<i64>) {
         loop {
             let msg = self.receive("textDocument/publishDiagnostics");
             let params = &msg["params"];
             if msg["method"] == "textDocument/publishDiagnostics"
                 && params["uri"] == uri
-                && params["version"].as_i64().is_some_and(|v| v >= version)
+                && params["version"].as_i64() == version
             {
                 return;
             }
@@ -228,7 +247,7 @@ pub struct Published {
 
 pub fn findings(root: &Path) -> Published {
     let root = root.canonicalize().unwrap();
-    let mut session = Session::start(&root);
+    let mut session = Session::start(&uri(&root));
     let latest = std::mem::take(&mut session.diagnostics);
     let summary = session.summary.take();
     let sev = |n: u64| match n {

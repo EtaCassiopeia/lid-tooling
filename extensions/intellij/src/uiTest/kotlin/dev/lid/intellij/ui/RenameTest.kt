@@ -124,6 +124,11 @@ class RenameTest {
      */
     private fun rename(rel: String, needle: String, shift: Int, newName: String): String {
         open(rel, needle, shift = shift)
+        // Earlier tests leave documents whose text is back to the file's but
+        // that still count as unsaved. Saving one resets its modification
+        // stamp, and LSP4IJ refuses the edits when a stamp changes after the
+        // request. So save now, not only in the wait below.
+        Ide.saveAll()
         // LSP4IJ offers rename only once the opened file is connected to the
         // server; before that the action is disabled and does nothing.
         waitUntil("LSP rename available in $rel") { renameHandlers().contains("LSPRenameHandler") }
