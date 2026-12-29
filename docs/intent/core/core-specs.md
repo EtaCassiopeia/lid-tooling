@@ -72,5 +72,8 @@ prefix: CORE
 - [x] **CORE-060**: When the client opens the project root through a symlink, the editor server shall name the project's files under the client's spelling of the root in every location, link, related location and Navigator graph path it answers with.
 - [x] **CORE-061**: While a file is open with unsaved edits, the editor server shall take the lines in workspace symbols, hover and code lens lists from its buffer.
 - [x] **CORE-062**: When an edit, open or close changes where a file cites specs, the editor server shall ask a client that supports it to refresh its code lenses.
+- [x] **CORE-064**: When a file changes while the editor server first loads the project, the editor server shall load the project from the changed files without waiting for another request.
+- [x] **CORE-065**: While the project fails to load, the editor server shall keep the load error in the check summary when a request comes from a file outside the project.
+- [x] **CORE-066**: When a request finds the project while a reload that started above it is running, the editor server shall keep the project loaded.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.
 - [x] **CORE-034**: When a test citation sits above a test that a JUnit case of the same file names, proven-coverage shall judge the spec by that test's cases only, and otherwise by every case of the file, saying in a failure that it was matched by file.
