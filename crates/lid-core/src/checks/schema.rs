@@ -46,8 +46,6 @@ impl Check for SchemaCheck {
 /// content.
 fn skipped_findings(repo: &LidRepo) -> Vec<Finding> {
     let rel = |p: &std::path::Path| crate::path::root_relative(p, &repo.root);
-    let remediation =
-        || Some("copy the file into the project, or remove the link or reference".to_owned());
     repo.skipped
         .iter()
         .map(|s| match s {
@@ -57,7 +55,7 @@ fn skipped_findings(repo: &LidRepo) -> Vec<Finding> {
                     rel(path)
                 ),
                 path,
-                remediation(),
+                Some("copy the file into the project, or remove the link or reference".to_owned()),
             ),
             Skipped::Reference { arrow_doc, raw } => warning_at(
                 format!(
@@ -66,7 +64,11 @@ fn skipped_findings(repo: &LidRepo) -> Vec<Finding> {
                     crate::parse::markdown::arrow_ref_path(raw).unwrap_or(raw.trim()),
                 ),
                 arrow_doc,
-                remediation(),
+                Some(
+                    "write the path relative to the project root, copy the file into the project, \
+                     or remove the reference"
+                        .to_owned(),
+                ),
             ),
         })
         .collect()

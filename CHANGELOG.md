@@ -192,6 +192,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   example because it is not UTF-8. The rename succeeded and left the old ID in that file.
 - `lid_add_spec` and the error for a `next:` that is not a whole number name the specs file relative to the project root,
   not by its full path.
+- An arrow doc reference with `..` in it, such as `docs/arrows/../llds/auth.md`, is resolved from the project root
+  everywhere. Its file was loaded, but `orphan` and `coverage` warned about it, a `### Tests` or `### Code` entry had no
+  effect, and in a schema 1 project the segment did not have the file. The same goes for `detail:` and `unmapped` paths.
+  The `schema` warning for a reference that leaves the project now says that paths are relative to the project root.
 - Edits keep CRLF line endings. Setting a spec's status or text, `lidc fix --apply` and `lidc stamp` rewrote the whole
   file with LF, and adding a spec or appending to a design doc wrote LF lines into a CRLF file. Text appended to a
   design doc now takes the doc's ending.

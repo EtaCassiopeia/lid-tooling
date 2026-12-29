@@ -83,13 +83,13 @@ where
     select(&repo.index.unmapped)
         .iter()
         .map(|p| {
-            if p.is_absolute() {
+            normalize_path(&if p.is_absolute() {
                 p.clone()
             } else if flat && p.components().count() == 1 {
                 repo.root.join("docs").join(dir).join(p)
             } else {
                 repo.root.join(p)
-            }
+            })
         })
         .collect()
 }

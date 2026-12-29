@@ -415,11 +415,11 @@ fn arrow_doc(p: &GenProject, i: usize, layout: Layout) -> String {
     // The flat layout writes bare bullets with a note or a section
     // after the path, which must not become part of it, or for every
     // other pool segment (the nested one included, whose files only
-    // its arrow doc finds) a references table with a header row, a
-    // pending path, and a label naming two sections.
+    // its arrow doc finds) a references table with a header row, paths
+    // with `..`, a pending path, and a label naming two sections.
     if flat && seg.pool.is_multiple_of(2) {
         format!(
-            "# {}\n\n## Overview\n\n## References\n\n| Artifact | Location |\n|---|---|\n| HLD sections | `docs/high-level-design.md` |\n| LLD | `{}` |\n| EARS specs | `{}` §Specs, pending `docs/specs/later-specs.md` |\n| Design spec | `docs/notes.md` |\n| Tests | (none yet) |\n",
+            "# {}\n\n## Overview\n\n## References\n\n| Artifact | Location |\n|---|---|\n| HLD sections | `docs/high-level-design.md` |\n| LLD | `docs/arrows/../../{}` |\n| EARS specs | `docs/arrows/../../{}` §Specs, pending `docs/specs/later-specs.md` |\n| Design spec | `docs/notes.md` |\n| Tests | (none yet) |\n",
             def.id,
             def.design_rel_in(layout),
             def.specs_rel_in(layout)

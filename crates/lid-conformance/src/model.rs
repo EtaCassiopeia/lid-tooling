@@ -349,11 +349,31 @@ fn listed_by_segment(root: &Path, index: &serde_yaml_ng::Value) -> (Listed, List
             let text =
                 fs::read_to_string(root.join("docs/arrows").join(detail)).unwrap_or_default();
             let (e, l) = arrow_refs(&text);
-            seg_ears.insert(id.to_owned(), e);
-            seg_lld.insert(id.to_owned(), l);
+            let resolved = |paths: Vec<String>| paths.iter().filter_map(|p| by_name(p)).collect();
+            seg_ears.insert(id.to_owned(), resolved(e));
+            seg_lld.insert(id.to_owned(), resolved(l));
         }
     }
     (seg_ears, seg_lld)
+}
+
+/// project-layout.md §Arrow docs: `.` and `..` in a path are resolved by
+/// name, and a path that leaves the project is not read.
+fn by_name(path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 fn is_readme(name: &str) -> bool {

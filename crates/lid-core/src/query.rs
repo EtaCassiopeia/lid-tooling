@@ -347,23 +347,18 @@ impl LidRepo {
             return BTreeSet::new();
         }
         let file = self.absolute(path);
-        let arrows = self.root.join("docs").join("arrows");
         let listed: BTreeSet<SegmentId> = self
             .index
             .arrows
             .iter()
             .filter_map(|(id, seg)| {
-                let doc_path = arrows.join(seg.detail.as_ref()?);
-                let doc = self
-                    .arrow_docs
-                    .iter()
-                    .find(|d| self.absolute(&d.path) == doc_path)?;
+                let doc = self.arrow_doc_of(seg)?;
                 doc.references
                     .ears
                     .iter()
                     .chain(&doc.references.lld)
-                    .filter_map(|raw| crate::parse::markdown::arrow_ref_path(raw))
-                    .any(|rel| self.root.join(rel) == file)
+                    .filter_map(|raw| crate::repo::listed_path(&self.root, raw))
+                    .any(|listed| listed == file)
                     .then(|| id.clone())
             })
             .collect();
@@ -428,9 +423,8 @@ impl LidRepo {
                     segments.extend(self.segments_of_intent_file(&d.path, "-design.md"));
                 }
             }
-            let arrows = self.root.join("docs").join("arrows");
             for (id, seg) in &self.index.arrows {
-                if seg.detail.as_ref().is_some_and(|d| arrows.join(d) == abs) {
+                if self.detail_path(seg).is_some_and(|detail| detail == abs) {
                     segments.insert(id.clone());
                 }
             }
