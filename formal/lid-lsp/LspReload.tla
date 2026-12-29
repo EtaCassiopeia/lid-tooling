@@ -1,22 +1,24 @@
 ---------------------------- MODULE LspReload ----------------------------
-(* lid-lsp live reload (crates/lid-lsp/src/server.rs at 880c790).
+(* lid-lsp live reload (crates/lid-lsp/src/server.rs).
 
-   schedule_reload  (server.rs:248)  bumps reload_gen, spawns reload(g)
-   reload           (server.rs:358)  sleeps RELOAD_DEBOUNCE, drops if g stale
-   reload_now       (server.rs:369)  load on a blocking thread, then
-                                      `if !current() return Superseded`,
-                                      then store_repo (repo.write) and
-                                      publish_workspace (publish_lock)
-   navigator edit   (server.rs:457)  writes files, bumps reload_gen and calls
-                                      reload_now(g) directly: no debounce
+   schedule_reload        bumps reload_gen, spawns reload(g)
+   reload                 sleeps RELOAD_DEBOUNCE, drops if g is stale
+   reload_now             loads on a blocking thread, then under publish_lock
+                          checks g again, stores the repo and publishes
+   run_navigator_command  writes files, bumps reload_gen and calls
+                          reload_now(g) directly: no debounce
 
-   Every `.await` between the generation check and the end of the publish is
-   an interleaving point. Time is not modelled, so the debounce is just one
-   more step that may be overtaken.
+   Time is not modelled, so the debounce is just one more step that may be
+   overtaken.
 
-   AtomicApply = FALSE models the code as it is: check, store and publish are
-   three steps. AtomicApply = TRUE models the fix: they are one step under
-   publish_lock. GenCheck = FALSE is the vacuity mutant: no generation check. *)
+   AtomicApply = TRUE is the code: check, store and publish are one step under
+   publish_lock. AtomicApply = FALSE is the code before that fix: three steps,
+   with an interleaving point at every `.await` between them.
+   GenCheck = FALSE is the vacuity mutant: no generation check.
+
+   Not modelled: discovery, loads that fail or panic, open buffers, and a
+   Navigator edit that retries when its reload is superseded. Here such an
+   edit gives up. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS MaxEvents, AtomicApply, GenCheck
@@ -49,7 +51,7 @@ FileEvent == /\ events < MaxEvents
              /\ UNCHANGED <<repo, repoGen, published, maxStored>>
 
 \* lid.navigator.*: edit the files, then reload_now with no debounce. edit_lock
-\* (server.rs:463) is held across the edit and its reload, so edits do not
+\* is held across the edit and its reload, so edits do not
 \* overlap each other; they do overlap event-driven reloads.
 NavigatorEdit == /\ events < MaxEvents
                  /\ ~\E t \in tasks : t.nav
@@ -70,7 +72,7 @@ Load(t) == /\ t.phase = "toload"
            /\ Set(t, [t EXCEPT !.phase = "loaded", !.snap = disk])
            /\ UNCHANGED <<disk, gen, repo, repoGen, published, maxStored, events>>
 
-\* As the code is: the check, then (after awaits) the store, then the publish.
+\* Before the fix: the check, then (after awaits) the store, then the publish.
 Check(t) == /\ ~AtomicApply /\ t.phase = "loaded"
             /\ IF Current(t) THEN Set(t, [t EXCEPT !.phase = "checked"]) ELSE Drop(t)
             /\ UNCHANGED <<disk, gen, repo, repoGen, published, maxStored, events>>
@@ -86,7 +88,7 @@ Publish(t) == /\ ~AtomicApply /\ t.phase = "stored"
               /\ Drop(t)
               /\ UNCHANGED <<disk, gen, repo, repoGen, maxStored, events>>
 
-\* The fix: check, store and publish as one step under publish_lock.
+\* The code: check, store and publish as one step under publish_lock.
 Apply(t) == /\ AtomicApply /\ t.phase = "loaded"
             /\ IF Current(t)
                  THEN /\ repo' = t.snap /\ repoGen' = t.g /\ published' = t.snap

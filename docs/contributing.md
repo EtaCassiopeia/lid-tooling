@@ -17,8 +17,8 @@ This page is for people working on lid-tooling itself: how the repository is lai
 | `extensions/navigator-ui` | The [Intent Navigator](navigator.md) page, shared by all three editor hosts. |
 | `extensions/test-fixtures` | The sample LID project the end-to-end suites open. |
 | `docs/` | This site. `docs/arrows/` and `docs/intent/` are lid-tooling's own LID project, the agent-contract specs the harness tests; they are excluded from the site. |
-| `formal/lid-lsp` | A TLA+ model of `lid-lsp`'s reload (`LspReload.tla`) and its TLC configurations. |
-| `scripts/` | `hunt.sh` and `mutants-vs-harness.sh` (below); `test-install.sh` and `test-install.ps1`, the offline tests of `install.sh` and `install.ps1`; `check-jetbrains-token.sh`, the JetBrains token check (below), and its test. |
+| `formal/lid-lsp` | A TLA+ model of `lid-lsp`'s reload (`LspReload.tla`) and its TLC configurations, run by `scripts/check-models.sh` (below). |
+| `scripts/` | `hunt.sh` and `mutants-vs-harness.sh` (below); `test-install.sh` and `test-install.ps1`, the offline tests of `install.sh` and `install.ps1`; `check-jetbrains-token.sh`, the JetBrains token check (below), and its test; `check-models.sh`, which checks the TLA+ models (below), and its test. |
 
 [Architecture](architecture.md) explains how the parts fit together.
 
@@ -58,7 +58,15 @@ LID_CORPUS=<dir> cargo test -p lid-conformance --test corpus -- --ignored --noca
 
 `scripts/hunt.sh` runs every layer and writes `target/hunt/report.md`: the must-pass tests, the known gaps, and `lidc check` on this repository. `scripts/hunt.sh --deep` uses more generated cases and adds [cargo-mutants](https://mutants.rs/) over the scope in `.cargo/mutants.toml` (the parser, the checks, the spec-ID logic, discovery, the MCP tools, and the baseline, settings, fix, lost-links, test-results, stamp and git modules). `scripts/mutants-vs-harness.sh [missed.txt]` re-tests the mutants a first pass missed (default `mutants.out/missed.txt`) against the harness alone, to measure what it adds over each crate's own tests.
 
-`formal/lid-lsp/LspReload.tla` models `lid-lsp`'s live reload. Check it with TLC: `MC_fixed.cfg` and `MC_fixed5.cfg` model the code as it is and must pass; `MC_current.cfg` (the code before the fix) and `MC_mutant_no_gen_check.cfg` (the fix without its generation check) must report a violation; `tlc-current-counterexample.txt` is the trace TLC finds for the first.
+`formal/lid-lsp/LspReload.tla` models `lid-lsp`'s live reload. `scripts/check-models.sh` checks it with TLC, and needs Java (CI uses 21) and [`tla2tools.jar` v1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4):
+
+```sh
+TLA2TOOLS_JAR=<path to tla2tools.jar> scripts/check-models.sh
+```
+
+The script lists the result each configuration must give. `MC_fixed` and `MC_fixed5` model the code and must pass. `MC_current` (the code before its fix), `MC_mutant_no_gen_check` and `MC_mutant_quiescent` (the code without its generation check) must violate the invariant listed for them, which shows that the invariants can fail. A new configuration has to be added to the list. `tlc-current-counterexample.txt` is a trace TLC finds for `MC_current`.
+
+The **Models** workflow (`.github/workflows/formal.yml`) runs the script and its test when `formal/`, either script, the workflow or `crates/lid-lsp/src/server.rs` changes. It checks the model, not that the model matches the code: a change to what happens under `publish_lock`, to `reload_gen` or to discovery must update the model too.
 
 ## Navigator page
 
