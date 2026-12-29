@@ -17,6 +17,8 @@ lidc [--root <PATH>] [--json] <COMMAND> [OPTIONS]
 
 `--root` and `--json` are global: they can come before or after the subcommand, so `lidc --json check` and `lidc check --json` are the same.
 
+Text and JSON name the files that findings, specs, citations and fixes are in the same way: relative to the project root, with `/` on every OS. The root itself, the baseline file in text output and the files in I/O errors are given by their full path or as you typed them.
+
 `lidc` reads no environment variables.
 
 ## lidc init

@@ -330,7 +330,7 @@ impl Finding {
     #[must_use]
     pub fn relative_to(mut self, root: &Path) -> Self {
         let relative = |l: &mut Location| {
-            l.path = PathBuf::from(crate::baseline::root_relative(&l.path, root));
+            l.path = PathBuf::from(crate::path::root_relative(&l.path, root));
         };
         if let Some(l) = &mut self.location {
             relative(l);

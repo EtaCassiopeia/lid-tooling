@@ -67,9 +67,6 @@ jobs:
         run: cargo build --workspace --all-targets
 
       - name: cargo test
-        # Not yet run green on Windows: failures there are reported, not
-        # blocking. Make it blocking once a Windows run passes.
-        continue-on-error: ${{ runner.os == 'Windows' }}
         # Every test, so that one failure does not hide the rest.
         run: cargo test --workspace --no-fail-fast
 

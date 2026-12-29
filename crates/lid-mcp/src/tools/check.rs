@@ -112,10 +112,7 @@ pub async fn lid_check(registry: &RepoRegistry, input: CheckInput) -> Result<Str
     }
     let settings = repo.settings();
     // No `baseline` given: the project's settings.baseline; "" turns it off.
-    let configured = settings
-        .baseline
-        .as_ref()
-        .map(|p| p.to_string_lossy().replace('\\', "/"));
+    let configured = settings.baseline.as_ref().map(|p| lid_core::path::slash(p));
     let baseline = match input.baseline.as_ref().or(configured.as_ref()) {
         Some(rel) if !rel.is_empty() => {
             let file = registry

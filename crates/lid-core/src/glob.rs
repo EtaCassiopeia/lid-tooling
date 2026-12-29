@@ -135,7 +135,7 @@ fn search(
         let path = entry.into_path();
         let matched = path
             .strip_prefix(&walk_root)
-            .is_ok_and(|r| glob.is_match(r.to_string_lossy().replace('\\', "/")));
+            .is_ok_and(|r| glob.is_match(crate::path::slash(r)));
         matched.then_some(Ok(path))
     }))
 }

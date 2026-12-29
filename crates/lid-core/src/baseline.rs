@@ -16,6 +16,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::checks::{CheckId, Finding};
+use crate::path::root_relative;
 
 /// The only baseline format this version reads and writes.
 pub const BASELINE_VERSION: u32 = 1;
@@ -67,12 +68,6 @@ static LINE_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     #[allow(clippy::expect_used)]
     Regex::new(r"\b(lines?) \d+(?:[-–]\d+)?").expect("valid regex")
 });
-
-/// `path` relative to `root` and `/`-separated; a path outside `root` as it is.
-pub(crate) fn root_relative(path: &Path, root: &Path) -> String {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    rel.to_string_lossy().replace('\\', "/")
-}
 
 /// `message` without the `root/` (or `root\`) prefix of the paths it names.
 /// Only a root that starts a path is stripped, not one inside a longer path

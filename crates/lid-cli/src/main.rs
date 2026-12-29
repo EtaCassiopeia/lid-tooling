@@ -687,13 +687,7 @@ fn cmd_fix(root: Option<&Path>, as_json: bool, args: &FixArgs) -> Result<ExitCod
         println!("no fixes");
     } else {
         for f in &planned {
-            println!(
-                "{}:{}  {}  ({})",
-                f.path.display(),
-                f.line,
-                f.title(),
-                f.check
-            );
+            println!("{}:{}  {}  ({})", f.path_str(), f.line, f.title(), f.check);
         }
         if args.apply {
             println!("applied {} fixes", planned.len());
@@ -893,11 +887,11 @@ fn cmd_decisions(root: Option<&Path>, as_json: bool, args: &DecisionsArgs) -> Re
     if !project_docs.is_empty() {
         println!("Project  (docs/decisions/)");
         for d in &project_docs {
-            let rel = d.path.strip_prefix(&repo.root).unwrap_or(&d.path);
+            let rel = repo.display_path(&d.path);
             if d.title.is_empty() {
-                println!("  {}", rel.display());
+                println!("  {rel}");
             } else {
-                println!("  {:<48}  {}", rel.display().to_string(), d.title);
+                println!("  {rel:<48}  {}", d.title);
             }
         }
         println!();
@@ -916,11 +910,11 @@ fn cmd_decisions(root: Option<&Path>, as_json: bool, args: &DecisionsArgs) -> Re
     for (segment, seg_docs) in &by_segment {
         println!("{segment}");
         for d in seg_docs {
-            let rel = d.path.strip_prefix(&repo.root).unwrap_or(&d.path);
+            let rel = repo.display_path(&d.path);
             if d.title.is_empty() {
-                println!("  {}", rel.display());
+                println!("  {rel}");
             } else {
-                println!("  {:<48}  {}", rel.display().to_string(), d.title);
+                println!("  {rel:<48}  {}", d.title);
             }
         }
         println!();

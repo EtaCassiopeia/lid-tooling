@@ -45,12 +45,7 @@ impl Check for SchemaCheck {
 /// reference as the arrow doc writes it), never the resolved target or its
 /// content.
 fn skipped_findings(repo: &LidRepo) -> Vec<Finding> {
-    let rel = |p: &std::path::Path| {
-        p.strip_prefix(&repo.root)
-            .unwrap_or(p)
-            .display()
-            .to_string()
-    };
+    let rel = |p: &std::path::Path| crate::path::root_relative(p, &repo.root);
     let remediation =
         || Some("copy the file into the project, or remove the link or reference".to_owned());
     repo.skipped
@@ -496,5 +491,32 @@ mod tests {
     #[test]
     fn check_id_is_schema() {
         assert_eq!(SchemaCheck.id(), CheckId::Schema);
+    }
+
+    // Built by hand: creating a symlink on Windows needs extra rights.
+    #[test]
+    fn a_skipped_link_is_named_with_forward_slashes() {
+        let mut repo = repo_with(BTreeMap::new(), BTreeMap::new(), &[]);
+        repo.skipped = vec![
+            Skipped::Link {
+                path: PathBuf::from(r"/fake/root/docs\intent\out.md"),
+            },
+            Skipped::Reference {
+                arrow_doc: PathBuf::from(r"/fake/root/docs\arrows\auth.md"),
+                raw: "../x.md".to_owned(),
+            },
+        ];
+        let messages: Vec<_> = skipped_findings(&repo)
+            .into_iter()
+            .map(|f| f.message)
+            .collect();
+        assert!(
+            messages[0].starts_with("`docs/intent/out.md` leads"),
+            "{messages:?}"
+        );
+        assert!(
+            messages[1].starts_with("arrow `docs/arrows/auth.md` lists"),
+            "{messages:?}"
+        );
     }
 }

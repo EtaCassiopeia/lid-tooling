@@ -583,10 +583,10 @@ impl WatchGlob {
     fn plain(&self) -> String {
         match self {
             Self::Workspace(glob) => glob.clone(),
-            Self::Under { dir, pattern } => Path::new(&glob_literal(&dir.to_string_lossy()))
-                .join(pattern)
-                .to_string_lossy()
-                .into_owned(),
+            // Not `Path::join`: in a glob `\` escapes, it does not separate.
+            Self::Under { dir, pattern } => {
+                format!("{}/{pattern}", glob_literal(&lid_core::path::slash(dir)))
+            }
         }
     }
 }
@@ -2500,20 +2500,21 @@ mod tests {
         }
     }
 
-    // Unix paths.
-    #[cfg(unix)]
+    /// Makes a path such as `/repo` absolute on Windows.
+    const DRIVE: &str = if cfg!(windows) { "C:" } else { "" };
+
     #[test]
     fn base_refs_under_a_directory_with_glob_metacharacters_are_watched_literally() {
         let (_dir, repo) = repo_with_settings("settings:\n  base: main\n");
         let git = GitDirs {
-            git_dir: PathBuf::from("/w[1]/{a}/.git"),
-            common_dir: PathBuf::from("/w[1]/{a}/.git"),
+            git_dir: PathBuf::from(format!("{DRIVE}/w[1]/{{a}}/.git")),
+            common_dir: PathBuf::from(format!("{DRIVE}/w[1]/{{a}}/.git")),
         };
         let plain: Vec<_> = evidence_globs(&repo, Some(&git))
             .iter()
             .map(|g| watcher(g, false).glob_pattern)
             .collect();
-        let string = |s: &str| GlobPattern::String(s.to_owned());
+        let string = |s: &str| GlobPattern::String(format!("{DRIVE}{s}"));
         assert_eq!(
             plain,
             [
@@ -2529,7 +2530,7 @@ mod tests {
             .collect();
         let pattern = |base: &str, pattern: &str| {
             GlobPattern::Relative(RelativePattern {
-                base_uri: OneOf::Right(Url::from_directory_path(base).unwrap()),
+                base_uri: OneOf::Right(Url::from_directory_path(format!("{DRIVE}{base}")).unwrap()),
                 pattern: pattern.to_owned(),
             })
         };
@@ -3329,22 +3330,20 @@ mod tests {
         assert_eq!(evidence_globs(&repo, None), []);
     }
 
-    // Unix paths.
-    #[cfg(unix)]
     #[test]
     fn the_base_refs_are_watched_where_git_keeps_them() {
         let (_dir, repo) = repo_with_settings("settings:\n  base: main\n");
         let git = GitDirs {
-            git_dir: PathBuf::from("/repo/.git/worktrees/w"),
-            common_dir: PathBuf::from("/repo/.git"),
+            git_dir: PathBuf::from(format!("{DRIVE}/repo/.git/worktrees/w")),
+            common_dir: PathBuf::from(format!("{DRIVE}/repo/.git")),
         };
         let globs = evidence_globs(&repo, Some(&git));
         assert_eq!(
             globs.iter().map(WatchGlob::plain).collect::<Vec<_>>(),
             [
-                "/repo/.git/worktrees/w/HEAD",
-                "/repo/.git/refs/**",
-                "/repo/.git/packed-refs"
+                format!("{DRIVE}/repo/.git/worktrees/w/HEAD"),
+                format!("{DRIVE}/repo/.git/refs/**"),
+                format!("{DRIVE}/repo/.git/packed-refs"),
             ]
         );
         // Outside the workspace only a relative pattern is matched.
@@ -3354,7 +3353,7 @@ mod tests {
             .collect();
         let pattern = |base: &str, pattern: &str| {
             GlobPattern::Relative(RelativePattern {
-                base_uri: OneOf::Right(Url::from_directory_path(base).unwrap()),
+                base_uri: OneOf::Right(Url::from_directory_path(format!("{DRIVE}{base}")).unwrap()),
                 pattern: pattern.to_owned(),
             })
         };
@@ -3369,13 +3368,13 @@ mod tests {
         assert_eq!(
             watcher(
                 &WatchGlob::Under {
-                    dir: PathBuf::from("/repo/.git"),
+                    dir: PathBuf::from(r"C:\repo\.git"),
                     pattern: "HEAD"
                 },
                 false
             )
             .glob_pattern,
-            GlobPattern::String("/repo/.git/HEAD".to_owned())
+            GlobPattern::String("C:/repo/.git/HEAD".to_owned())
         );
         assert_eq!(
             watcher(&WatchGlob::Workspace("**/reports/*.xml".to_owned()), true).glob_pattern,

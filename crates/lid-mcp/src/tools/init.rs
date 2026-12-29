@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use lid_core::lock::ProjectLock;
+use lid_core::path::root_relative;
 use lid_core::scaffold;
 use rmcp::model::ErrorData;
 use schemars::JsonSchema;
@@ -131,12 +132,7 @@ fn init_blocking(
     );
     std::fs::write(&index_path, &index_yaml).map_err(McpToolError::Io)?;
 
-    let rel = |p: &Path| {
-        p.strip_prefix(&root)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .into_owned()
-    };
+    let rel = |p: &Path| root_relative(p, &root);
 
     let mut files_created = vec![rel(&index_path)];
     let mut files_kept = Vec::new();

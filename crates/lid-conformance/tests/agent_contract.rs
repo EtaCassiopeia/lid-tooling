@@ -398,6 +398,100 @@ fn every_query_output_path_is_root_relative() {
     }
 }
 
+/// Every string in `v`, however deep.
+fn strings(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(items) => items.iter().for_each(|i| strings(i, out)),
+        Value::Object(map) => map.values().for_each(|i| strings(i, out)),
+        _ => {}
+    }
+}
+
+// Only a Windows run can fail on a `\`.
+// @spec XS-015
+#[test]
+fn text_and_messages_name_project_files_relative_to_the_root_with_slashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    with_findings(root);
+    write(root, "tests/u.rs", "// @spec TASK-001\n");
+    write(
+        root,
+        "docs/intent/task/decisions/store.md",
+        "# Store\n\nUse a file.\n",
+    );
+    write(root, "docs/decisions/arch.md", "# Architecture\n");
+    let canonical = root.canonicalize().unwrap();
+    let clean = |what: &str, text: &str, names: &str| {
+        assert!(text.contains(names), "{what} does not name {names}: {text}");
+        assert!(!text.contains('\\'), "{what}: {text}");
+        for r in [root, canonical.as_path()] {
+            assert!(!text.contains(r.to_str().unwrap()), "{what}: {text}");
+        }
+    };
+
+    let specs = "docs/intent/task/task-specs.md";
+    let commands: [(&[&str], &str); 7] = [
+        (&["check"], "tests/t.rs"),
+        (&["fix"], specs),
+        (&["decisions"], "docs/intent/task/decisions/store.md"),
+        (&["decisions"], "docs/decisions/arch.md"),
+        (&["impact", "tests/u.rs", "no/such.rs"], "no/such.rs"),
+        (&["specs"], specs),
+        (&["refs", "TASK-001"], "tests/u.rs"),
+    ];
+    for (args, names) in commands {
+        for json in [false, true] {
+            let mut all = vec!["--root", root.to_str().unwrap()];
+            if json {
+                all.push("--json");
+            }
+            all.extend(args);
+            let out = String::from_utf8(cli::run(&all).stdout).unwrap();
+            let text = if json {
+                let mut found = Vec::new();
+                strings(&serde_json::from_str(&out).unwrap(), &mut found);
+                found.join("\n")
+            } else {
+                out
+            };
+            clean(&format!("lidc {args:?}, json: {json}"), &text, names);
+        }
+    }
+
+    let mut m = Mcp::start();
+    for (tool, mut input, names) in [
+        ("lid_check", json!({}), "tests/t.rs"),
+        ("lid_fix", json!({}), specs),
+        (
+            "lid_impact",
+            json!({"files": ["tests/u.rs", "no/such.rs"]}),
+            "no/such.rs",
+        ),
+        (
+            "lid_add_spec",
+            json!({"segment_id": "task", "spec_id": "TASK-003", "text": "The system shall x."}),
+            specs,
+        ),
+    ] {
+        input["project_root"] = json!(root);
+        let r = m.call(tool, &input);
+        assert!(!r.failed(), "{tool}: {}", r.text);
+        let text = serde_json::from_str(&r.text).map_or_else(
+            |_| r.text.clone(),
+            |mut v: Value| {
+                // The project root itself is a native path.
+                v.as_object_mut().unwrap().remove("root");
+                let mut found = Vec::new();
+                strings(&v, &mut found);
+                found.join("\n")
+            },
+        );
+        clean(tool, &text, names);
+    }
+}
+
 // @spec XS-011
 #[test]
 fn a_baselined_copy_keeps_its_id_in_both_front_ends() {

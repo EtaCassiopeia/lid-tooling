@@ -91,8 +91,7 @@ impl CaseFile {
             // A runner may write the path relative to a subdirectory, or absolute.
             Self::File(file) => path_suffix(rel, file) || path_suffix(file, rel),
             Self::Class(runs) => {
-                let stem = Path::new(rel).with_extension("");
-                let stem = stem.to_string_lossy().replace('\\', "/");
+                let stem = crate::path::slash(&Path::new(rel).with_extension(""));
                 runs.iter().any(|run| path_suffix(&stem, run))
             }
             Self::Unknown => false,
