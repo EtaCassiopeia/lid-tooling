@@ -46,12 +46,13 @@ Build the binaries with `cargo build --release`; they land in `target/release/`.
 `crates/lid-conformance` runs as part of `cargo test --workspace`. Its tests spawn `lidc`, `lid-mcp` and `lid-lsp`, building them from the current sources first; set `LID_BIN_DIR` to test prebuilt binaries instead.
 
 ```sh
-cargo test -p lid-conformance                 # contract, cross-surface, differential and state-machine tests
+cargo test -p lid-conformance                 # contract, cross-surface, differential, variant and state-machine tests
 cargo test -p lid-conformance -p lid-lsp -- --ignored --skip real_projects   # known gaps: each fails until its fix lands
 LID_CORPUS=<dir> cargo test -p lid-conformance --test corpus -- --ignored --nocapture
 ```
 
 - `LID_CASES` (default 256) sets the number of generated projects for the differential test against the reference model, and `LID_SURFACE_CASES` the number for the tests that drive the binaries.
+- `tests/lsp_variants.rs` compares `lid-lsp`'s answers on a project with those on a variant that should behave the same. When a new variant or request finds a difference that is intended, state it in `src/variant.rs` instead of leaving the case out.
 - A test marked `#[ignore = "gap …"]` reproduces an open finding. When it starts passing, remove the `#[ignore]` and mark its spec `[x]`.
 - The corpus field test loads every project under `LID_CORPUS` (each directory with a `docs/arrows/index.yaml`). It fails when `lidc` cannot load a project, when the surfaces disagree, or when a query command disagrees with its MCP twin, and lists differences from the reference model for triage. The report is `target/corpus-report.md`.
 - A project `lidc` refuses for a `schema_version` older than 2 is listed as skipped, not failed. So is a project named in `LID_CORPUS/.lid-corpus-skip`, one `name  reason` per line (the name is the project's `/`-separated path under `LID_CORPUS`), for an index known to break the format. A `` `code span` `` in the reason pins the error: the project is skipped only while its load error contains that text, and fails the test when it is refused for something else. An entry that no refused project used (a typo, or a project that loads now) fails the test too, so the list stays current, as does a name listed twice or a skip file that exists but cannot be read. Any other load error fails the test: a project that stops loading is a regression. The test also fails when every project was skipped.
