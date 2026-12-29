@@ -5,10 +5,13 @@
 //! The answers to compare with come from the server itself, on the plain
 //! project with its saved text. `lid_conformance::variant` says how each part
 //! of them must look in the variant.
+//!
+//! The diagnostics are compared with those of the first check, when no file
+//! is open.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use lid_conformance::generate::{
@@ -18,7 +21,7 @@ use lid_conformance::model::Model;
 use lid_conformance::surfaces::cli;
 use lid_conformance::surfaces::lsp::{Session, uri};
 use lid_conformance::variant::{
-    Buffers, Picks, Reliance, Texts, View, apply_edit, arb_picks, arb_reliance, buffers,
+    Buffers, Picks, Reliance, Texts, View, apply_edit, arb_picks, arb_reliance, buffers, findings,
     one_buffer, reliance_section, unordered,
 };
 use proptest::prelude::*;
@@ -587,6 +590,124 @@ proptest! {
         project.check(&plain, &mut lsp, &saved)?;
         let edited = project.edit(&mut lsp, saved);
         project.check(&plain, &mut lsp, &edited)?;
+    }
+}
+
+const INDEX: &str = "docs/arrows/index.yaml";
+
+/// What the server publishes for the plain project, where no file is open.
+/// `None` when it finds nothing.
+fn plain_findings(project: &Project) -> Option<HashMap<String, Vec<Value>>> {
+    let lsp = Session::start(&uri(&project.root));
+    let published = lsp.diagnostics().clone();
+    published
+        .values()
+        .any(|f| !f.is_empty())
+        .then_some(published)
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    // @spec XS-028
+    #[test]
+    fn diagnostics_follow_an_open_an_edit_and_a_close(
+        project in arb_project(), layout in arb_layout(), picks in arb_picks(),
+        found in any::<Index>(), linked_index in any::<bool>()
+    ) {
+        let Some(mut project) = Project::write(&project, layout, &[], &picks) else {
+            return Err(TestCaseError::reject("no spec ID to ask about"));
+        };
+        let Some(published) = plain_findings(&project) else {
+            return Err(TestCaseError::reject("no findings"));
+        };
+        let plain = project.view(&project.root);
+        let found_in = |rel: &&String| {
+            published.get(&plain.uri(rel)).is_some_and(|found| !found.is_empty())
+        };
+        let with_findings: Vec<&String> = project.texts.keys().filter(found_in).collect();
+        let mut opened = vec![found.get(&with_findings).as_str()];
+        if linked_index && link_index(&project.root) {
+            opened.push(INDEX);
+        }
+        for rel in opened {
+            let buffer = one_buffer(&picks, rel, &project.texts[rel]);
+            project.buffers.extend(buffer);
+        }
+
+        for root in &spellings(&project.root) {
+            let saved = project.view(root);
+            let mut lsp = Session::start(&saved.client_root);
+            let started = lsp.diagnostics().clone();
+            let expected = saved.diagnostics(&plain, &published);
+            prop_assert_eq!(&expected, &findings(&started), "start");
+            for rel in project.buffers.keys() {
+                lsp.open(&saved.uri(rel), &project.texts[rel]);
+            }
+            prop_assert_eq!(&expected, &findings(lsp.diagnostics()), "open");
+            let edited = project.edit(&mut lsp, saved);
+            let expected = edited.diagnostics(&plain, &published);
+            prop_assert_eq!(expected, findings(lsp.diagnostics()), "edit");
+            for rel in project.buffers.keys() {
+                let uri = edited.uri(rel);
+                lsp.close(&uri, &uri);
+            }
+            let mut closed = lsp.diagnostics().clone();
+            closed.retain(|uri, found| started.contains_key(uri) || !found.is_empty());
+            prop_assert_eq!(started, closed, "close");
+        }
+    }
+}
+
+/// Moves the index away and links to it. Whether it did: see [`spellings`].
+#[cfg(unix)]
+fn link_index(root: &Path) -> bool {
+    let target = root.join("shared-index.yaml");
+    std::fs::rename(root.join(INDEX), &target).unwrap();
+    std::os::unix::fs::symlink(target, root.join(INDEX)).unwrap();
+    true
+}
+
+#[cfg(not(unix))]
+fn link_index(_root: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
+proptest! {
+    #![proptest_config(config())]
+
+    // For XS-029, which is open.
+    #[test]
+    #[ignore = "gap: #311"]
+    fn a_file_opened_by_another_path_has_its_findings_once(
+        project in arb_project(), layout in arb_layout(), picks in arb_picks(),
+        found in any::<Index>()
+    ) {
+        let Some(mut project) = Project::write(&project, layout, &[], &picks) else {
+            return Err(TestCaseError::reject("no spec ID to ask about"));
+        };
+        let Some(published) = plain_findings(&project) else {
+            return Err(TestCaseError::reject("no findings"));
+        };
+        let plain = project.view(&project.root);
+        let found_in = |rel: &&String| {
+            published.get(&plain.uri(rel)).is_some_and(|found| !found.is_empty())
+        };
+        let with_findings: Vec<&String> = project.texts.keys().filter(found_in).collect();
+        let rel = found.get(&with_findings).as_str();
+        project.buffers = one_buffer(&picks, rel, &project.texts[rel]);
+
+        let link = &spellings(&project.root)[1];
+        let closed = project.view(link);
+        let open = closed.clone().opened_as(rel, &project.root.join(rel));
+        let mut lsp = Session::start(&closed.client_root);
+        lsp.open(&open.uri(rel), &project.texts[rel]);
+        let expected = open.diagnostics(&plain, &published);
+        prop_assert_eq!(expected, findings(lsp.diagnostics()), "open");
+        lsp.close(&open.uri(rel), &closed.uri(rel));
+        let expected = closed.diagnostics(&plain, &published);
+        prop_assert_eq!(expected, findings(lsp.diagnostics()), "close");
     }
 }
 

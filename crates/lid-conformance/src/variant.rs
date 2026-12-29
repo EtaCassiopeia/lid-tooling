@@ -9,6 +9,10 @@
 //! that points into the added lines. The whole answer is compared, so a field
 //! this module does not know must not change.
 //!
+//! The diagnostics of a variant are compared with those of the plain project
+//! with no file open: file, code, severity, message, start line and related
+//! information of each finding.
+//!
 //! Intended differences. [`View`] covers all but the last three, which no test
 //! meets yet. Handle one here when a test does, rather than leave the case
 //! out:
@@ -24,12 +28,13 @@
 //! - Of a file open under two URIs, only one buffer is used: the one the
 //!   request came from, else the one under the loaded path, else one whose path
 //!   is not a link, else the first by URI.
+//! - After an edit only `reverse-orphan`, `coverage` and `spec-status-counts`
+//!   follow the buffer; the others keep their saved line until a reload.
 //! - A file opened through its link's target gets no workspace findings and no
 //!   next-ID completion.
 //! - A link and its target that are both loaded define every ID twice.
-//! - After an edit only `reverse-orphan`, `coverage`, `spec-status-counts` and
-//!   the live `staleness` findings follow the buffer; the others keep their
-//!   saved line until a reload.
+//! - The live `staleness` findings follow the buffer too (XS-013), but no
+//!   generated project has stamps.
 //!
 //! Hover, go to definition and references of a segment name in the index are
 //! not compared: the tests ask about spec IDs only.
@@ -365,6 +370,38 @@ impl View {
         unordered(self.moved(plain, asked_from, answer))
     }
 
+    /// The diagnostics this view must get when `plain` got `published` with
+    /// no file open: file URI, code, severity, message, start line and
+    /// related information of each.
+    ///
+    /// Only the checks a buffer is held to follow its lines. The others keep
+    /// the saved line until a reload, and related information always does:
+    /// it has the closed file's URI, even of an open file.
+    pub fn diagnostics<'a>(
+        &self,
+        plain: &View,
+        published: impl IntoIterator<Item = (&'a String, &'a Vec<Value>)>,
+    ) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (uri, found) in published {
+            let rel = plain.rel(uri);
+            for finding in found {
+                let mut finding = placed(&self.uri(&rel), finding);
+                if FOLLOWS_BUFFER.contains(&finding["code"].as_str().unwrap_or_default()) {
+                    finding["line"] = json!(self.line(&rel, number(&finding["line"])));
+                }
+                for info in finding["related"].as_array_mut().into_iter().flatten() {
+                    let location = &mut info["location"];
+                    let rel = plain.rel(string(&location["uri"]));
+                    location["uri"] = json!(format!("{}/{rel}", self.root));
+                }
+                out.push(finding);
+            }
+        }
+        out.sort_by_cached_key(Value::to_string);
+        out
+    }
+
     /// `value`, whose ranges are in the file at `rel` unless it names another.
     fn moved(&self, plain: &View, rel: &str, value: &Value) -> Value {
         let fields = match value {
@@ -438,6 +475,34 @@ impl View {
 
 fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_else(|| panic!("not a string: {v}"))
+}
+
+/// The checks that `lid-lsp` runs on the text of an open file.
+const FOLLOWS_BUFFER: [&str; 3] = ["coverage", "reverse-orphan", "spec-status-counts"];
+
+/// What two views can agree on in a finding published for `uri`. The columns
+/// are not among it: in an open file some checks point at the ID only.
+fn placed(uri: &str, finding: &Value) -> Value {
+    json!({
+        "uri": uri,
+        "code": finding["code"],
+        "severity": finding["severity"],
+        "message": finding["message"],
+        "line": finding["range"]["start"]["line"],
+        "related": finding["relatedInformation"],
+    })
+}
+
+/// The findings `published`, in the form and order of [`View::diagnostics`].
+pub fn findings<'a>(
+    published: impl IntoIterator<Item = (&'a String, &'a Vec<Value>)>,
+) -> Vec<Value> {
+    let mut out: Vec<Value> = published
+        .into_iter()
+        .flat_map(|(uri, found)| found.iter().map(|finding| placed(uri, finding)))
+        .collect();
+    out.sort_by_cached_key(Value::to_string);
+    out
 }
 
 /// `answer` with every list of things that have a place sorted. One listed

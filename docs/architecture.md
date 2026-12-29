@@ -162,9 +162,10 @@ crate.
 
 The tests compare them: `differential_model` (model against `lid-core`), `cross_surface` (the same findings on every
 surface), `query_surfaces` (each `lidc` query command against its `lid-mcp` twin), `lsp_variants` (`lid-lsp`'s
-answers on a project against those on a variant of it, and its next spec ID against `lidc`'s), `mcp_state_machine`
-(random sequences of `lid-mcp` writes and edits behind its back), and `agent_contract`, example tests of the contract
-in lid-tooling's own specs under `docs/intent/`. `corpus` is a field test on real projects, run only on request.
+answers on a project against those on a variant of it, its diagnostics after an open, an edit and a close, and its
+next spec ID against `lidc`'s), `mcp_state_machine` (random sequences of `lid-mcp` writes and edits behind its back),
+and `agent_contract`, example tests of the contract in lid-tooling's own specs under `docs/intent/`. `corpus` is a
+field test on real projects, run only on request.
 [Development](contributing.md#conformance-harness) has the commands.
 
 ## The editor plugins
