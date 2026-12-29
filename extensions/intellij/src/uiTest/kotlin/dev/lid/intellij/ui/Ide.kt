@@ -31,12 +31,6 @@ object Ide {
         }
         function doc(rel) { return FDM.getDocument(vf(rel)); }
         function editor() { return FEM.getSelectedTextEditor(); }
-        /** A class of LSP4IJ, read through the plugin's class loader. */
-        function lsp4ij(name) {
-            var loader = com.intellij.ide.plugins.PluginManagerCore
-                .getPlugin(com.intellij.openapi.extensions.PluginId.getId('dev.lid')).getPluginClassLoader();
-            return java.lang.Class.forName('com.redhat.devtools.lsp4ij.' + name, true, loader);
-        }
         function rel(file) {
             var p = String(file.getPath()); var b = String(project.getBasePath()) + '/';
             return p.indexOf(b) === 0 ? p.substring(b.length) : p;
@@ -223,10 +217,12 @@ object Ide {
         """.trimIndent(),
     ).lines().filter(String::isNotBlank)
 
-    /** LSP4IJ's status of lid-lsp ("started", "stopped", ...). */
+    /** LSP4IJ's status of lid-lsp ("started", "stopped", ...), read through the plugin's class loader. */
     fun serverStatus(): String = js(
         """
-        var LSM = lsp4ij('LanguageServerManager')
+        var pluginLoader = com.intellij.ide.plugins.PluginManagerCore
+            .getPlugin(com.intellij.openapi.extensions.PluginId.getId('dev.lid')).getPluginClassLoader();
+        var LSM = java.lang.Class.forName('com.redhat.devtools.lsp4ij.LanguageServerManager', true, pluginLoader)
             .getMethod('getInstance', [com.intellij.openapi.project.Project]).invoke(null, [project]);
         String(LSM.getServerStatus('dev.lid.lsp'));
         """.trimIndent(),
