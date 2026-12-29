@@ -765,8 +765,9 @@ impl LidServer {
 
     /// Run `f` on a blocking thread with the server state. For handlers
     /// that read files from disk (references, rename and code actions read
-    /// every file citing a spec), so a large project does not hold up an
-    /// async worker serving other requests.
+    /// every file citing a spec, and go to definition reads the one defining
+    /// it), so a large project does not hold up an async worker serving other
+    /// requests.
     async fn blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(&State) -> T + Send + 'static,
@@ -1870,12 +1871,17 @@ impl LanguageServer for LidServer {
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);
         };
-        Ok(handlers::definition::definition_at_position(
-            &repo,
-            Path::new(uri.path()),
-            &doc.text,
-            position,
-        ))
+        self.blocking(move |state| {
+            let files = state.project_files(&repo, &uri);
+            handlers::definition::definition_at_position(
+                &repo,
+                &files,
+                Path::new(uri.path()),
+                &doc.text,
+                position,
+            )
+        })
+        .await
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
@@ -3043,6 +3049,26 @@ mod tests {
                 answer_while_a_read_blocks(&mut h, &root.join("src/login.rs"), LOGIN, req).await;
             let cited = Url::from_file_path(root.join("src/login.rs")).unwrap();
             assert_eq!(refs["result"][0]["uri"], cited.as_str(), "{refs}");
+        }
+
+        #[cfg(unix)]
+        #[tokio::test(flavor = "current_thread")]
+        async fn definition_reads_the_spec_file_off_the_runtime_thread() {
+            // One line lower than loaded, so the stored line would be wrong.
+            const MOVED: &str = "# auth\n\n\n- [x] **AUTH-001**: The system shall log in.\n";
+            let (_dir, root, mut h) = auth_project().await;
+            let login = Url::from_file_path(root.join("src/login.rs")).unwrap();
+            open(&mut h, &login, LOGIN).await;
+            let req = Request::build("textDocument/definition")
+                .id(2)
+                .params(json!({"textDocument": {"uri": login},
+                    "position": {"line": 0, "character": 12}}))
+                .finish();
+            let specs = root.join("docs/intent/auth/auth-specs.md");
+            let found = answer_while_a_read_blocks(&mut h, &specs, MOVED, req).await;
+            let specs = Url::from_file_path(specs).unwrap();
+            assert_eq!(found["result"]["uri"], specs.as_str(), "{found}");
+            assert_eq!(found["result"]["range"]["start"]["line"], 3, "{found}");
         }
 
         #[cfg(unix)]

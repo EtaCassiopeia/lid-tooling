@@ -9,6 +9,8 @@
 use std::ops::Range as ByteRange;
 use std::path::Path;
 
+use lid_core::SpecId;
+use lid_core::parse::markdown::spec_line_matches;
 use lid_core::parse::source::{TextCitation, find_citations_in_text};
 use tower_lsp::lsp_types::{Position, Range};
 
@@ -84,9 +86,74 @@ pub fn citation_at<'a>(
         .map(|c| (line, c))
 }
 
+/// The range of the ID in every spec line of `text` that defines `id`.
+#[must_use]
+pub fn definition_ranges(text: &str, id: &SpecId) -> Vec<Range> {
+    let found = spec_line_matches(text)
+        .filter(|(_, m)| m.id == *id)
+        .map(|(line, m)| (line, m.id_byte_range));
+    lsp_ranges(text, found)
+}
+
+/// The range of the ID in every citation of `id` in `text`, the content of
+/// the file at `path`.
+#[must_use]
+pub fn citation_ranges(path: &Path, text: &str, id: &SpecId) -> Vec<Range> {
+    let found = find_citations_in_text(path, text)
+        .into_iter()
+        .filter(|c| c.id == *id)
+        .map(|c| (c.line, c.byte_range));
+    lsp_ranges(text, found)
+}
+
+/// LSP ranges of byte ranges given with the 0-based line of `text` they are on.
+fn lsp_ranges(text: &str, found: impl Iterator<Item = (usize, ByteRange<usize>)>) -> Vec<Range> {
+    let lines: Vec<&str> = text.lines().collect();
+    found
+        .filter_map(|(idx, bytes)| {
+            let line = lines.get(idx)?;
+            Some(byte_range_to_lsp_range(
+                u32::try_from(idx).ok()?,
+                line,
+                &bytes,
+            ))
+        })
+        .collect()
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn columns(ranges: &[Range]) -> Vec<(u32, u32, u32)> {
+        ranges
+            .iter()
+            .map(|r| (r.start.line, r.start.character, r.end.character))
+            .collect()
+    }
+
+    #[test]
+    fn definition_ranges_cover_each_definition_outside_fences() {
+        let id = SpecId::parse("AUTH-001").unwrap();
+        let text = "- [x] **AUTH-001**: a\n- [ ] **AUTH-002**: b\n```\n- [x] **AUTH-001**: c\n```\n- [ ] **AUTH-001**: d\n";
+        assert_eq!(
+            columns(&definition_ranges(text, &id)),
+            [(0, 8, 16), (5, 8, 16)]
+        );
+        assert_eq!(definition_ranges("", &id), []);
+    }
+
+    #[test]
+    fn citation_ranges_cover_each_citation_in_utf16_columns() {
+        let id = SpecId::parse("AUTH-001").unwrap();
+        let text = "// é @spec AUTH-001, AUTH-002, AUTH-001\nfn a() {}\n// @spec AUTH-001\n";
+        assert_eq!(
+            columns(&citation_ranges(Path::new("src/a.rs"), text, &id)),
+            [(0, 11, 19), (0, 31, 39), (2, 9, 17)]
+        );
+        assert_eq!(citation_ranges(Path::new("src/a.rs"), "", &id), []);
+    }
 
     #[test]
     fn ascii_columns_equal_bytes() {

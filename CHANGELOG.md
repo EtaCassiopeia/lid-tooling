@@ -181,6 +181,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   escaped differently (`%40` for `@`). They read the file on disk instead, so with unsaved changes a rename could edit the
   wrong line, and "Add spec" could add an ID twice. A file the project loads under two paths is now edited and listed
   once; the repeated edit could corrupt the file.
+- Editors: with unsaved edits in a file, find references and go to definition pointed at the lines of the last save. They
+  now use the lines on screen, and leave out a citation or spec you removed. An ID cited twice on one line is listed at
+  both places; the first was listed twice.
 - Two edits of a project at the same time no longer lose one of them. Two agents using `lid-mcp`, one agent sending two
   calls at once, or an agent and the Intent Navigator could each be told their edit was saved when only one was, and
   `lid_add_spec` could add the same ID twice. Edits now wait for each other, for up to 30 seconds. The same goes for

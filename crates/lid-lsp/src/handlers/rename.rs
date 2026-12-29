@@ -27,9 +27,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use super::files::ProjectFiles;
-use super::position::{byte_range_to_lsp_range, citation_at, line_and_cursor};
-use lid_core::parse::markdown::{spec_line_match_at, spec_line_matches};
-use lid_core::parse::source::find_citations_in_text;
+use super::position::{
+    byte_range_to_lsp_range, citation_at, citation_ranges, definition_ranges, line_and_cursor,
+};
+use lid_core::parse::markdown::spec_line_match_at;
 use lid_core::{LidRepo, SpecId, model::SpecCitation};
 use thiserror::Error;
 use tower_lsp::lsp_types::{Position, PrepareRenameResponse, TextEdit, Url, WorkspaceEdit};
@@ -135,28 +136,16 @@ pub fn rename_at_position(
         let Some((uri, content)) = files.read(&spec_file.path) else {
             continue;
         };
-        let lines: Vec<&str> = content.lines().collect();
-        for (line_idx, m) in spec_line_matches(&content) {
-            if m.id != old_id {
-                continue;
-            }
-            let Some(line) = lines.get(line_idx) else {
-                continue;
-            };
-            let edit = TextEdit {
-                range: byte_range_to_lsp_range(
-                    u32::try_from(line_idx).unwrap_or(u32::MAX),
-                    line,
-                    &m.id_byte_range,
-                ),
-                new_text: new_name.to_owned(),
-            };
-            add_edit(&mut changes, &uri, edit);
+        for range in definition_ranges(&content, &old_id) {
+            add_edit(
+                &mut changes,
+                &uri,
+                TextEdit::new(range, new_name.to_owned()),
+            );
         }
     }
 
-    // Edit every citation site. Group by file so we read each file
-    // once, then scan its text for citations of `old_id`.
+    // Edit every citation site. Group by file so we read each file once.
     let citation_files: BTreeSet<&Path> = repo
         .citations
         .iter()
@@ -168,23 +157,12 @@ pub fn rename_at_position(
         let Some((uri, content)) = files.read(path) else {
             continue;
         };
-        let lines: Vec<&str> = content.lines().collect();
-        for c in find_citations_in_text(path, &content) {
-            if c.id != old_id {
-                continue;
-            }
-            let Some(line) = lines.get(c.line) else {
-                continue;
-            };
-            let edit = TextEdit {
-                range: byte_range_to_lsp_range(
-                    u32::try_from(c.line).unwrap_or(u32::MAX),
-                    line,
-                    &c.byte_range,
-                ),
-                new_text: new_name.to_owned(),
-            };
-            add_edit(&mut changes, &uri, edit);
+        for range in citation_ranges(path, &content, &old_id) {
+            add_edit(
+                &mut changes,
+                &uri,
+                TextEdit::new(range, new_name.to_owned()),
+            );
         }
     }
 

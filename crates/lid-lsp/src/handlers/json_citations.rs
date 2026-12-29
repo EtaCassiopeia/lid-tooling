@@ -305,14 +305,19 @@ fn hover_and_definition_resolve_an_entry() {
     assert!(body.value.contains("AUTH-001"), "{}", body.value);
     assert!(hover::hover_at_position(&f.repo, &f.evals(), EVALS, pos(1, 20)).is_none());
 
-    match definition::definition_at_position(&f.repo, &f.evals(), EVALS, pos(5, 12)) {
+    let store = DocStore::new();
+    let files = ProjectFiles::of(&f.repo, &store);
+    match definition::definition_at_position(&f.repo, &files, &f.evals(), EVALS, pos(5, 12)) {
         Some(GotoDefinitionResponse::Scalar(loc)) => {
             assert_eq!(loc.uri, f.uri("docs/intent/auth/auth-specs.md"));
             assert_eq!(loc.range.start.line, 2);
         }
         other => panic!("{other:?}"),
     }
-    assert!(definition::definition_at_position(&f.repo, &f.evals(), EVALS, pos(1, 20)).is_none());
+    assert!(
+        definition::definition_at_position(&f.repo, &files, &f.evals(), EVALS, pos(1, 20))
+            .is_none()
+    );
 }
 
 #[test]

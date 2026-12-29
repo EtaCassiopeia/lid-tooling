@@ -143,7 +143,7 @@ impl<'a> ProjectFiles<'a> {
             return Some(buffer.clone());
         }
         let text = std::fs::read_to_string(path)
-            .inspect_err(|e| tracing::warn!(path = %path.display(), "left out, not readable: {e}"))
+            .inspect_err(|e| tracing::warn!(path = %path.display(), "not readable: {e}"))
             .ok()?;
         Some((self.uri(path)?, Arc::new(text)))
     }

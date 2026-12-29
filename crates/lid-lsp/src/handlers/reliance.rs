@@ -408,7 +408,8 @@ mod tests {
             assert!(body.value.contains(id), "{id}: {}", body.value);
             assert_eq!(slice(PAGE, hover.range.unwrap()), text);
 
-            let found = definition::definition_at_position(&f.repo, &f.page(), PAGE, position);
+            let found =
+                definition::definition_at_position(&f.repo, &f.files(), &f.page(), PAGE, position);
             let Some(GotoDefinitionResponse::Scalar(location)) = found else {
                 panic!("no single definition for {id}");
             };
