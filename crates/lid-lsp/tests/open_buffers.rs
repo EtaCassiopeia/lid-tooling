@@ -602,3 +602,254 @@ fn a_spec_removed_from_the_buffer_has_no_definition() {
         sorted(vec![(source.clone(), 0, 9, 17), (design, 2, 13, 21)])
     );
 }
+
+/// The project opened through a symlink that is in another folder than the
+/// project: every answer names the files as the client does.
+#[cfg(unix)]
+mod symlinked {
+    use super::*;
+
+    const INDEX_PATH: &str = "docs/arrows/index.yaml";
+    const ARROW_PATH: &str = "docs/arrows/auth.md";
+    const LLD_PATH: &str = "docs/intent/auth/auth-design.md";
+    const DECISION_PATH: &str = "docs/intent/auth/decisions/tokens.md";
+    const LOGIN_PATH: &str = "docs/intent/login/login-specs.md";
+
+    /// The project at `<top>/a/b/real`, opened as `<top>/alias`.
+    fn far_alias() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let (dir, top) = temp();
+        let (real, alias) = (top.join("a/b/real"), top.join("alias"));
+        project(&real);
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        (dir, top, alias)
+    }
+
+    impl Session {
+        /// Name, URI and line of each spec that matches `query`.
+        fn symbols(&mut self, query: &str) -> Vec<(String, String, u64)> {
+            self.request("workspace/symbol", &json!({"query": query}))
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    (
+                        s["name"].as_str().unwrap().to_owned(),
+                        s["location"]["uri"].as_str().unwrap().to_owned(),
+                        s["location"]["range"]["start"]["line"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        }
+
+        /// The URIs the first code lens of `uri` opens.
+        fn lens_uris(&mut self, uri: &str) -> Vec<String> {
+            let lenses = self.request(
+                "textDocument/codeLens",
+                &json!({"textDocument": {"uri": uri}}),
+            );
+            lenses[0]["command"]["arguments"][2]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["uri"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        /// The targets of the document links in `uri`.
+        fn links(&mut self, uri: &str) -> Vec<String> {
+            self.request(
+                "textDocument/documentLink",
+                &json!({"textDocument": {"uri": uri}}),
+            )
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["target"].as_str().unwrap().to_owned())
+            .collect()
+        }
+
+        /// The URI of the related location on `line` in the next diagnostics
+        /// published for `uri` that have one there.
+        fn related(&mut self, uri: &str, line: u64) -> String {
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let msg = self.rx.recv_timeout(left).expect("related location");
+                if msg["method"] != "textDocument/publishDiagnostics" || msg["params"]["uri"] != uri
+                {
+                    continue;
+                }
+                let found = msg["params"]["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|d| d["relatedInformation"].as_array())
+                    .flatten()
+                    .map(|r| &r["location"])
+                    .find(|l| l["range"]["start"]["line"] == line);
+                if let Some(location) = found {
+                    return location["uri"].as_str().unwrap().to_owned();
+                }
+            }
+        }
+    }
+
+    // @spec CORE-060
+    #[test]
+    fn definition_symbols_and_lenses_use_the_clients_root() {
+        for cited_file_open in [false, true] {
+            let (_dir, _top, alias) = far_alias();
+            let at = |rel: &str| uri(&alias.join(rel));
+            let mut s = Session::start(&alias);
+            s.open(&at(SPECS_PATH), SPECS);
+            if cited_file_open {
+                s.open(&at(SOURCE_PATH), SOURCE);
+            }
+            assert_eq!(s.lens_uris(&at(SPECS_PATH)), [at(SOURCE_PATH)]);
+            assert_eq!(s.symbols(""), [("AUTH-001".to_owned(), at(SPECS_PATH), 0)]);
+            s.open(&at("src/new.rs"), SOURCE);
+            assert_eq!(s.definition(&at("src/new.rs"), 0)["uri"], at(SPECS_PATH));
+        }
+    }
+
+    // @spec CORE-060
+    #[test]
+    fn document_links_use_the_clients_root() {
+        let (_dir, top, alias) = far_alias();
+        let at = |rel: &str| uri(&alias.join(rel));
+        // Next to the real root and not next to the alias.
+        write(&top, "a/b/outside.md", "# outside\n");
+        let mut s = Session::start(&alias);
+        s.open(
+            &at(INDEX_PATH),
+            "schema_version: 2\narrows:\n  auth:\n    detail: auth.md\n  up:\n    detail: ../intent/auth/auth-specs.md\n  out:\n    detail: ../../../outside.md\n",
+        );
+        assert_eq!(
+            s.links(&at(INDEX_PATH)),
+            [
+                at(ARROW_PATH),
+                at(SPECS_PATH),
+                uri(&top.join("a/b/outside.md"))
+            ]
+        );
+        s.open(
+            &at(ARROW_PATH),
+            "# auth\n\n## References\n\n### EARS\n- docs/intent/auth/auth-specs.md\n\n### Code\n- src/a.rs\n",
+        );
+        assert_eq!(s.links(&at(ARROW_PATH)), [at(SPECS_PATH), at(SOURCE_PATH)]);
+    }
+
+    // @spec CORE-060
+    #[test]
+    fn related_locations_use_the_clients_root() {
+        let (_dir, _top, alias) = far_alias();
+        // The ID is defined a second time here.
+        write(&alias, LOGIN_PATH, SPECS);
+        let at = |rel: &str| uri(&alias.join(rel));
+        let mut s = Session::start(&alias);
+        assert_eq!(s.related(&at(LOGIN_PATH), 0), at(SPECS_PATH));
+        s.open(&at(LOGIN_PATH), SPECS);
+        assert_eq!(s.related(&at(LOGIN_PATH), 0), at(SPECS_PATH));
+        write(&alias, SPECS_PATH, &unsaved(SPECS));
+        s.send(
+            &json!({"jsonrpc": "2.0", "method": "textDocument/didSave", "params":
+            {"textDocument": {"uri": at(SPECS_PATH)}}}),
+        );
+        assert_eq!(s.related(&at(LOGIN_PATH), 1), at(SPECS_PATH));
+        s.send(
+            &json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params":
+            {"textDocument": {"uri": at(LOGIN_PATH)}}}),
+        );
+        assert_eq!(s.related(&at(LOGIN_PATH), 1), at(SPECS_PATH));
+    }
+
+    // @spec CORE-060
+    #[test]
+    fn graph_paths_use_the_clients_root() {
+        let (_dir, _top, alias) = far_alias();
+        write(&alias, LLD_PATH, "# auth\n");
+        write(&alias, DECISION_PATH, "# tokens\n");
+        let mut s = Session::start(&alias);
+        let graph = s.request("lid/graph", &json!({}));
+        let node = &graph["nodes"][0];
+        assert_eq!(node["id"], "auth", "{graph}");
+        for (field, rel) in [
+            ("specFile", SPECS_PATH),
+            ("lldFile", LLD_PATH),
+            ("arrowDoc", ARROW_PATH),
+        ] {
+            assert_eq!(node[field], alias.join(rel).to_str().unwrap(), "{field}");
+        }
+        assert_eq!(
+            node["decisionDocs"],
+            json!([alias.join(DECISION_PATH).to_str().unwrap()])
+        );
+    }
+
+    // @spec CORE-060
+    #[test]
+    fn a_linked_file_opened_by_its_target_is_named_as_opened() {
+        let (_dir, root) = temp();
+        project(&root);
+        write(&root, "docs/shared/auth.md", SPECS);
+        link(&root, "docs/shared/auth.md", SPECS_PATH);
+        let (target, source) = (
+            uri(&root.join("docs/shared/auth.md")),
+            uri(&root.join(SOURCE_PATH)),
+        );
+        let mut s = Session::start(&root);
+        s.open(&target, SPECS);
+        s.open(&source, SOURCE);
+        assert_eq!(s.definition(&source, 0)["uri"], target);
+        assert_eq!(s.symbols(""), [("AUTH-001".to_owned(), target, 0)]);
+    }
+
+    // @spec CORE-060
+    #[test]
+    fn links_name_a_linked_file_by_its_link_until_it_is_opened_by_its_target() {
+        let (_dir, root) = temp();
+        project(&root);
+        write(&root, "docs/shared/auth.md", SPECS);
+        link(&root, "docs/shared/auth.md", SPECS_PATH);
+        let at = |rel: &str| uri(&root.join(rel));
+        let target = at("docs/shared/auth.md");
+        let mut s = Session::start(&root);
+        s.open(
+            &at(INDEX_PATH),
+            "schema_version: 2\narrows:\n  auth:\n    detail: ../intent/auth/auth-specs.md\n",
+        );
+        s.open(
+            &at(ARROW_PATH),
+            "# auth\n\n## References\n\n### EARS\n- docs/intent/auth/auth-specs.md\n",
+        );
+        assert_eq!(s.links(&at(INDEX_PATH)), [at(SPECS_PATH)]);
+        assert_eq!(s.links(&at(ARROW_PATH)), [at(SPECS_PATH)]);
+        s.open(&target, SPECS);
+        assert_eq!(s.links(&at(INDEX_PATH)), [target.as_str()]);
+        assert_eq!(s.links(&at(ARROW_PATH)), [target.as_str()]);
+    }
+
+    // @spec CORE-060
+    #[test]
+    fn a_lens_opens_a_citing_file_as_the_client_opened_it() {
+        let (_dir, root) = temp();
+        project(&root);
+        link(&root, SOURCE_PATH, "linked/a.rs");
+        let (specs, linked) = (uri(&root.join(SPECS_PATH)), uri(&root.join("linked/a.rs")));
+        let mut s = Session::start(&root);
+        s.open(&specs, SPECS);
+        s.open(&linked, SOURCE);
+        assert_eq!(s.lens_uris(&specs), [linked]);
+    }
+
+    // @spec CORE-060
+    #[test]
+    fn a_spec_file_loaded_under_two_paths_has_each_symbol_once() {
+        let (_dir, root) = project_with_both_loaded();
+        let source = uri(&root.join(SOURCE_PATH));
+        let mut s = Session::start(&root);
+        s.open(&source, SOURCE);
+        assert_ne!(s.definition(&source, 0), Value::Null);
+        assert_eq!(s.symbols("").len(), 1);
+    }
+}

@@ -184,6 +184,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - Editors: with unsaved edits in a file, find references and go to definition pointed at the lines of the last save. They
   now use the lines on screen, and leave out a citation or spec you removed. An ID cited twice on one line is listed at
   both places; the first was listed twice.
+- Editors: with the project opened through a symlink, go to definition, workspace symbols, the list a code lens opens,
+  document links, the related location of a finding and the files the Intent Navigator opens named the real folder. They
+  now use the folder as you opened it. A link whose `detail:` path has `..` in it names the file it leads to, and a spec
+  file loaded under two paths has each spec once in the workspace symbols.
 - Two edits of a project at the same time no longer lose one of them. Two agents using `lid-mcp`, one agent sending two
   calls at once, or an agent and the Intent Navigator could each be told their edit was saved when only one was, and
   `lid_add_spec` could add the same ID twice. Edits now wait for each other, for up to 30 seconds. The same goes for

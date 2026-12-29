@@ -286,8 +286,9 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): () => void {
     ensured.server.notify('workspace/didChangeWatchedFiles', { changes: [{ uri, type: 2 }] })
   })
 
-  /** `file` relative to `root`. lid-lsp reports canonical paths, and Orca's folder may not be
-   *  one (a symlink on the way, /tmp on macOS), so the canonical root is tried as well. */
+  /** `file` relative to `root`. Older versions of lid-lsp report canonical paths, and Orca's
+   *  folder may not be one (a symlink on the way, /tmp on macOS), so the canonical root is tried
+   *  as well. */
   function relativeToWorkspace(root: string, file: string): string | undefined {
     const direct = insideWorkspace(root, file)
     if (direct !== undefined) return direct

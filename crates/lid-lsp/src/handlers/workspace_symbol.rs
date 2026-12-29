@@ -5,18 +5,27 @@
 //! case-insensitive substring against the spec ID — empty query
 //! returns everything.
 
+use std::collections::BTreeSet;
+
+use super::files::ProjectFiles;
+use super::references::line_location;
 use lid_core::LidRepo;
-use tower_lsp::lsp_types::{Location, Position, Range, SymbolInformation, SymbolKind, Url};
+use tower_lsp::lsp_types::{SymbolInformation, SymbolKind};
 
 /// Build the workspace-symbol response.
 ///
-/// Sorted by spec ID so the editor's quick-open list is stable.
-pub fn list_symbols(repo: &LidRepo, query: &str) -> Vec<SymbolInformation> {
+/// Sorted by spec ID so the editor's quick-open list is stable. A spec file
+/// loaded under several paths is listed once.
+pub(crate) fn list_symbols(
+    repo: &LidRepo,
+    files: &ProjectFiles<'_>,
+    query: &str,
+) -> Vec<SymbolInformation> {
     let needle = query.to_ascii_uppercase();
     let mut symbols: Vec<SymbolInformation> = Vec::new();
 
     for spec_file in &repo.specs {
-        let Ok(uri) = Url::from_file_path(&spec_file.path) else {
+        let Some(uri) = files.uri(&spec_file.path) else {
             continue;
         };
         let container = spec_file
@@ -29,31 +38,23 @@ pub fn list_symbols(repo: &LidRepo, query: &str) -> Vec<SymbolInformation> {
             if !needle.is_empty() && !line.id.as_str().contains(&needle) {
                 continue;
             }
-            let target = u32::try_from(line.line.saturating_sub(1)).unwrap_or(0);
             #[allow(deprecated)]
             symbols.push(SymbolInformation {
                 name: line.id.to_string(),
                 kind: SymbolKind::CONSTANT,
                 tags: None,
                 deprecated: None,
-                location: Location {
-                    uri: uri.clone(),
-                    range: Range {
-                        start: Position {
-                            line: target,
-                            character: 0,
-                        },
-                        end: Position {
-                            line: target.saturating_add(1),
-                            character: 0,
-                        },
-                    },
-                },
+                location: line_location(uri.clone(), line.line),
                 container_name: container.clone(),
             });
         }
     }
 
+    let mut seen = BTreeSet::new();
+    symbols.retain(|s| {
+        let at = &s.location;
+        seen.insert((s.name.clone(), at.uri.clone(), at.range.start.line))
+    });
     symbols.sort_by(|a, b| a.name.cmp(&b.name));
     symbols
 }
@@ -65,7 +66,7 @@ mod tests {
     use std::path::PathBuf;
 
     use lid_core::model::{SpecFile, SpecLine, SpecStatus};
-    use lid_core::{ArrowIndex, SpecId, Unmapped};
+    use lid_core::{ArrowIndex, DocStore, SpecId, Unmapped};
 
     use super::*;
 
@@ -120,13 +121,17 @@ mod tests {
         }
     }
 
+    fn symbols_of(repo: &LidRepo, query: &str) -> Vec<SymbolInformation> {
+        list_symbols(repo, &ProjectFiles::of(repo, &DocStore::new()), query)
+    }
+
     #[test]
     fn empty_query_returns_every_spec_sorted() {
         let repo = make_repo(&[
             ("docs/specs/auth-specs.md", &["AUTH-002", "AUTH-001"]),
             ("docs/specs/billing-specs.md", &["BILL-001"]),
         ]);
-        let symbols = list_symbols(&repo, "");
+        let symbols = symbols_of(&repo, "");
         let names: Vec<_> = symbols.iter().map(|s| s.name.clone()).collect();
         assert_eq!(names, vec!["AUTH-001", "AUTH-002", "BILL-001"]);
     }
@@ -137,7 +142,7 @@ mod tests {
             ("docs/specs/auth-specs.md", &["AUTH-001", "AUTH-002"]),
             ("docs/specs/billing-specs.md", &["BILL-001"]),
         ]);
-        let symbols = list_symbols(&repo, "auth");
+        let symbols = symbols_of(&repo, "auth");
         let names: Vec<_> = symbols.iter().map(|s| s.name.clone()).collect();
         assert_eq!(names, vec!["AUTH-001", "AUTH-002"]);
     }
@@ -145,15 +150,28 @@ mod tests {
     #[test]
     fn query_matches_middle_of_id() {
         let repo = make_repo(&[("docs/specs/auth-specs.md", &["AUTH-001", "BILL-001"])]);
-        let symbols = list_symbols(&repo, "-00");
+        let symbols = symbols_of(&repo, "-00");
         // Both end in `-001`, so substring match catches both.
         assert_eq!(symbols.len(), 2);
     }
 
     #[test]
+    fn an_id_defined_in_two_files_is_listed_for_each() {
+        let repo = make_repo(&[
+            ("docs/specs/auth-specs.md", &["AUTH-001"]),
+            ("docs/specs/login-specs.md", &["AUTH-001"]),
+        ]);
+        let files: Vec<_> = symbols_of(&repo, "")
+            .into_iter()
+            .filter_map(|s| s.container_name)
+            .collect();
+        assert_eq!(files, ["auth-specs.md", "login-specs.md"]);
+    }
+
+    #[test]
     fn symbols_carry_container_name() {
         let repo = make_repo(&[("docs/specs/auth-specs.md", &["AUTH-001"])]);
-        let symbols = list_symbols(&repo, "");
+        let symbols = symbols_of(&repo, "");
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].container_name.as_deref(), Some("auth-specs.md"));
     }
@@ -161,7 +179,7 @@ mod tests {
     #[test]
     fn symbol_location_points_at_correct_line() {
         let repo = make_repo(&[("docs/specs/auth-specs.md", &["AUTH-001", "AUTH-002"])]);
-        let symbols = list_symbols(&repo, "");
+        let symbols = symbols_of(&repo, "");
         // SpecLine.line is 1-based (i+1 in the helper, so AUTH-001 = line 1).
         assert_eq!(symbols[0].location.range.start.line, 0);
         assert_eq!(symbols[1].location.range.start.line, 1);
@@ -170,7 +188,7 @@ mod tests {
     #[test]
     fn empty_repo_returns_empty_list() {
         let repo = make_repo(&[]);
-        let found = list_symbols(&repo, "");
+        let found = symbols_of(&repo, "");
         assert!(found.is_empty(), "{found:?}");
     }
 }
