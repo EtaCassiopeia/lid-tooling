@@ -57,13 +57,11 @@ impl ClientRoot {
         })
     }
 
-    /// The URI of `path` as the client spells it (`/var/...`, not
-    /// `/private/var/...`), when it lies under the root.
-    pub(crate) fn uri(&self, path: &Path) -> Option<Url> {
-        match path.strip_prefix(&self.resolved) {
-            Ok(rest) => Url::from_file_path(self.spelled.join(rest)).ok(),
-            Err(_) => Url::from_file_path(path).ok(),
-        }
+    /// `path` as the client spells it (`/var/...`, not `/private/var/...`),
+    /// when it lies under the root.
+    pub(crate) fn path(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(&self.resolved)
+            .map_or_else(|_| path.to_path_buf(), |rest| self.spelled.join(rest))
     }
 }
 
@@ -81,12 +79,13 @@ pub(crate) struct ProjectFiles<'a> {
 }
 
 impl<'a> ProjectFiles<'a> {
-    /// The files of `repo` for a request from the document `request`.
+    /// The files of `repo` for a request from the document `request`, or for
+    /// one that comes from no document.
     pub(crate) fn new(
         repo: &LidRepo,
         store: &DocStore,
         client_root: Option<&'a ClientRoot>,
-        request: &Url,
+        request: Option<&Url>,
     ) -> Self {
         let mut open: Vec<_> = store
             .snapshot_all()
@@ -103,7 +102,11 @@ impl<'a> ProjectFiles<'a> {
                 // Source files are not loaded documents, and are scanned under
                 // their real path only.
                 let is_link = under_root(&repo.root, &path).is_none_or(|p| p != real);
-                let rank = (uri != *request, repo.loaded_path(&path).is_none(), is_link);
+                let rank = (
+                    request != Some(&uri),
+                    repo.loaded_path(&path).is_none(),
+                    is_link,
+                );
                 Some((rank, uri, real, Arc::clone(&doc.text)))
             })
             .collect();
@@ -152,15 +155,15 @@ impl<'a> ProjectFiles<'a> {
 /// The URI of `path` as the client spells it: rebased onto its workspace root
 /// when there is one and `path` lies under it.
 pub(crate) fn client_uri(root: Option<&ClientRoot>, path: &Path) -> Option<Url> {
-    root.map_or_else(|| Url::from_file_path(path).ok(), |root| root.uri(path))
+    let spelled = root.map(|root| root.path(path));
+    Url::from_file_path(spelled.as_deref().unwrap_or(path)).ok()
 }
 
 #[cfg(test)]
 impl ProjectFiles<'_> {
-    /// The files for a request from a document that is not in the project.
-    #[allow(clippy::unwrap_used)]
+    /// The files for a request that comes from no document.
     pub(crate) fn of(repo: &LidRepo, store: &DocStore) -> Self {
-        Self::new(repo, store, None, &Url::parse("untitled:x").unwrap())
+        Self::new(repo, store, None, None)
     }
 }
 

@@ -105,7 +105,8 @@ buffers are also checked as you type, for unknown citations, uncovered specs and
 been overtaken by a newer one is dropped, and the check, store and publish of a reload happen under one lock, so an
 older snapshot never replaces a newer one. `formal/lid-lsp/LspReload.tla` models this. Loading, and the requests that
 read other files from disk (references, rename and code actions read every file citing a spec, and go to definition
-reads the one defining it), run on blocking threads, so they do not hold up the async workers serving other requests.
+reads the one defining it) or resolve paths there (workspace symbols, code lenses and document links), run on blocking
+threads, so they do not hold up the async workers serving other requests.
 
 **Language features.** Hover, go-to-definition, find references, rename, completion, workspace symbols, code lenses
 with citation counts, quick fixes, document links, outline symbols and semantic highlighting all work on spec IDs, in
@@ -117,7 +118,7 @@ advertises `capabilities.experimental.lidNavigator.version = 1`.
 
 | Message | Direction | Purpose |
 |---------|-----------|---------|
-| `lid/graph` | request, client → server | Returns the graph: nodes with status, spec counts and files; `blocks` and `child` edges; clusters. While the last load failed, or panicked inside the server, it answers that load error (an internal error) instead of a graph, until a load succeeds; it does not retry discovery |
+| `lid/graph` | request, client → server | Returns the graph: nodes with status, spec counts and files (absolute paths, under the project root as the client spells it); `blocks` and `child` edges; clusters. While the last load failed, or panicked inside the server, it answers that load error (an internal error) instead of a graph, until a load succeeds; it does not retry discovery |
 | `workspace/executeCommand` | request, client → server | One of `lid.navigator.addSegment`, `updateSegment`, `removeConnection`, `addSpec`, `setSpecStatus`, each taking one object argument and returning `{ message }`, plus a `warning` when the edit was written but reloading the project after it failed (the client is still sent `lid/graphChanged`) |
 | `lid/graphChanged` | notification, server → client | Sent after every reload; the client asks for the graph again |
 | `lid/checkSummary` | notification, server → client | The counts of errors, warnings and infos, per file and in total, for a status bar. Sent only when the client passes `initializationOptions.checkSummary: true`, and only when the counts change. The counts are those of the last load, so `staleness` warnings from unsaved edits show in the diagnostics before they do here. A load that fails inside the server itself is a `loadError` whose message points at the log |

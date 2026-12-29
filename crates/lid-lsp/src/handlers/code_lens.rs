@@ -13,9 +13,11 @@
 //! stay on their lines while the file is edited.
 
 use std::collections::HashMap;
+use std::path::Path;
 
+use super::files::ProjectFiles;
 use super::position::byte_range_to_lsp_range;
-use super::references::file_line_location;
+use super::references::line_location;
 use lid_core::LidRepo;
 use lid_core::SpecId;
 use lid_core::model::{CitationKind, SpecCitation};
@@ -27,7 +29,12 @@ pub const SHOW_REFERENCES: &str = "editor.action.showReferences";
 
 /// One lens per spec line in `text`, the buffer of the spec file at `uri`.
 #[must_use]
-pub fn code_lenses(repo: &LidRepo, uri: &Url, text: &str) -> Vec<CodeLens> {
+pub(crate) fn code_lenses(
+    repo: &LidRepo,
+    files: &ProjectFiles<'_>,
+    uri: &Url,
+    text: &str,
+) -> Vec<CodeLens> {
     let mut by_id: HashMap<&SpecId, Vec<&SpecCitation>> = HashMap::new();
     for c in repo
         .citations
@@ -37,6 +44,8 @@ pub fn code_lenses(repo: &LidRepo, uri: &Url, text: &str) -> Vec<CodeLens> {
         by_id.entry(&c.id).or_default().push(c);
     }
 
+    // Looking up a URI resolves the path on disk.
+    let mut uris: HashMap<&Path, Option<Url>> = HashMap::new();
     let lines: Vec<&str> = text.lines().collect();
     spec_line_matches(text)
         .filter_map(|(line_idx, m)| {
@@ -48,7 +57,10 @@ pub fn code_lenses(repo: &LidRepo, uri: &Url, text: &str) -> Vec<CodeLens> {
                 .get(&m.id)
                 .into_iter()
                 .flatten()
-                .filter_map(|c| Some((file_line_location(&c.file, c.line)?, c.kind)))
+                .filter_map(|c| {
+                    let cited_uri = uris.entry(&c.file).or_insert_with(|| files.uri(&c.file));
+                    Some((line_location(cited_uri.clone()?, c.line), c.kind))
+                })
                 .collect();
             let tests = cited
                 .iter()
@@ -100,12 +112,16 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use lid_core::{ArrowIndex, Unmapped};
+    use lid_core::{ArrowIndex, DocStore, Unmapped};
 
     use super::*;
 
     fn root() -> PathBuf {
-        PathBuf::from("/repo")
+        PathBuf::from(if cfg!(windows) { r"C:\repo" } else { "/repo" })
+    }
+
+    fn url(rel: &str) -> Url {
+        Url::from_file_path(root().join(rel)).unwrap()
     }
 
     fn repo(citations: Vec<SpecCitation>) -> LidRepo {
@@ -140,7 +156,7 @@ mod tests {
     }
 
     fn uri() -> Url {
-        Url::from_file_path(root().join("docs/intent/auth/auth-specs.md")).unwrap()
+        url("docs/intent/auth/auth-specs.md")
     }
 
     fn titles(lenses: &[CodeLens]) -> Vec<(u32, String)> {
@@ -155,10 +171,10 @@ mod tests {
             .collect()
     }
 
-    fn locations(lens: &CodeLens) -> Vec<String> {
+    fn locations(lens: &CodeLens) -> Vec<Url> {
         let args = lens.command.as_ref().unwrap().arguments.as_ref().unwrap();
         let locs: Vec<Location> = serde_json::from_value(args[2].clone()).unwrap();
-        locs.into_iter().map(|l| l.uri.path().to_owned()).collect()
+        locs.into_iter().map(|l| l.uri).collect()
     }
 
     const TEXT: &str = "# auth\n\n- [x] **AUTH-001**: a\n- [ ] **AUTH-002**: b\n";
@@ -170,7 +186,7 @@ mod tests {
             cite("AUTH-001", "src/b.rs", CitationKind::Code),
             cite("AUTH-001", "tests/a_test.rs", CitationKind::Test),
         ]);
-        let lenses = code_lenses(&r, &uri(), TEXT);
+        let lenses = lenses_of(&r, &uri(), TEXT);
         assert_eq!(
             titles(&lenses),
             vec![
@@ -185,9 +201,24 @@ mod tests {
         assert_eq!(args[1], serde_json::json!({"line": 2, "character": 8}));
         assert_eq!(
             locations(&lenses[0]),
-            vec!["/repo/src/a.rs", "/repo/src/b.rs", "/repo/tests/a_test.rs"]
+            [url("src/a.rs"), url("src/b.rs"), url("tests/a_test.rs")]
         );
-        assert_eq!(locations(&lenses[1]), Vec::<String>::new());
+        assert_eq!(locations(&lenses[1]), Vec::<Url>::new());
+    }
+
+    fn lenses_of(repo: &LidRepo, uri: &Url, text: &str) -> Vec<CodeLens> {
+        code_lenses(repo, &ProjectFiles::of(repo, &DocStore::new()), uri, text)
+    }
+
+    #[test]
+    fn two_citations_on_one_line_count_as_two() {
+        let twice = cite("AUTH-001", "src/a.rs", CitationKind::Code);
+        let lenses = lenses_of(&repo(vec![twice.clone(), twice]), &uri(), TEXT);
+        assert_eq!(
+            lenses[0].command.as_ref().unwrap().title,
+            "2 citations · 0 tests"
+        );
+        assert_eq!(locations(&lenses[0]), [url("src/a.rs"), url("src/a.rs")]);
     }
 
     #[test]
@@ -196,9 +227,9 @@ mod tests {
             cite("AUTH-001", "docs/notes.md", CitationKind::Other),
             cite("AUTH-001", "docs/intent/x/x-specs.md", CitationKind::Spec),
         ]);
-        let lenses = code_lenses(&r, &uri(), TEXT);
+        let lenses = lenses_of(&r, &uri(), TEXT);
         assert_eq!(lenses[0].command.as_ref().unwrap().title, "no citations");
-        assert_eq!(locations(&lenses[0]), Vec::<String>::new());
+        assert_eq!(locations(&lenses[0]), Vec::<Url>::new());
     }
 
     #[test]
@@ -212,7 +243,7 @@ mod tests {
     #[test]
     fn fenced_examples_and_prose_get_no_lens() {
         let text = "# auth\n\nprose AUTH-001\n\n```\n- [x] **AUTH-009**: example\n```\n";
-        assert_eq!(code_lenses(&repo(vec![]), &uri(), text), Vec::new());
+        assert_eq!(lenses_of(&repo(vec![]), &uri(), text), Vec::new());
     }
 
     #[test]
@@ -220,7 +251,7 @@ mod tests {
         // Lines added above the spec since the last save move the lens with it,
         // and its range is the ID in UTF-16 columns.
         let text = "# auth\n\nnew line é\nanother\n\n- [x] **AUTH-001**: café — a\n";
-        let lenses = code_lenses(&repo(vec![]), &uri(), text);
+        let lenses = lenses_of(&repo(vec![]), &uri(), text);
         assert_eq!(lenses.len(), 1);
         let r = lenses[0].range;
         assert_eq!(
@@ -238,7 +269,7 @@ mod tests {
         let repo = LidRepo::discover(&root).unwrap();
         let path = root.join("docs/intent/auth/auth-specs.md");
         let text = std::fs::read_to_string(&path).unwrap();
-        let lenses = code_lenses(&repo, &Url::from_file_path(&path).unwrap(), &text);
+        let lenses = lenses_of(&repo, &Url::from_file_path(&path).unwrap(), &text);
         let got = titles(&lenses);
         assert!(
             got.contains(&(5, "5 citations · 1 test".to_owned())),

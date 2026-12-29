@@ -57,15 +57,16 @@ use tower_lsp::jsonrpc::{Error, Result};
 use tower_lsp::lsp_types::{
     ClientCapabilities, CodeActionKind, CodeActionOptions, CodeActionParams,
     CodeActionProviderCapability, CodeActionResponse, CodeLens, CodeLensOptions, CodeLensParams,
-    CompletionOptions, CompletionParams, CompletionResponse, DidChangeTextDocumentParams,
-    DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentLink,
-    DocumentLinkOptions, DocumentLinkParams, DocumentSymbolParams, DocumentSymbolResponse,
-    ExecuteCommandOptions, ExecuteCommandParams, FileSystemWatcher, GlobPattern,
-    GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability,
-    InitializeParams, InitializeResult, InitializedParams, Location, MessageType, OneOf,
-    PrepareRenameResponse, ReferenceParams, Registration, RelativePattern, RenameOptions,
-    RenameParams, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
+    CompletionOptions, CompletionParams, CompletionResponse, Diagnostic,
+    DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentLink, DocumentLinkOptions,
+    DocumentLinkParams, DocumentSymbolParams, DocumentSymbolResponse, ExecuteCommandOptions,
+    ExecuteCommandParams, FileSystemWatcher, GlobPattern, GotoDefinitionParams,
+    GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability, InitializeParams,
+    InitializeResult, InitializedParams, Location, MessageType, OneOf, PrepareRenameResponse,
+    ReferenceParams, Registration, RelativePattern, RenameOptions, RenameParams,
+    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
     SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult,
     SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, SymbolInformation,
     TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, Unregistration,
@@ -766,8 +767,9 @@ impl LidServer {
     /// Run `f` on a blocking thread with the server state. For handlers
     /// that read files from disk (references, rename and code actions read
     /// every file citing a spec, and go to definition reads the one defining
-    /// it), so a large project does not hold up an async worker serving other
-    /// requests.
+    /// it) or resolve paths there (workspace symbols, code lenses and document
+    /// links), so a large project does not hold up an async worker serving
+    /// other requests.
     async fn blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(&State) -> T + Send + 'static,
@@ -1175,9 +1177,28 @@ impl State {
         handlers::files::client_uri(self.client_root.get(), path)
     }
 
-    /// The files of `repo` for a request from the document `uri`. Blocking.
-    fn project_files(&self, repo: &LidRepo, uri: &Url) -> ProjectFiles<'_> {
+    /// The files of `repo` for a request from the document `uri`, if it comes
+    /// from one. Blocking.
+    fn project_files(&self, repo: &LidRepo, uri: Option<&Url>) -> ProjectFiles<'_> {
         ProjectFiles::new(repo, &self.store, self.client_root.get(), uri)
+    }
+
+    /// Publish the diagnostics of `uri`, with related locations as the client
+    /// spells them. The stored ones have the project's own paths.
+    async fn publish(&self, uri: Url, mut diagnostics: Vec<Diagnostic>, version: Option<i32>) {
+        let related = diagnostics
+            .iter_mut()
+            .filter_map(|d| d.related_information.as_mut())
+            .flatten();
+        for info in related {
+            let related = &mut info.location.uri;
+            if let Some(spelled) = (related.to_file_path().ok()).and_then(|p| self.client_uri(&p)) {
+                *related = spelled;
+            }
+        }
+        self.client
+            .publish_diagnostics(uri, diagnostics, version)
+            .await;
     }
 
     /// The stored workspace diagnostics for the file at `path`.
@@ -1218,8 +1239,7 @@ impl State {
             Some(p) => with_live(&self.workspace_entries(p).await, live.get(p)),
             None => Vec::new(),
         };
-        self.client
-            .publish_diagnostics(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
+        self.publish(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
             .await;
     }
 
@@ -1283,18 +1303,11 @@ impl State {
             Some(doc) => {
                 let uri = Url::parse(&doc.uri).unwrap_or(uri);
                 let buffer = buffer_diagnostics_async(repo, &uri, &doc.text).await;
-                self.client
-                    .publish_diagnostics(
-                        uri,
-                        wsd::merge(&workspace, Some(buffer)),
-                        Some(doc.version),
-                    )
+                self.publish(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
                     .await;
             }
             None => {
-                self.client
-                    .publish_diagnostics(uri, wsd::merge(&workspace, None), None)
-                    .await;
+                self.publish(uri, wsd::merge(&workspace, None), None).await;
             }
         }
     }
@@ -1346,8 +1359,7 @@ impl State {
                 Some(r) => Some(buffer_diagnostics_async(r, &uri, &doc.text).await),
                 None => None,
             };
-            self.client
-                .publish_diagnostics(uri, wsd::merge(&workspace, buffer), Some(doc.version))
+            self.publish(uri, wsd::merge(&workspace, buffer), Some(doc.version))
                 .await;
             published.extend(path);
         }
@@ -1364,9 +1376,7 @@ impl State {
                 continue;
             };
             let workspace = with_live(map.get(path).map_or(&[][..], Vec::as_slice), live.get(path));
-            self.client
-                .publish_diagnostics(uri, wsd::merge(&workspace, None), None)
-                .await;
+            self.publish(uri, wsd::merge(&workspace, None), None).await;
         }
         self.send_summary(summary).await;
     }
@@ -1445,7 +1455,19 @@ impl LidServer {
             return Err(internal(message));
         }
         let repo = self.navigator_repo(params.root.as_ref()).await?;
-        Ok(lid_core::navigator::build_graph(&repo))
+        let mut graph = lid_core::navigator::build_graph(&repo);
+        if let Some(root) = self.client_root.get() {
+            for node in &mut graph.nodes {
+                let paths = (node.spec_file.iter_mut())
+                    .chain(&mut node.lld_file)
+                    .chain(&mut node.arrow_doc)
+                    .chain(&mut node.decision_docs);
+                for path in paths {
+                    *path = root.path(path);
+                }
+            }
+        }
+        Ok(graph)
     }
 }
 
@@ -1647,9 +1669,7 @@ impl LanguageServer for LidServer {
             Some(p) => with_live(&self.workspace_entries(p).await, live.get(p)),
             None => Vec::new(),
         };
-        self.client
-            .publish_diagnostics(uri, wsd::merge(&workspace, None), None)
-            .await;
+        self.publish(uri, wsd::merge(&workspace, None), None).await;
     }
 
     /// On save: reload the repo from disk (debounced) so changes to spec
@@ -1759,7 +1779,7 @@ impl LanguageServer for LidServer {
         }
         let actions = self
             .blocking(move |state| {
-                let files = state.project_files(&repo, &uri);
+                let files = state.project_files(&repo, Some(&uri));
                 handlers::code_action::code_actions(&repo, &files, &uri, &doc.text, &diagnostics)
             })
             .await?;
@@ -1811,11 +1831,15 @@ impl LanguageServer for LidServer {
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);
         };
-        Ok(Some(if index {
-            handlers::document_link::links_for_index(&repo, &doc.text)
-        } else {
-            handlers::document_link::links_for_arrow_doc(&repo, &doc.text)
-        }))
+        self.blocking(move |state| {
+            let files = state.project_files(&repo, Some(&uri));
+            Some(if index {
+                handlers::document_link::links_for_index(&repo, &files, &doc.text)
+            } else {
+                handlers::document_link::links_for_arrow_doc(&repo, &files, &doc.text)
+            })
+        })
+        .await
     }
 
     /// `None` rather than an empty outline for other buffers, so editors do
@@ -1849,9 +1873,13 @@ impl LanguageServer for LidServer {
         let Some(repo) = self.get_repo(&uri).await else {
             return Ok(None);
         };
-        Ok(Some(handlers::code_lens::code_lenses(
-            &repo, &uri, &doc.text,
-        )))
+        self.blocking(move |state| {
+            let files = state.project_files(&repo, Some(&uri));
+            Some(handlers::code_lens::code_lenses(
+                &repo, &files, &uri, &doc.text,
+            ))
+        })
+        .await
     }
 
     async fn goto_definition(
@@ -1872,7 +1900,7 @@ impl LanguageServer for LidServer {
             return Ok(None);
         };
         self.blocking(move |state| {
-            let files = state.project_files(&repo, &uri);
+            let files = state.project_files(&repo, Some(&uri));
             handlers::definition::definition_at_position(
                 &repo,
                 &files,
@@ -1905,7 +1933,7 @@ impl LanguageServer for LidServer {
             return Ok(None);
         };
         self.blocking(move |state| {
-            let files = state.project_files(&repo, &uri);
+            let files = state.project_files(&repo, Some(&uri));
             handlers::references::references_at_position(
                 &repo,
                 &files,
@@ -1947,7 +1975,7 @@ impl LanguageServer for LidServer {
         };
         let renamed = self
             .blocking(move |state| {
-                let files = state.project_files(&repo, &uri);
+                let files = state.project_files(&repo, Some(&uri));
                 handlers::rename::rename_at_position(
                     &repo,
                     &files,
@@ -1982,10 +2010,15 @@ impl LanguageServer for LidServer {
         let Some(repo) = self.repo.read().await.clone() else {
             return Ok(None);
         };
-        Ok(Some(handlers::workspace_symbol::list_symbols(
-            &repo,
-            &params.query,
-        )))
+        self.blocking(move |state| {
+            let files = state.project_files(&repo, None);
+            Some(handlers::workspace_symbol::list_symbols(
+                &repo,
+                &files,
+                &params.query,
+            ))
+        })
+        .await
     }
 
     async fn shutdown(&self) -> Result<()> {
@@ -3115,6 +3148,56 @@ mod tests {
             let actions = answer_while_a_read_blocks(&mut h, &specs, AUTH_SPECS, req).await;
             let title = actions["result"][0]["title"].as_str().unwrap_or_default();
             assert!(title.starts_with("Add AUTH-999 to"), "{actions}");
+        }
+
+        /// Handlers that look up a file's URI resolve its path on disk. With
+        /// the only blocking thread taken, a request that does so on that
+        /// thread waits, and one that does so on the runtime thread answers.
+        #[cfg(unix)]
+        #[test]
+        fn uri_lookups_run_off_the_runtime_thread() {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(1)
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let (_dir, root, mut h) = auth_project().await;
+                    let at = |rel: &str| Url::from_file_path(root.join(rel)).unwrap();
+                    let specs = at("docs/intent/auth/auth-specs.md");
+                    let index = at("docs/arrows/index.yaml");
+                    open(&mut h, &specs, AUTH_SPECS).await;
+                    open(&mut h, &index, "arrows:\n  auth:\n    detail: auth.md\n").await;
+                    for (method, params) in [
+                        ("workspace/symbol", json!({"query": ""})),
+                        (
+                            "textDocument/codeLens",
+                            json!({"textDocument": {"uri": specs}}),
+                        ),
+                        (
+                            "textDocument/documentLink",
+                            json!({"textDocument": {"uri": index}}),
+                        ),
+                    ] {
+                        let (release, held) = std::sync::mpsc::channel::<()>();
+                        let taken = tokio::task::spawn_blocking(move || held.recv());
+                        let req = Request::build(method).id(2).params(params).finish();
+                        let mut answer = Box::pin(h.call(req));
+                        let early =
+                            tokio::time::timeout(Duration::from_millis(200), &mut answer).await;
+                        assert!(
+                            early.is_err(),
+                            "{method} ran on the runtime thread: {early:?}"
+                        );
+                        release.send(()).unwrap();
+                        taken.await.unwrap().unwrap();
+                        let answer = tokio::time::timeout(Duration::from_secs(20), answer)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(answer["result"].as_array().unwrap().len(), 1, "{answer}");
+                    }
+                });
         }
 
         /// The handlers' file reads must not run on the async worker.

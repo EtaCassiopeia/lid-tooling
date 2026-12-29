@@ -276,7 +276,7 @@ test('openFile without a LID workspace fails with the notice', async () => {
   await assert.rejects(bridge(await mount(), { type: 'openFile', path: `${ROOT}/a.md` }), /Open a workspace/)
 })
 
-test('openFile accepts the canonical paths lid-lsp reports when Orca\'s folder is not canonical', async () => {
+test('openFile accepts the canonical paths older lid-lsp versions report when Orca\'s folder is not canonical', async () => {
   const { host, mount } = setup({ realpath: (file) => (file === ROOT ? '/private/work/shop' : file) })
   const worker = await mount()
   assert.equal(await bridge(worker, { type: 'openFile', path: '/private/work/shop/docs/intent/a.md' }), null)

@@ -68,5 +68,6 @@ prefix: CORE
 - [x] **CORE-057**: When two edits of a project run at the same time, the system shall apply them one after the other, each checked against the files the one before it left.
 - [x] **CORE-058**: If an edit has waited 30 seconds for the edits before it, then the system shall fail it and write nothing.
 - [x] **CORE-059**: When references to a spec ID or its definition are requested, the editor server shall locate the ID in the current text of each file that defined or cited it at the last load, unsaved edits included, shall list each place once, and shall leave out a file whose text no longer holds the ID.
+- [x] **CORE-060**: When the client opens the project root through a symlink, the editor server shall name the project's files under the client's spelling of the root in every location, link, related location and Navigator graph path it answers with.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.
 - [x] **CORE-034**: When a test citation sits above a test that a JUnit case of the same file names, proven-coverage shall judge the spec by that test's cases only, and otherwise by every case of the file, saying in a failure that it was matched by file.

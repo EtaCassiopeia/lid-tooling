@@ -124,10 +124,6 @@ pub(crate) fn spec_id_at_cursor(path: &Path, text: &str, position: Position) -> 
     None
 }
 
-pub(crate) fn file_line_location(path: &std::path::Path, line: usize) -> Option<Location> {
-    Some(line_location(Url::from_file_path(path).ok()?, line))
-}
-
 /// The whole 1-based `line` of `uri`.
 pub(crate) fn line_location(uri: Url, line: usize) -> Location {
     let target = u32::try_from(line.saturating_sub(1)).unwrap_or(0);
