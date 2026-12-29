@@ -59,6 +59,7 @@ prefix: CORE
 - [x] **CORE-030**: While docs/arrows/stamps.yaml exists, when a stamped spec is implemented and its hash differs from the recorded one, the system shall report a staleness warning at the spec line, and when a stamped spec is no longer defined or no longer implemented, a staleness warning at its stamp.
 - [x] **CORE-031**: If docs/arrows/stamps.yaml cannot be read or parsed, or records an unsupported version, then the system shall report one staleness error located at the file.
 - [x] **CORE-032**: Where index.yaml has schema_version 1, the system shall read spec files from docs/specs/ and design docs from docs/llds/, and check them as it checks a schema_version 2 project.
+- [x] **CORE-063**: Where index.yaml has schema_version 1, the Navigator graph shall give a segment one of the design docs its arrow doc lists under `### LLD` and `docs/llds/<segment>.md`: one named after the segment first, the root high-level design last, else the first by path.
 - [x] **CORE-051**: Where index.yaml has schema_version 1, the editor server shall give every spec file the project loads the code lenses, outline, highlighting and next-ID completion of a `*-specs.md` file.
 - [x] **CORE-052**: While a spec file is open, the editor server shall report its coverage and spec-status-counts findings whatever the file is named.
 - [x] **CORE-053**: While a file the project loads through a symlink is open under the path it was loaded from, the editor server shall give it the findings and features of a file that is not a link.
