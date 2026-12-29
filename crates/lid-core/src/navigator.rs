@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::LidRepo;
-use crate::model::{DecisionScope, SegmentId, SpecFile, SpecStatus, Status};
+use crate::model::{DecisionScope, LldDoc, SegmentId, SpecFile, SpecStatus, Status};
 
 /// Everything a Navigator page needs to draw the project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -125,7 +125,6 @@ pub fn build_graph(repo: &LidRepo) -> Graph {
         .map(|(id, seg)| {
             let spec_file = repo.segment_spec_file(id.as_str());
             let counts = spec_file.map(SpecFile::status_counts);
-            let lld_name = format!("{id}-design.md");
             let mut decision_docs: Vec<PathBuf> = repo
                 .decision_docs
                 .iter()
@@ -159,11 +158,7 @@ pub fn build_graph(repo: &LidRepo) -> Graph {
                         .collect()
                 }),
                 spec_file: spec_file.map(|f| repo.root.join(&f.path)),
-                lld_file: repo
-                    .llds
-                    .iter()
-                    .find(|l| l.path.file_name().and_then(|n| n.to_str()) == Some(lld_name.as_str()))
-                    .map(|l| repo.root.join(&l.path)),
+                lld_file: node_design_doc(repo, id.as_str()).map(|d| repo.root.join(&d.path)),
                 spec_prefix: spec_file.and_then(|f| f.prefix.clone()),
                 children: seg.children.iter().map(ToString::to_string).collect(),
                 parent: seg.parent.as_ref().map(ToString::to_string),
@@ -188,6 +183,20 @@ pub fn build_graph(repo: &LidRepo) -> Graph {
             .map(|(name, ids)| (name.clone(), ids.iter().map(ToString::to_string).collect()))
             .collect(),
     }
+}
+
+/// The design doc the node of `segment` opens: one named after the segment
+/// first, the root high-level design last, else the first by path.
+fn node_design_doc<'r>(repo: &'r LidRepo, segment: &str) -> Option<&'r LldDoc> {
+    let names = [format!("{segment}.md"), format!("{segment}-design.md")];
+    repo.segment_design_docs(segment)
+        .into_iter()
+        .min_by_key(|d| {
+            let is_root = repo.root_hld.as_ref().is_some_and(|r| r.path == d.path);
+            let name = d.path.file_name().and_then(|n| n.to_str());
+            let is_own = name.is_some_and(|n| names.iter().any(|own| own == n));
+            (is_root, !is_own)
+        })
 }
 
 /// `blocks` edges from both sides of the relation (`a.blocks` and reversed
@@ -425,6 +434,20 @@ mod tests {
         assert_eq!(
             v["edges"][0],
             serde_json::json!({"source": "auth", "target": "billing", "kind": "blocks"})
+        );
+    }
+
+    #[test]
+    fn a_schema_2_node_has_the_first_design_doc_with_its_name() {
+        let (_dir, repo) = fixture_repo();
+        let second = repo.root.join("docs/intent/zone/auth/auth-design.md");
+        std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+        std::fs::write(&second, "# Design\n").unwrap();
+        let repo = LidRepo::discover(&repo.root).unwrap();
+        assert_eq!(repo.segment_design_docs("auth").len(), 2);
+        assert_eq!(
+            node(&build_graph(&repo), "auth").lld_file,
+            Some(repo.root.join("docs/intent/auth/auth-design.md"))
         );
     }
 }
