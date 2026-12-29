@@ -15,6 +15,7 @@ pub mod fix;
 pub mod git;
 mod glob;
 pub mod junit;
+mod line_ending;
 pub mod lock;
 pub mod lost_links;
 pub mod model;

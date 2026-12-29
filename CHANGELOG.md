@@ -176,6 +176,12 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- Editors: a file saved while `lid-lsp` first loaded the project could leave it without findings and hovers until the
+  next request, when the editor opened no folder or one above the project.
+- Editors: with a folder above the project open, the findings of a project that had just loaded could disappear until the
+  next request.
+- Editors: the status bar keeps showing that the project does not load when you open a file outside it. It said there was
+  no project.
 - Windows: `lidc` text output, `lidc impact --json`, `lid_impact`, `lid_init`, some findings and errors, and editor
   hovers named project files with `\`. They now use `/`, as on other systems. A baseline entry for a skipped link or
   reference was recorded with `\` and no longer matches; write the baseline again. An `AGENTS.md` that `lidc init` or `lid_init`
@@ -188,6 +194,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   everywhere. Its file was loaded, but `orphan` and `coverage` warned about it, a `### Tests` or `### Code` entry had no
   effect, and in a schema 1 project the segment did not have the file. The same goes for `detail:` and `unmapped` paths.
   The `schema` warning for a reference that leaves the project now says that paths are relative to the project root.
+- Edits keep CRLF line endings. Setting a spec's status or text, `lidc fix --apply` and `lidc stamp` rewrote the whole
+  file with LF, and adding a spec or appending to a design doc wrote LF lines into a CRLF file. Text appended to a
+  design doc now takes the doc's ending.
 - Navigator: a segment of a schema 1 project offers its design doc whatever the file is called. A doc such as
   `docs/llds/auth.md` was missing from its node unless it was named `<segment>-design.md`.
 - Editors: workspace symbols, hover and the list a code lens opens showed the lines of the last save while a file had

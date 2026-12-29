@@ -68,10 +68,15 @@ prefix: CORE
 - [x] **CORE-055**: When a rename, a reference list or a quick fix covers a file that is open in the editor, the editor server shall read the open buffer and answer with the URI the client opened it under, however that URI spells the path, and shall answer once for a file the project loads under several paths.
 - [x] **CORE-056**: While the project fails to load and no earlier load is kept, the editor server shall keep the load error on the file it names when that file is opened, saved or closed, whether or not the project reaches it through a symlink.
 - [x] **CORE-057**: When two edits of a project run at the same time, the system shall apply them one after the other, each checked against the files the one before it left.
+- [x] **CORE-069**: When the system edits an existing specs file, design doc, index.yaml or stamps.yaml, it shall end the lines it adds with CRLF if the file has any CRLF, else with LF.
+- [x] **CORE-070**: When the system edits an existing specs file or design doc, it shall leave every line the edit does not change as it was, line ending included.
 - [x] **CORE-058**: If an edit has waited 30 seconds for the edits before it, then the system shall fail it and write nothing.
 - [x] **CORE-059**: When references to a spec ID or its definition are requested, the editor server shall locate the ID in the current text of each file that defined or cited it at the last load, unsaved edits included, shall list each place once, and shall leave out a file whose text no longer holds the ID.
 - [x] **CORE-060**: When the client opens the project root through a symlink, the editor server shall name the project's files under the client's spelling of the root in every location, link, related location and Navigator graph path it answers with.
 - [x] **CORE-061**: While a file is open with unsaved edits, the editor server shall take the lines in workspace symbols, hover and code lens lists from its buffer.
 - [x] **CORE-062**: When an edit, open or close changes where a file cites specs, the editor server shall ask a client that supports it to refresh its code lenses.
+- [x] **CORE-064**: When a file changes while the editor server first loads the project, the editor server shall load the project from the changed files without waiting for another request.
+- [x] **CORE-065**: While the project fails to load, the editor server shall keep the load error in the check summary when a request comes from a file outside the project.
+- [x] **CORE-066**: When a request finds the project while a reload that started above it is running, the editor server shall keep the project loaded.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.
 - [x] **CORE-034**: When a test citation sits above a test that a JUnit case of the same file names, proven-coverage shall judge the spec by that test's cases only, and otherwise by every case of the file, saying in a failure that it was matched by file.

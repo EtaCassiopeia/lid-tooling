@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
 
+use crate::line_ending::{LineEnding, replace_line};
 use crate::lock::LockedRepo;
 use crate::model::{ParseStatusError, SegmentId, SpecId, SpecStatus, Status};
 use crate::parse::markdown;
@@ -493,9 +494,10 @@ pub fn set_spec_text(repo: &LockedRepo, spec_id: &SpecId, text: &str) -> Result<
     Ok(format!("updated text of {}", spec_id.as_str()))
 }
 
-/// Append `content` to the end of the segment's design doc, wherever it sits
-/// under `docs/intent/`. Without one, create it where the scaffold would,
-/// under the segment's parent, from the scaffold's stub.
+/// Append `content`, with the doc's line ending, to the end of the segment's
+/// design doc, wherever it sits under `docs/intent/`. Without one, create it
+/// where the scaffold would, under the segment's parent, from the scaffold's
+/// stub.
 ///
 /// # Errors
 /// [`EditError::SeveralDesignDocs`] when it is not clear which one is meant,
@@ -532,21 +534,22 @@ pub fn append_to_design_doc(
     };
     ensure_within(&repo.root, &path)?;
     let mut text = if path.exists() {
-        let mut existing = std::fs::read_to_string(&path)?;
-        if !existing.ends_with('\n') {
-            existing.push('\n');
-        }
-        existing
+        std::fs::read_to_string(&path)?
     } else {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         scaffold::design_stub(seg)
     };
-    text.push('\n');
-    text.push_str(content);
+    let ending = LineEnding::of(&text);
+    let nl = ending.as_str();
     if !text.ends_with('\n') {
-        text.push('\n');
+        text.push_str(nl);
+    }
+    text.push_str(nl);
+    text.push_str(&ending.convert(content));
+    if !text.ends_with('\n') {
+        text.push_str(nl);
     }
     atomic_write(&path, &text)?;
     Ok(format!("appended to {}", repo.display_path(&path)))
@@ -760,16 +763,16 @@ fn append_spec_line(
     section: Option<&str>,
 ) -> Result<(), EditError> {
     if path.exists() {
-        let mut existing = std::fs::read_to_string(path)?;
+        let existing = std::fs::read_to_string(path)?;
         let backticks = markdown::spec_line_matches(&existing)
             .next()
             .is_some_and(|(_, m)| m.backticks);
-        let line = markdown::render_spec_line_as(spec_id, SpecStatus::Open, text, backticks) + "\n";
-        if !existing.ends_with('\n') {
-            existing.push('\n');
-        }
+        let line = markdown::render_spec_line_as(spec_id, SpecStatus::Open, text, backticks);
         let updated = match section {
-            None => existing + &line,
+            None => {
+                let (_, added) = markdown::append_spec_line_edit(&existing, &line);
+                existing + &added
+            }
             Some(name) => insert_in_section(&existing, name, &line)
                 .ok_or_else(|| EditError::SectionNotFound(name.to_owned()))?,
         };
@@ -794,10 +797,11 @@ fn append_spec_line(
     }
 }
 
-/// `text` with `line` inserted after the last spec line under the heading
-/// named `name`, or right after the heading when it has none. The section
-/// ends at the next heading of the same or a higher level. Headings and spec
-/// lines inside fenced code blocks and HTML comments do not count.
+/// `text` with `line`, which has no line ending, inserted after the last spec
+/// line under the heading named `name`, or right after the heading when it has
+/// none. The section ends at the next heading of the same or a higher level.
+/// Headings and spec lines inside fenced code blocks and HTML comments do not
+/// count.
 fn insert_in_section(text: &str, name: &str, line: &str) -> Option<String> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let hidden = markdown::hidden_lines(crate::parse::strip_bom(text));
@@ -822,11 +826,16 @@ fn insert_in_section(text: &str, name: &str, line: &str) -> Option<String> {
         .rev()
         .find(|&&i| i > start && i < end)
         .map_or(start + 1, |&i| i + 1);
+    let nl = LineEnding::of(text).as_str();
     let mut out: String = lines[..at].concat();
+    if !out.ends_with('\n') {
+        out.push_str(nl);
+    }
     if at == start + 1 {
-        out.push('\n');
+        out.push_str(nl);
     }
     out.push_str(line);
+    out.push_str(nl);
     out.push_str(&lines[at..].concat());
     Some(out)
 }
@@ -839,16 +848,7 @@ fn raise_next(text: String, spec_id: &SpecId) -> Result<String, EditError> {
     else {
         return Ok(text);
     };
-    let mut out = String::with_capacity(text.len());
-    for (i, line) in text.split_inclusive('\n').enumerate() {
-        if i == idx {
-            out.push_str(&next_line);
-            out.push_str(&line[line.trim_end_matches(['\n', '\r']).len()..]);
-        } else {
-            out.push_str(line);
-        }
-    }
-    Ok(out)
+    Ok(replace_line(&text, idx, &next_line))
 }
 
 /// `AUTH-UI-042` -> `AUTH-UI`: everything before a trailing numeric component.
@@ -869,7 +869,7 @@ fn derive_prefix_from_id(spec_id: &str) -> Option<String> {
 /// keys match like plain ones.
 struct Text {
     lines: Vec<String>,
-    crlf: bool,
+    ending: LineEnding,
 }
 
 /// Where a segment sits: its header line, the end (exclusive) of its fields,
@@ -919,22 +919,19 @@ fn value_of(rest: &str) -> &str {
 
 impl Text {
     fn parse(content: &str) -> Self {
-        let crlf = content.contains("\r\n");
-        let lines = content
+        let lines = LineEnding::Lf
+            .convert(content)
             .split('\n')
-            .map(|l| {
-                if crlf {
-                    l.strip_suffix('\r').unwrap_or(l).to_owned()
-                } else {
-                    l.to_owned()
-                }
-            })
+            .map(str::to_owned)
             .collect();
-        Self { lines, crlf }
+        Self {
+            lines,
+            ending: LineEnding::of(content),
+        }
     }
 
     fn render(&self) -> String {
-        self.lines.join(if self.crlf { "\r\n" } else { "\n" })
+        self.lines.join(self.ending.as_str())
     }
 
     /// The rendered text, refused unless `index.yaml`'s own loader accepts it,
@@ -1979,7 +1976,7 @@ mod tests {
 
     // ── insert_in_section ───────────────────────────────────────────────────
 
-    const NEW: &str = "- [ ] **A-9**: new.\n";
+    const NEW: &str = "- [ ] **A-9**: new.";
 
     #[test]
     fn insert_in_section_goes_after_last_spec_of_a_middle_section() {
@@ -2264,6 +2261,7 @@ arrows:
         assert_eq!(after.index.taxonomy["auth"], vec![seg("billing")]);
     }
 
+    // @spec CORE-069
     #[test]
     fn crlf_files_stay_crlf() {
         let (_dir, repo) = fixture_repo();
@@ -2670,6 +2668,7 @@ arrows:
         }
     }
 
+    // @spec CORE-069
     #[test]
     fn crlf_file_stays_all_crlf_after_add_segment() {
         let (_dir, repo) = fixture_repo();
@@ -2885,5 +2884,168 @@ arrows:
             EditError::InvalidRelation(_)
         ));
         assert_eq!(read_index(&repo), before);
+    }
+
+    // ── line endings ────────────────────────────────────────────────────────
+
+    const SPECS: &str = "---\nnext: 3\n---\n# auth\n\n## Login\n\n\
+        - [ ] **AUTH-001**: The system shall log in.\n\
+        - [ ] **AUTH-002**: The system shall log out.\n\n## Later\n\nNothing yet.\n";
+
+    /// The specs file, or the design doc, of `auth` after `edit`, when it held
+    /// `before`.
+    fn edited(before: &str, name: &str, edit: impl Fn(&LockedRepo)) -> String {
+        let (_dir, repo) = fixture_repo();
+        let path = repo.root.join("docs/intent/auth").join(name);
+        std::fs::write(&path, before).unwrap();
+        edit(&reload(&repo));
+        std::fs::read_to_string(&path).unwrap()
+    }
+
+    fn crlf(text: &str) -> String {
+        text.replace('\n', "\r\n")
+    }
+
+    /// `edit` turns [`SPECS`] into itself with `changes` made, in LF and in
+    /// CRLF.
+    fn assert_edit(changes: &[(&str, &str)], edit: impl Fn(&LockedRepo)) {
+        let expected = changes.iter().fold(SPECS.to_owned(), |text, (from, to)| {
+            assert_eq!(text.matches(from).count(), 1, "{from:?}");
+            text.replace(from, to)
+        });
+        assert_eq!(edited(SPECS, "auth-specs.md", &edit), expected);
+        assert_eq!(
+            edited(&crlf(SPECS), "auth-specs.md", &edit),
+            crlf(&expected)
+        );
+    }
+
+    // @spec CORE-070
+    #[test]
+    fn setting_a_status_or_text_changes_only_that_line() {
+        assert_edit(&[("- [ ] **AUTH-001**", "- [x] **AUTH-001**")], |repo| {
+            set_spec_status(repo, &spec("AUTH-001"), SpecStatus::Implemented).unwrap();
+        });
+        assert_edit(&[("shall log in.", "shall let users in.")], |repo| {
+            set_spec_text(repo, &spec("AUTH-001"), "The system shall let users in.").unwrap();
+        });
+        assert_edit(&[("- [ ] **AUTH-001**", "- [x] **AUTH-001**")], |repo| {
+            let fix = crate::fix::Fix {
+                check: crate::CheckId::SpecStatusCounts,
+                spec: spec("AUTH-001"),
+                path: PathBuf::from("docs/intent/auth/auth-specs.md"),
+                line: 8,
+                from: SpecStatus::Open,
+                to: SpecStatus::Implemented,
+            };
+            crate::fix::apply(repo, &[fix]).unwrap();
+        });
+    }
+
+    // @spec CORE-070
+    #[test]
+    fn a_file_with_mixed_line_endings_keeps_each_one() {
+        for line in ["# auth\n", "**AUTH-001**: The system shall log in.\n"] {
+            let mixed = SPECS.replace(line, &crlf(line));
+            assert_eq!(
+                edited(&mixed, "auth-specs.md", |repo| {
+                    set_spec_status(repo, &spec("AUTH-001"), SpecStatus::Implemented).unwrap();
+                }),
+                mixed.replace("- [ ] **AUTH-001**", "- [x] **AUTH-001**")
+            );
+        }
+    }
+
+    // @spec CORE-069, CORE-070
+    #[test]
+    fn an_added_spec_ends_like_the_file() {
+        let add = |section: Option<&'static str>| {
+            move |repo: &LockedRepo| {
+                add_spec_in(repo, &seg("auth"), &spec("AUTH-003"), "New.", section).unwrap();
+            }
+        };
+        let raised = ("next: 3\n", "next: 4\n");
+        assert_edit(
+            &[
+                raised,
+                ("Nothing yet.\n", "Nothing yet.\n- [ ] **AUTH-003**: New.\n"),
+            ],
+            add(None),
+        );
+        assert_edit(
+            &[
+                raised,
+                ("log out.\n", "log out.\n- [ ] **AUTH-003**: New.\n"),
+            ],
+            add(Some("Login")),
+        );
+        assert_edit(
+            &[
+                raised,
+                ("## Later\n", "## Later\n\n- [ ] **AUTH-003**: New.\n"),
+            ],
+            add(Some("Later")),
+        );
+    }
+
+    // @spec CORE-069, CORE-070
+    #[test]
+    fn a_spec_added_to_a_file_without_a_final_newline() {
+        let add = |before: &str, section| {
+            edited(before, "auth-specs.md", |repo| {
+                add_spec_in(repo, &seg("auth"), &spec("AUTH-003"), "New.", section).unwrap();
+            })
+        };
+        // At the end, the missing newline is added first.
+        for ending in ["\n", "\r\n"] {
+            let text = |lf: &str| lf.replace('\n', ending);
+            assert_eq!(
+                add(&text("# auth\n\n- [ ] **AUTH-001**: One."), None),
+                text("# auth\n\n- [ ] **AUTH-001**: One.\n- [ ] **AUTH-003**: New.\n")
+            );
+            assert_eq!(
+                add(&text("# auth\n\n## A"), Some("A")),
+                text("# auth\n\n## A\n\n- [ ] **AUTH-003**: New.\n")
+            );
+            assert_eq!(
+                add(&text("# auth\n\n## A\n- [ ] **AUTH-001**: One."), Some("A")),
+                text("# auth\n\n## A\n- [ ] **AUTH-001**: One.\n- [ ] **AUTH-003**: New.\n")
+            );
+            // In the middle, the end of the file is left alone.
+            assert_eq!(
+                add(&text("# auth\n\n## A\n\n## B\n\nend"), Some("A")),
+                text("# auth\n\n## A\n\n- [ ] **AUTH-003**: New.\n\n## B\n\nend")
+            );
+        }
+    }
+
+    // @spec CORE-069, CORE-070
+    #[test]
+    fn text_appended_to_a_design_doc_ends_like_the_doc() {
+        for (doc, content) in [("\n", "\r\n"), ("\r\n", "\n"), ("\r\n", "\r\n")] {
+            for end in ["", "\n"] {
+                let before = format!("# Auth\n\nOld.{end}").replace('\n', doc);
+                let added = format!("## More\n\nNew.{end}").replace('\n', content);
+                assert_eq!(
+                    edited(&before, "auth-design.md", |repo| {
+                        append_to_design_doc(repo, &seg("auth"), &added).unwrap();
+                    }),
+                    "# Auth\n\nOld.\n\n## More\n\nNew.\n".replace('\n', doc),
+                    "{before:?} + {added:?}"
+                );
+            }
+        }
+    }
+
+    // @spec CORE-069
+    #[test]
+    fn a_design_doc_created_from_crlf_text_is_lf() {
+        let (_dir, repo) = fixture_repo();
+        let path = repo.root.join("docs/intent/auth/auth-design.md");
+        std::fs::remove_file(&path).unwrap();
+        append_to_design_doc(&reload(&repo), &seg("auth"), "## More\r\n\r\nNew.\r\n").unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.ends_with("\n\n## More\n\nNew.\n"), "{after:?}");
+        assert!(!after.contains('\r'), "{after:?}");
     }
 }

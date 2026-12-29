@@ -94,7 +94,8 @@ const RELOAD_FAILED_WARNING: &str = "the edit was written, but reloading the pro
 #[derive(Debug, PartialEq, Eq)]
 enum Reload {
     Applied,
-    /// A newer reload was requested while this one loaded.
+    /// A newer reload was requested, or a discovery found the project, while
+    /// this one loaded.
     Superseded,
     /// Nothing to load: the repo root is not known yet.
     Skipped,
@@ -692,8 +693,8 @@ pub struct LidServer {
 }
 
 impl std::ops::Deref for LidServer {
-    type Target = State;
-    fn deref(&self) -> &State {
+    type Target = Arc<State>;
+    fn deref(&self) -> &Arc<State> {
         &self.state
     }
 }
@@ -786,16 +787,6 @@ impl LidServer {
             state: Arc::new(State::new(client, loader)),
         }
     }
-
-    /// Reload after a save or a file change, debounced in a spawned task so
-    /// the notification returns at once: wait [`RELOAD_DEBOUNCE`], and give
-    /// up if another reload was requested meanwhile, or once loaded if one
-    /// was requested while loading.
-    fn schedule_reload(&self) {
-        let generation = self.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let state = Arc::clone(&self.state);
-        tokio::spawn(async move { state.reload(generation).await });
-    }
 }
 
 impl State {
@@ -886,7 +877,7 @@ impl State {
     /// has been discovered yet, attempt discovery using `hint` as the
     /// starting path. Returns `None` when the URI is not a file path or
     /// no LID repo exists above it.
-    async fn get_repo(&self, hint: &Url) -> Option<Arc<LidRepo>> {
+    async fn get_repo(self: &Arc<Self>, hint: &Url) -> Option<Arc<LidRepo>> {
         // Fast path: already loaded.
         {
             let guard = self.repo.read().await;
@@ -917,7 +908,7 @@ impl State {
     /// project loaded it as one. The name is checked first: it needs no
     /// repo, so a `*-specs.md` file is recognised even when `index.yaml` is
     /// broken. Only other Markdown files wait for a load.
-    async fn is_spec_buffer(&self, uri: &Url) -> bool {
+    async fn is_spec_buffer(self: &Arc<Self>, uri: &Url) -> bool {
         if has_spec_file_name(uri) {
             return true;
         }
@@ -932,8 +923,10 @@ impl State {
 
     /// Load the repo above `hint` on a blocking thread, store it and
     /// publish its findings. A load error is published in their place;
-    /// `None` is returned unless a repo loaded.
-    async fn discover_and_store(&self, hint: PathBuf) -> Option<Arc<LidRepo>> {
+    /// `None` is returned unless a repo loaded. If a reload was requested
+    /// meanwhile, that one loads the project, or a new one if it may not
+    /// have known the root.
+    async fn discover_and_store(self: &Arc<Self>, hint: PathBuf) -> Option<Arc<LidRepo>> {
         let generation = self.reload_gen.load(Ordering::SeqCst);
         let loaded = self.load_blocking(hint).await;
         // A reload requested meanwhile, or another discovery that already
@@ -943,6 +936,21 @@ impl State {
         let publishing = self.publish_lock.lock().await;
         if self.reload_gen.load(Ordering::SeqCst) != generation || self.repo.read().await.is_some()
         {
+            // That reload may have started without this root: skipped, or
+            // from a workspace root above the project. Unless the root was
+            // known, request one that starts from it.
+            let root = match &loaded {
+                Ok(Load::Loaded(repo, ..)) => Some(repo.root.clone()),
+                Ok(Load::Failed { root, .. }) => Some(root.clone()),
+                Ok(Load::NotALidRepo) => None,
+                Err(e) => {
+                    tracing::error!(error = %e, "superseded LID repo discovery task panicked");
+                    None
+                }
+            };
+            if root.is_some_and(|root| self.repo_root.set(root).is_ok()) {
+                self.schedule_reload();
+            }
             let stored = self.repo.read().await.clone();
             tracing::info!(
                 loaded = stored.is_some(),
@@ -965,8 +973,18 @@ impl State {
                 Some(arc)
             }
             Ok(Load::NotALidRepo) => {
-                // Under the lock, in order with a reload's publishes.
-                self.send_summary(check_summary::no_project()).await;
+                // Finding nothing here says nothing about a project already
+                // known. A load error without a root is from a panic: keep
+                // it if a reload can start from the workspace root and
+                // settle it, else nothing would ever clear it.
+                let mut error = self.last_load_error.lock().await;
+                if self.repo_root.get().is_none()
+                    && (error.is_none() || self.workspace_root.get().is_none())
+                {
+                    *error = None;
+                    // Under the lock, in order with a reload's publishes.
+                    self.send_summary(check_summary::no_project()).await;
+                }
                 None
             }
             Ok(Load::Failed { root, map, message }) => {
@@ -1003,7 +1021,17 @@ impl State {
         arc
     }
 
-    /// The reload requested as `generation` by [`LidServer::schedule_reload`].
+    /// Reload after a save, a file change or a superseded discovery,
+    /// debounced in a spawned task so that the caller goes on at once: wait
+    /// [`RELOAD_DEBOUNCE`], and give up if another reload was requested
+    /// meanwhile, or once loaded if one was requested while loading.
+    fn schedule_reload(self: &Arc<Self>) {
+        let generation = self.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let state = Arc::clone(self);
+        tokio::spawn(async move { state.reload(generation).await });
+    }
+
+    /// The reload requested as `generation` by [`State::schedule_reload`].
     async fn reload(&self, generation: u64) {
         let current = || self.reload_gen.load(Ordering::SeqCst) == generation;
         tokio::time::sleep(RELOAD_DEBOUNCE).await;
@@ -1014,15 +1042,16 @@ impl State {
     }
 
     /// Load the repo again without waiting, and apply the result unless a
-    /// newer reload was requested meanwhile.
+    /// newer reload was requested, or a discovery found the project,
+    /// meanwhile. That discovery read the disk after the change that asked
+    /// for this reload, or it would have been superseded itself.
     async fn reload_now(&self, generation: u64) -> Reload {
-        let current = || self.reload_gen.load(Ordering::SeqCst) == generation;
-        let Some(root) = self
-            .repo_root
-            .get()
-            .or_else(|| self.workspace_root.get())
-            .cloned()
-        else {
+        let known = self.repo_root.get();
+        let current = || {
+            self.reload_gen.load(Ordering::SeqCst) == generation
+                && known.is_some() == self.repo_root.get().is_some()
+        };
+        let Some(root) = known.or_else(|| self.workspace_root.get()).cloned() else {
             tracing::debug!("reload skipped: repo root not yet known");
             return Reload::Skipped;
         };
@@ -1103,7 +1132,7 @@ impl State {
     /// The repo for a Navigator request: the loaded one, else discovered
     /// from `root`, else from the workspace root. The error is the load
     /// error, or "not a LID project".
-    async fn navigator_repo(&self, root: Option<&Url>) -> Result<Arc<LidRepo>> {
+    async fn navigator_repo(self: &Arc<Self>, root: Option<&Url>) -> Result<Arc<LidRepo>> {
         if let Some(repo) = self.repo.read().await.clone() {
             return Ok(repo);
         }
@@ -1215,7 +1244,7 @@ impl State {
     /// Compute and publish diagnostics for the open buffer `uri` from its
     /// latest text in the store. No-ops when no LID repo is loaded or the
     /// buffer was closed meanwhile.
-    async fn publish_diagnostics_for(&self, uri: Url) {
+    async fn publish_diagnostics_for(self: &Arc<Self>, uri: Url) {
         // Before the lock: a first discovery publishes the workspace itself.
         if self.get_repo(&uri).await.is_none() {
             return;
@@ -3641,9 +3670,17 @@ mod tests {
         older_load_error()
     }
 
+    /// Fails with the error `older`, then with `newer`.
     fn counted_discovery_load(_: &Path, _: &StdMutex<BaseCache>) -> Load {
-        DISCOVERY_LOADS.fetch_add(1, Ordering::SeqCst);
-        older_load_error()
+        let calls = DISCOVERY_LOADS.fetch_add(1, Ordering::SeqCst);
+        match older_load_error() {
+            Load::Failed { root, map, .. } if calls > 0 => Load::Failed {
+                root,
+                map,
+                message: "newer".to_owned(),
+            },
+            older => older,
+        }
     }
 
     /// Start `apply` while the test holds `publish_lock`, wait until its load
@@ -3701,9 +3738,13 @@ mod tests {
         .await;
 
         assert!(found.is_none());
-        assert_eq!(*state.last_load_error.lock().await, None);
-        assert!(state.workspace_diags.read().await.is_empty());
-        assert!(state.repo_root.get().is_none());
+        let error = state.last_load_error.lock().await.clone();
+        assert_ne!(error.as_deref(), Some("older"));
+        // It hands the root it found to a reload it requests.
+        assert_eq!(state.repo_root.get(), Some(&PathBuf::from("/older")));
+        let reloaded =
+            eventually(async || state.last_load_error.lock().await.as_deref() == Some("newer"));
+        assert!(reloaded.await, "no reload from the root it found");
     }
 
     /// What a test saw of one `publishDiagnostics`.
@@ -4167,19 +4208,67 @@ mod tests {
 
     /// `LspLoad.tla`, `NoLostDiscovery`: the reload that supersedes a discovery
     /// has no root to load when the client sent no workspace root.
+    // @spec CORE-064
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "gap #301"]
     async fn a_project_loads_after_a_save_during_its_discovery() {
         let (_dir, root) = stamped_project();
+        let specs = root.join("docs/intent/auth/auth-specs.md");
         let (service, state) = state_with(slow_first_load);
         let discovery = tokio::spawn({
             let state = Arc::clone(&state);
             async move { state.discover_and_store(root).await }
         });
         assert!(eventually(async || SLOW_LOADS.load(Ordering::SeqCst) == 1).await);
+        std::fs::write(&specs, "# auth\n\n- [x] **AUTH-002**: Saved.\n").unwrap();
         service.inner().schedule_reload();
         RELEASE_SLOW_LOAD.store(true, Ordering::SeqCst);
         discovery.await.unwrap();
+        let saved = eventually(async || {
+            let repo = state.repo.read().await;
+            repo.as_ref().is_some_and(|repo| {
+                repo.specs
+                    .iter()
+                    .flat_map(|f| &f.specs)
+                    .any(|spec| spec.id.as_str() == "AUTH-002")
+            })
+        });
+        assert!(saved.await, "the project was found but never stored");
+    }
+
+    static NESTED_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static RELEASE_NESTED_LOAD: AtomicBool = AtomicBool::new(false);
+
+    /// [`load`], but the first call waits for `RELEASE_NESTED_LOAD`.
+    fn slow_nested_load(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        if NESTED_LOADS.fetch_add(1, Ordering::SeqCst) == 0 {
+            while !RELEASE_NESTED_LOAD.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        load(start, base_cache)
+    }
+
+    /// The same with the workspace root above the project: the reload is over,
+    /// and found no project, before the discovery can give it the root.
+    // @spec CORE-064
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_loads_after_a_reload_from_above_it_during_its_discovery() {
+        let (_dir, root) = stamped_project();
+        let (_service, state) = state_with(slow_nested_load);
+        let above = root.parent().unwrap().to_path_buf();
+        state.workspace_root.set(above).unwrap();
+        let discovery = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { state.discover_and_store(root).await }
+        });
+        let loading = eventually(async || NESTED_LOADS.load(Ordering::SeqCst) == 1).await;
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let reload = state.reload_now(generation).await;
+        RELEASE_NESTED_LOAD.store(true, Ordering::SeqCst);
+
+        assert!(loading);
+        assert_eq!(reload, Reload::Applied);
+        assert!(discovery.await.unwrap().is_none());
         assert!(
             eventually(async || state.repo.read().await.is_some()).await,
             "the project was found but never stored"
@@ -4201,8 +4290,8 @@ mod tests {
 
     /// `LspLoad.tla`, `NoLostDiscovery` with the workspace root above the
     /// project: the reload starts there, before a request finds the project.
+    // @spec CORE-066
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "gap #307"]
     async fn a_reload_from_above_the_project_does_not_unload_it() {
         let (_dir, root) = stamped_project();
         let (_service, state) = state_with(slow_load_above);
@@ -4217,7 +4306,7 @@ mod tests {
         assert!(state.discover_and_store(root).await.is_some());
 
         RELEASE_ABOVE_LOAD.store(true, Ordering::SeqCst);
-        reload.await.unwrap();
+        assert_eq!(reload.await.unwrap(), Reload::Superseded);
 
         assert!(
             state.repo.read().await.is_some(),
@@ -4225,10 +4314,48 @@ mod tests {
         );
     }
 
+    static PANIC_ABOVE_LOADS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static RELEASE_PANIC_ABOVE: AtomicBool = AtomicBool::new(false);
+
+    /// [`load`], but the first call waits for `RELEASE_PANIC_ABOVE`, then
+    /// panics.
+    fn slow_panic_above(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        let calls = PANIC_ABOVE_LOADS.fetch_add(1, Ordering::SeqCst);
+        while calls == 0 && !RELEASE_PANIC_ABOVE.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(calls > 0, "a defect in the load from above");
+        load(start, base_cache)
+    }
+
+    // @spec CORE-066
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reload_from_above_that_panics_leaves_a_loaded_project_without_an_error() {
+        let (_dir, root) = stamped_project();
+        let (_service, state) = state_with(slow_panic_above);
+        let above = root.parent().unwrap().to_path_buf();
+        state.workspace_root.set(above).unwrap();
+        let generation = state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let reload = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { state.reload_now(generation).await }
+        });
+        let loading = eventually(async || PANIC_ABOVE_LOADS.load(Ordering::SeqCst) == 1).await;
+        let discovered = state.discover_and_store(root).await;
+        RELEASE_PANIC_ABOVE.store(true, Ordering::SeqCst);
+
+        assert!(loading);
+        assert!(discovered.is_some());
+        assert_eq!(reload.await.unwrap(), Reload::Superseded);
+        assert!(state.repo.read().await.is_some());
+        assert_eq!(*state.last_load_error.lock().await, None);
+    }
+
     /// `LspLoad.tla`, `QuiescentConsistent`: a request from a file outside the
     /// project discovers from there.
+    // @spec CORE-065
     #[tokio::test]
-    #[ignore = "gap #302"]
     async fn a_request_outside_a_broken_project_keeps_its_load_error_in_the_summary() {
         let (_dir, root) = stamped_project();
         std::fs::write(root.join("docs/arrows/index.yaml"), "arrows: [a]\n").unwrap();
@@ -4244,6 +4371,52 @@ mod tests {
 
         assert!(state.last_load_error.lock().await.is_some());
         assert_eq!(*state.last_summary.lock().await, failed);
+    }
+
+    /// [`load`], but it panics in a project.
+    fn panic_in_a_project(start: &Path, base_cache: &StdMutex<BaseCache>) -> Load {
+        let loaded = load(start, base_cache);
+        assert!(matches!(loaded, Load::NotALidRepo), "a defect in loading");
+        loaded
+    }
+
+    /// The state after a load that panicked in a project, then a discovery
+    /// from outside it.
+    async fn outside_after_a_panic(workspace_root: bool) -> Arc<State> {
+        let (_dir, root) = stamped_project();
+        let outside = tempfile::tempdir().unwrap();
+        let (_service, state) = state_with(panic_in_a_project);
+        state.check_summary.store(true, Ordering::Relaxed);
+        if workspace_root {
+            state.workspace_root.set(root.clone()).unwrap();
+        }
+        assert!(state.discover_and_store(root).await.is_none());
+        assert!(state.last_load_error.lock().await.is_some());
+        let elsewhere = outside.path().to_path_buf();
+        assert!(state.discover_and_store(elsewhere).await.is_none());
+        state
+    }
+
+    /// No reload can start without a root, so nothing else would clear it.
+    #[tokio::test]
+    async fn an_internal_error_is_cleared_when_no_project_is_found_and_no_reload_can_start() {
+        let state = outside_after_a_panic(false).await;
+        assert_eq!(*state.last_load_error.lock().await, None);
+        assert_eq!(
+            *state.last_summary.lock().await,
+            Some(check_summary::no_project())
+        );
+    }
+
+    // @spec CORE-065
+    #[tokio::test]
+    async fn a_request_outside_the_project_keeps_an_internal_error_a_reload_can_clear() {
+        let state = outside_after_a_panic(true).await;
+        assert!(state.last_load_error.lock().await.is_some());
+        assert_eq!(
+            *state.last_summary.lock().await,
+            Some(check_summary::internal_error())
+        );
     }
 
     static ONE_PANIC_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
