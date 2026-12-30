@@ -80,6 +80,39 @@ fn binary_files_are_passed_over() {
 
 // @spec CORE-076
 #[test]
+fn valid_utf_8_with_a_nul_is_text() {
+    let dir = tempfile::tempdir().unwrap();
+    project(dir.path());
+    write(dir.path(), "tests/login.rs", "\0\n// @spec AUTH-001\n");
+    let repo = LidRepo::discover(dir.path()).unwrap();
+    let lines: Vec<usize> = repo.citations.iter().map(|c| c.line).collect();
+    assert_eq!(lines, [2]);
+}
+
+// @spec CORE-043, CORE-076
+#[test]
+fn a_pinning_test_is_found_in_utf_16() {
+    let dir = tempfile::tempdir().unwrap();
+    project(dir.path());
+    write(
+        dir.path(),
+        "docs/intent/auth/auth-design.md",
+        "# auth\n\n## Relies on\n\n- a plan (Some vendor: its docs). Pinned by `one` and `gone` in `tests/login.rs`.\n",
+    );
+    write(dir.path(), "tests/login.rs", utf_16(TEST, u16::to_le_bytes));
+    let repo = LidRepo::discover(dir.path()).unwrap();
+    let findings = run_checks(&repo, Some(&BTreeSet::from([CheckId::Reliance])));
+    let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "auth: reliance entry is pinned by `gone` in `tests/login.rs`, which the file does not contain"
+        ]
+    );
+}
+
+// @spec CORE-076
+#[test]
 fn a_changed_test_that_is_not_utf_8_makes_its_spec_stale() {
     let dir = tempfile::tempdir().unwrap();
     project(dir.path());
@@ -214,5 +247,20 @@ fn what_the_citation_scan_does_not_need_is_not_reported() {
             return;
         };
         assert_eq!(found, [], "{rel}");
+    }
+}
+
+/// Git's own file of a worktree is not a source file, and it is above the
+/// project, where `.gitignore` cannot list it.
+// @spec CORE-077
+#[cfg(unix)]
+#[test]
+fn what_is_outside_the_project_is_not_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    project(&root);
+    write(dir.path(), ".git", "gitdir: elsewhere\n");
+    if let Some(found) = while_locked(&root, "../.git") {
+        assert_eq!(found, []);
     }
 }

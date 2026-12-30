@@ -307,7 +307,10 @@ pub(crate) fn scan_path_with(
         let entry = match result {
             Ok(entry) => entry,
             Err(e) => {
-                if let Some((path, kind)) = walk_error(&e) {
+                // The walk also reads git's files above the root.
+                if let Some((path, kind)) = walk_error(&e)
+                    && path.starts_with(root)
+                {
                     note_unreadable(path, kind, skipped);
                 }
                 continue;
