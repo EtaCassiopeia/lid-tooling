@@ -32,3 +32,4 @@ prefix: CLI
 - [x] **CLI-031**: If lidc fix --apply cannot write a fix, then it shall exit 2 with an error naming that fix and every fix written before it.
 - [x] **CLI-032**: When lidc init keeps an existing AGENTS.md, it shall say whether the file already has the LID block (a `## LID` or `## Linked-Intent Development` heading) or the block was not added.
 - [x] **CLI-033**: The lidc refs command shall list every `## Relies on` entry that names the spec ID, itself or within a range, apart from the citations and whatever --kind is.
+- [x] **CLI-034**: When lidc impact is given an absolute path that leads into the project, whatever the spelling of the root and whether or not the file exists, it shall treat it as the root-relative path.

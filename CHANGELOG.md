@@ -293,6 +293,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   or that a client may reject.
 - An `index.yaml` with `schema_version` that lists its segments under `segments:` instead of `arrows:` no longer
   loads silently as a project with no segments: the `schema` check reports it as an error.
+- `lidc impact` and `lid_impact` map a deleted file given by an absolute path through a symlinked root, and on Windows by
+  any absolute path. It was listed by that full path, and a deleted arrow doc lost its segment. Absolute paths with `..`,
+  through a link to a folder of the project, or of a file in a linked folder of the project now work too.
 - In a schema-1 project, `lidc impact` and `lid_impact` report every segment whose arrow doc lists a changed specs file
   or design doc, and their dependents, instead of only the first segment in ID order. A code file citing a spec in such
   a file touches all of those segments too.

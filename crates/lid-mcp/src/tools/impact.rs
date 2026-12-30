@@ -9,7 +9,9 @@ use crate::registry::RepoRegistry;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ImpactInput {
     pub project_root: String,
-    /// Changed files, relative to the project root or absolute.
+    /// Changed files, relative to the project root or absolute. An absolute
+    /// path may lead to the project through a symlink, and the file may be
+    /// deleted.
     pub files: Vec<String>,
     /// Follow `blocks` / `children` / `blockedBy` edges every hop, not just one.
     #[serde(default)]
