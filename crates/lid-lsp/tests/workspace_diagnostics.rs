@@ -1444,7 +1444,14 @@ mod linked {
         std::os::unix::fs::symlink(&root, &alias).unwrap();
         let mut s = Session::start(&root);
         s.wait_publish(&root.join(INDEX), "the startup error", has("load"));
-        assert_load_error_stays(&mut s, &alias.join(INDEX), "through the alias");
+        let opened = alias.join(INDEX);
+        open(&mut s, &opened, BROKEN);
+        s.save(&opened);
+        assert_only_load(&s, &opened, "saved");
+        // Closed, the file has the root's spelling again.
+        close(&mut s, &opened);
+        s.wait_state(&opened, "no error under the alias", <[Value]>::is_empty);
+        s.wait_state(&root.join(INDEX), "the error is back", has("load"));
     }
 
     // @spec CORE-056

@@ -677,9 +677,8 @@ fn link_index(_root: &Path) -> bool {
 proptest! {
     #![proptest_config(config())]
 
-    // For XS-029, which is open.
+    // @spec XS-029
     #[test]
-    #[ignore = "gap: #311"]
     fn a_file_opened_by_another_path_has_its_findings_once(
         project in arb_project(), layout in arb_layout(), picks in arb_picks(),
         found in any::<Index>()

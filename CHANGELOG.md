@@ -231,6 +231,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   calls at once, or an agent and the Intent Navigator could each be told their edit was saved when only one was, and
   `lid_add_spec` could add the same ID twice. Edits now wait for each other, for up to 30 seconds. The same goes for
   `lidc fix --apply`, `lidc stamp`, and two `init` runs in one directory, where the second is now refused.
+- Editors: a finding stayed in the problem list after it was fixed, or was listed twice, when a file was opened by another
+  path than the project root's, such as the target of a symlinked root.
 - Editors: closing or saving a `docs/arrows/index.yaml` that does not load no longer clears its error when the file, or
   its folder, is a symlink.
 - Editors: a new spec file or arrow doc gets next-ID and section-name completion before you save it when the project is
