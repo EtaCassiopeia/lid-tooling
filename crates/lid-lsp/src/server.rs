@@ -364,13 +364,17 @@ fn project_path(repo: Option<&LidRepo>, uri: &Url) -> Option<PathBuf> {
 
 /// The path under which `map` holds the findings about the file behind `uri`.
 /// Without a project there is no [`LidRepo::loaded_path`] to ask, but a failed
-/// load of `root` stored its error under a path that may be a symlink's.
+/// load of `root` stored its error under a path that may be a symlink's. An
+/// old revision (`git:`) is not the file, and has none.
 fn finding_path(
     repo: Option<&LidRepo>,
     root: Option<&Path>,
     map: &WorkspaceMap,
     uri: &Url,
 ) -> Option<PathBuf> {
+    if uri.scheme() != "file" {
+        return None;
+    }
     if repo.is_none()
         && let Some(root) = root
         && let Ok(path) = uri.to_file_path()
@@ -1377,7 +1381,7 @@ impl State {
     }
 
     /// The documents in which the file with the findings of `path` in `map`
-    /// is open, by URI. An old revision (`git:`) is not the file.
+    /// is open, by URI.
     fn open_at(
         &self,
         repo: Option<&LidRepo>,
@@ -1387,10 +1391,7 @@ impl State {
         let root = self.repo_root.get().map(PathBuf::as_path);
         let mut open: Vec<_> = (self.store.snapshot_all().into_iter())
             .filter_map(|doc| Some((Url::parse(&doc.uri).ok()?, doc)))
-            .filter(|(uri, _)| {
-                uri.scheme() == "file"
-                    && finding_path(repo, root, map, uri).as_deref() == Some(path)
-            })
+            .filter(|(uri, _)| finding_path(repo, root, map, uri).as_deref() == Some(path))
             .collect();
         open.sort_by(|(a, _), (b, _)| a.cmp(b));
         open
@@ -1424,7 +1425,9 @@ impl State {
             return;
         };
         let buffer = buffer_diagnostics_async(&repo, &uri, &doc.text).await;
-        let path = project_path(Some(&repo), &uri);
+        let path = (uri.scheme() == "file")
+            .then(|| project_path(Some(&repo), &uri))
+            .flatten();
         let live = if path.as_deref().is_some_and(|p| affects_staleness(&repo, p)) {
             self.refresh_live(&repo, Some(&uri)).await
         } else {
@@ -1435,8 +1438,7 @@ impl State {
             None => Vec::new(),
         };
         // The file was closed until now, or is open under another URI too.
-        if uri.scheme() == "file"
-            && let Some(closed) = path.as_deref().and_then(|p| self.client_uri(p))
+        if let Some(closed) = path.as_deref().and_then(|p| self.client_uri(p))
             && closed != uri
             && self.store.get(closed.as_str()).is_none()
         {
@@ -1556,10 +1558,8 @@ impl State {
                 Some((uri, doc, path))
             })
             .collect();
-        let open_paths: BTreeSet<&PathBuf> = (open.iter())
-            .filter(|(uri, ..)| uri.scheme() == "file")
-            .filter_map(|(.., path)| path.as_ref())
-            .collect();
+        let open_paths: BTreeSet<&PathBuf> =
+            open.iter().filter_map(|(.., path)| path.as_ref()).collect();
         let closed: BTreeMap<Url, &PathBuf> = (map.keys().chain(live.keys()))
             .filter(|path| !open_paths.contains(path))
             .filter_map(|path| Some((self.client_uri(path)?, path)))
@@ -4921,21 +4921,28 @@ mod tests {
             }
         }
 
+        /// A project whose root has an `@`, which a client may escape.
+        fn escaped_project() -> (tempfile::TempDir, PathBuf) {
+            let (dir, project) = stamped_project();
+            std::fs::write(project.join(SPECS), TWICE).unwrap();
+            let root = project.join("li@nk");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::rename(project.join("docs"), root.join("docs")).unwrap();
+            (dir, root)
+        }
+
+        fn escaped(uri: &Url) -> Url {
+            Url::parse(&uri.as_str().replace("li@nk", "li%40nk")).unwrap()
+        }
+
         /// A client may take the two URIs as one, so the one that is left is
         /// cleared before the findings are published under the other.
         // @spec XS-029
         #[tokio::test]
         async fn uris_that_differ_only_in_escaping_show_a_finding_once() {
-            let (_dir, project) = stamped_project();
-            std::fs::write(project.join(SPECS), TWICE).unwrap();
-            let outer = tempfile::tempdir().unwrap();
-            let root = std::fs::canonicalize(outer.path()).unwrap().join("li@nk");
-            std::fs::rename(&project, &root).unwrap();
-            // The guard deletes the folder it made.
-            std::fs::create_dir(&project).unwrap();
-
+            let (_dir, root) = escaped_project();
             let closed = uri(&root, SPECS);
-            let open = Url::parse(&closed.as_str().replace("li@nk", "li%40nk")).unwrap();
+            let open = escaped(&closed);
             assert_ne!(open, closed);
             let path = root.join(SPECS);
             let c = Client::start(&root).await;
@@ -4965,6 +4972,19 @@ mod tests {
             c.close(&open).await;
             assert_eq!(c.showing(FORMAT).await, [closed], "closed");
             assert_eq!(c.showing_decoded(FORMAT).await, [path], "closed");
+        }
+
+        /// The document is in the store, and a reload comes before its publish.
+        // @spec XS-029
+        #[tokio::test]
+        async fn a_reload_clears_the_uri_a_finding_leaves_first() {
+            let (_dir, root) = escaped_project();
+            let open = escaped(&uri(&root, SPECS));
+            let c = Client::start(&root).await;
+            let _ = (c.state.store).upsert(open.as_str(), TWICE.to_owned(), 1);
+            c.reload().await;
+            assert_eq!(c.showing(FORMAT).await, [open]);
+            assert_eq!(c.showing_decoded(FORMAT).await, [root.join(SPECS)]);
         }
 
         /// The text of the spec file that `stamped_project` stamps.
@@ -5077,9 +5097,20 @@ mod tests {
             let old = Url::parse(&file.as_str().replace("file:", "git:")).unwrap();
             let c = Client::start(&link).await;
             c.edit(&old, ONCE).await;
-            assert!(c.showing(FORMAT).await.contains(&file), "open");
+            assert_eq!(c.showing(FORMAT).await, std::slice::from_ref(&file), "open");
             c.reload().await;
-            assert!(c.showing(FORMAT).await.contains(&file), "reloaded");
+            assert_eq!(
+                c.showing(FORMAT).await,
+                std::slice::from_ref(&file),
+                "reloaded"
+            );
+            c.edit(&file, TWICE).await;
+            c.close(&file).await;
+            assert_eq!(
+                c.showing(FORMAT).await,
+                std::slice::from_ref(&file),
+                "file closed"
+            );
             c.close(&old).await;
             assert_eq!(c.showing(FORMAT).await, [file], "closed");
         }
