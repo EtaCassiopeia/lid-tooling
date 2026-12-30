@@ -3,7 +3,7 @@
 //! files cite a spec, and what a set of changed files touches.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::LidRepo;
 use serde::Serialize;
@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::model::spec::{SpecFile, SpecLine, SpecStatus};
 use crate::model::{LldDoc, SegmentId, SpecCitation, SpecId, SpecRef};
 use crate::path;
+use crate::repo::lexically_under_root;
 
 /// Why a query was refused. Every variant is bad input, not a broken project.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -106,6 +107,16 @@ pub fn path_below_root(root: &Path, path: &Path, known: impl Fn(&Path) -> bool) 
     path.ancestors().skip(1).filter_map(below).last()
 }
 
+/// The relative `path` with `.` and `..` resolved by name; `None` when it
+/// climbs out of where it starts.
+fn by_name(path: &Path) -> Option<PathBuf> {
+    lexically_under_root(Path::new(""), path)
+}
+
+fn same_but_for_case(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
 impl LidRepo {
     /// `path` as an absolute path under the root: stored paths may be either.
     fn absolute(&self, path: &Path) -> PathBuf {
@@ -116,35 +127,45 @@ impl LidRepo {
         }
     }
 
-    /// `path` relative to the root, whichever form it was stored or given in.
-    /// A relative `path` is root-relative, never cwd-relative. An absolute
-    /// path outside the root, or a relative one that climbs out of it, is
-    /// returned unchanged.
+    /// `path` relative to the root, whichever form it was stored or given in,
+    /// with `.` and `..` resolved by name. A relative `path` is
+    /// root-relative, never cwd-relative. The file need not exist, and links
+    /// below the root keep their name, as the files loaded through them do.
+    /// An absolute path outside the root, or a relative one that climbs out
+    /// of it, is returned unchanged.
+    ///
+    /// Reads the file system only for an absolute path that does not start
+    /// with the stored root.
     #[must_use]
     pub fn relative(&self, path: &Path) -> PathBuf {
-        if path.is_absolute() {
-            let canonical = path.canonicalize().ok();
-            for candidate in [Some(path), canonical.as_deref()].into_iter().flatten() {
-                if let Ok(rel) = candidate.strip_prefix(&self.root) {
-                    return rel.to_path_buf();
-                }
-            }
-            return path.to_path_buf();
+        let rel = if path.is_absolute() {
+            path.strip_prefix(&self.root)
+                .ok()
+                .and_then(by_name)
+                .or_else(|| self.resolved_below_root(path))
+        } else {
+            by_name(path)
+        };
+        rel.unwrap_or_else(|| path.to_path_buf())
+    }
+
+    /// The absolute `path` relative to the root, when it reaches the root by
+    /// another spelling than the stored one.
+    fn resolved_below_root(&self, path: &Path) -> Option<PathBuf> {
+        let below = |p: PathBuf| by_name(p.strip_prefix(&self.root).ok()?);
+        let named = path_below_root(&self.root, path, |rel| by_name(rel).is_some()).and_then(below);
+        // Through a link to a folder below the root, or in another case.
+        let real = path
+            .ancestors()
+            .find_map(|top| {
+                let rest = path.strip_prefix(top).ok()?;
+                Some(top.canonicalize().ok()?.join(rest))
+            })
+            .and_then(below);
+        match (named, real) {
+            (Some(named), Some(real)) if !same_but_for_case(&named, &real) => Some(named),
+            (named, real) => real.or(named),
         }
-        // Lexically normalise `./a/../b` so it compares with stored paths.
-        let mut out = PathBuf::new();
-        for c in path.components() {
-            match c {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    if !out.pop() {
-                        return path.to_path_buf();
-                    }
-                }
-                other => out.push(other),
-            }
-        }
-        out
     }
 
     /// `path` as every lidc and lid-mcp output gives it: relative to the
