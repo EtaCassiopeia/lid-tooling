@@ -233,6 +233,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   `lidc fix --apply`, `lidc stamp`, and two `init` runs in one directory, where the second is now refused.
 - Editors: a finding stayed in the problem list after it was fixed, or was listed twice, when a file was opened by another
   path than the project root's, such as the target of a symlinked root.
+- Editors: with one file open under two paths, `staleness` warnings for unsaved edits appeared in only one of the two
+  editors, or not at all.
 - Editors: closing or saving a `docs/arrows/index.yaml` that does not load no longer clears its error when the file, or
   its folder, is a symlink.
 - Editors: a new spec file or arrow doc gets next-ID and section-name completion before you save it when the project is

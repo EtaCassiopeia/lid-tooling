@@ -35,3 +35,4 @@ prefix: XS
 - [x] **XS-027**: While a file is open under two URIs, lid-lsp shall answer a request made from one of them with that URI and the lines of its buffer.
 - [x] **XS-028**: When a file is opened by the client's spelling of the root, has blank lines added or is closed, lid-lsp shall publish for it the findings of the project's load; while it is open, coverage, reverse-orphan and spec-status-counts shall be on their lines in the unsaved text, and staleness as XS-013 says.
 - [x] **XS-029**: While the project is loaded, lid-lsp shall give each finding of an open file under every URI the file is open by and no other, and each finding of a closed file under the client's spelling of the root only.
+- [x] **XS-032**: While a file is open under more than one URI, lid-lsp shall publish the same staleness findings under each of them, computed from a buffer with unsaved changes if there is one.

@@ -394,6 +394,39 @@ fn affects_staleness(repo: &LidRepo, path: &Path) -> bool {
             == lid_core::model::CitationKind::Test
 }
 
+/// The open buffers of `docs` by the path of their file. A file open under
+/// several URIs has one that counts: a changed one before one that is as on
+/// disk, then as [`ProjectFiles`] chooses, so that it does not depend on the
+/// order of `docs`. An old revision (`git:`) is not the file. Reads the file
+/// system.
+fn buffers_by_path(repo: &LidRepo, docs: &[Arc<Document>]) -> lid_core::stamp::Buffers {
+    let mut open: BTreeMap<PathBuf, Vec<(Url, &Document)>> = BTreeMap::new();
+    for doc in docs {
+        if let Ok(uri) = Url::parse(&doc.uri)
+            && uri.scheme() == "file"
+            && let Some(path) = project_path(Some(repo), &uri)
+        {
+            open.entry(path).or_default().push((uri, doc));
+        }
+    }
+    open.into_iter()
+        .filter_map(|(path, mut docs)| {
+            if docs.len() > 1 {
+                // Without a file on disk no buffer is as on disk.
+                let saved = std::fs::read_to_string(&path).ok();
+                docs.sort_by_cached_key(|(uri, doc)| {
+                    let unchanged = saved.as_ref() == Some(&*doc.text);
+                    let rank = (uri.to_file_path().ok())
+                        .map(|path| handlers::files::buffer_rank(repo, &path));
+                    (unchanged, rank, uri.clone())
+                });
+            }
+            let (_, doc) = docs.first()?;
+            Some((path, doc.text.as_str().to_owned()))
+        })
+        .collect()
+}
+
 /// The `staleness` diagnostics of `repo` with every open buffer of `store`
 /// read in place of its file, as the last load's would be: none when the
 /// project's settings leave the check out, less what the baseline records.
@@ -402,14 +435,7 @@ fn live_staleness(repo: &LidRepo, docs: &[Arc<Document>]) -> WorkspaceMap {
     if !lid_core::settings::runs_by_default(repo, CheckId::Staleness) {
         return WorkspaceMap::new();
     }
-    let buffers: lid_core::stamp::Buffers = docs
-        .iter()
-        .filter_map(|doc| {
-            let path = project_path(Some(repo), &Url::parse(&doc.uri).ok()?)?;
-            Some((path, doc.text.as_str().to_owned()))
-        })
-        .collect();
-    let mut findings = lid_core::stamp::staleness_with(repo, &buffers);
+    let mut findings = lid_core::stamp::staleness_with(repo, &buffers_by_path(repo, docs));
     if let Some(path) = repo.settings().baseline {
         // As in `load`: a baseline that cannot be read hides nothing. Debug
         // level, as this runs on every edit; the load warns once.
@@ -4939,6 +4965,95 @@ mod tests {
             c.close(&open).await;
             assert_eq!(c.showing(FORMAT).await, [closed], "closed");
             assert_eq!(c.showing_decoded(FORMAT).await, [path], "closed");
+        }
+
+        /// The text of the spec file that `stamped_project` stamps.
+        const STAMPED: &str = "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n";
+        const CHANGED: &str = "# auth\n\n- [x] **AUTH-001**: The system shall log out.\n";
+
+        // @spec XS-032
+        #[tokio::test]
+        async fn an_edit_under_either_uri_shows_staleness_under_both() {
+            let (_dir, root, link) = linked_project(STAMPED);
+            let uris = [uri(&link, SPECS), uri(&root, SPECS)];
+            let c = Client::start(&link).await;
+            for uri in &uris {
+                c.edit(uri, STAMPED).await;
+            }
+            for uri in &uris {
+                c.edit(uri, CHANGED).await;
+                assert_eq!(c.showing("staleness").await.len(), 2, "edited {uri}");
+                c.edit(uri, STAMPED).await;
+                assert_eq!(c.showing("staleness").await, [], "undone {uri}");
+            }
+        }
+
+        // @spec XS-032
+        #[tokio::test]
+        async fn a_change_in_the_test_shows_staleness_under_both_uris_of_the_spec_file() {
+            let (_dir, root, link) = linked_project(STAMPED);
+            let c = Client::start(&link).await;
+            for root in [&link, &root] {
+                c.edit(&uri(root, SPECS), STAMPED).await;
+            }
+            let test = uri(&link, "tests/a.rs");
+            c.edit(&test, &STAMPED_TEST.replace("true", "false")).await;
+            assert_eq!(c.showing("staleness").await.len(), 2, "edited");
+            c.close(&test).await;
+            assert_eq!(c.showing("staleness").await, [], "closed");
+        }
+
+        // @spec XS-032
+        #[tokio::test]
+        async fn closing_the_changed_document_clears_the_warning_under_the_other_uri() {
+            let (_dir, root, link) = linked_project(STAMPED);
+            let uris = [uri(&link, SPECS), uri(&root, SPECS)];
+            for (changed, other) in [(0, 1), (1, 0)] {
+                let c = Client::start(&link).await;
+                c.edit(&uris[other], STAMPED).await;
+                c.edit(&uris[changed], CHANGED).await;
+                assert_eq!(c.showing("staleness").await.len(), 2);
+                c.close(&uris[changed]).await;
+                assert_eq!(c.showing("staleness").await, []);
+            }
+        }
+
+        /// The text that counts for the spec file open as `docs`, whatever
+        /// their order.
+        fn counting_text(repo: &LidRepo, docs: &[(&Url, &str)]) -> Option<String> {
+            let store = DocStore::new();
+            for (uri, text) in docs {
+                let _ = store.upsert(uri.as_str(), (*text).to_owned(), 1);
+            }
+            let mut docs = store.snapshot_all();
+            let one = buffers_by_path(repo, &docs);
+            docs.reverse();
+            assert_eq!(buffers_by_path(repo, &docs), one);
+            one.get(&repo.root.join(SPECS)).cloned()
+        }
+
+        // @spec XS-032
+        #[test]
+        fn one_buffer_of_a_file_open_under_two_uris_counts() {
+            let (_dir, root, link) = linked_project(STAMPED);
+            let repo = LidRepo::discover(&root).unwrap();
+            let (first, second) = (uri(&root, SPECS), uri(&link, SPECS));
+            assert!(first < second);
+            let text = |docs: &[(&Url, &str)]| counting_text(&repo, docs);
+            let both = [(&first, "a"), (&second, "b")];
+            assert_eq!(text(&both).as_deref(), Some("a"), "both changed");
+            let one = [(&first, STAMPED), (&second, "b")];
+            assert_eq!(text(&one).as_deref(), Some("b"), "one changed");
+            let old = Url::parse(&first.as_str().replace("file:", "git:")).unwrap();
+            assert_eq!(text(&[(&old, "old")]), None, "an old revision");
+            assert_eq!(
+                text(&[(&old, "old"), (&second, STAMPED)]).as_deref(),
+                Some(STAMPED)
+            );
+            std::fs::remove_file(root.join(SPECS)).unwrap();
+            assert_eq!(text(&both).as_deref(), Some("a"), "not on disk");
+            let one = [(&first, STAMPED), (&second, "b")];
+            assert_eq!(text(&one).as_deref(), Some(STAMPED), "not on disk");
         }
 
         #[tokio::test]
