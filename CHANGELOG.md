@@ -193,6 +193,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   nothing, so moving the base did not refresh `lost-links`.
 - Editors: renaming a spec ID fails and names the file when a file that may hold the ID exists but cannot be read, for
   example because it is not UTF-8. The rename succeeded and left the old ID in that file.
+- `lid_update_spec_text` refuses empty text and text with more than one line, as `lid_add_spec` does. It used to write
+  them, so a line break in the text could add another spec to the file, and empty text made the spec malformed.
 - `lid_add_spec` and the error for a `next:` that is not a whole number name the specs file relative to the project root,
   not by its full path.
 - An arrow doc reference with `..` in it, such as `docs/arrows/../llds/auth.md`, is resolved from the project root

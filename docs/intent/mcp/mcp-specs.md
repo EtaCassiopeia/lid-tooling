@@ -63,3 +63,4 @@ prefix: MCP
 - [x] **MCP-076**: The lid_append_to_design_doc tool shall append its content at the end of the design doc, so content that does not start with its own ## heading belongs to the doc's last section.
 - [x] **MCP-077**: The lid_find_spec_references tool shall list every `## Relies on` entry that names the spec ID, itself or within a range, apart from the citations.
 - [x] **MCP-078**: When two lid_add_spec calls add the same spec ID at the same time, one shall succeed and the other shall report that the spec already exists.
+- [x] **MCP-079**: If lid_add_spec or lid_update_spec_text is given empty or multi-line text, then the server shall refuse it and write nothing.
