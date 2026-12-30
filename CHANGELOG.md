@@ -178,6 +178,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Fixed
 
+- A `### Tests` or `### Code` entry that leads outside the project (`../x/`, an absolute path, a symlink that leads out) was
+  looked up there: `reference-coherence` failed only when nothing existed. Such an entry has no effect, so it is now
+  one `schema` warning that is the same in both cases. Hidden paths such as `.github/workflows/ci.yml` are still checked.
 - Editors: a file saved while `lid-lsp` first loaded the project could leave it without findings and hovers until the
   next request, when the editor opened no folder or one above the project.
 - Editors: with a folder above the project open, the findings of a project that had just loaded could disappear until the

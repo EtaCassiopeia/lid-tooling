@@ -62,6 +62,11 @@ pub enum Skipped {
     /// through an in-project link that leads out (unless a walk already
     /// reported that link). `raw` is the bullet as written.
     Reference { arrow_doc: PathBuf, raw: String },
+    /// A `### Tests` or `### Code` entry in the arrow doc at `arrow_doc` that
+    /// leaves the project, or passes through an in-project link that leads
+    /// out or nowhere (unless a walk already reported that link). `listed` is
+    /// the path as the entry writes it, without the text around it.
+    Declaration { arrow_doc: PathBuf, listed: String },
     /// A test file, a code file or a folder at the absolute `path` that the
     /// citation scan cannot read. The kind of the error, not its text, which
     /// differs between systems: a baseline holds the message.
@@ -207,22 +212,7 @@ impl LidRepo {
         };
         // After every walk, so a reference through a link a walk already
         // reported is not reported twice.
-        for doc in &arrow_docs {
-            let refs = &doc.references;
-            for raw in refs.hld.iter().chain(&refs.lld).chain(&refs.ears) {
-                let report = match refusal(&root, raw) {
-                    None => false,
-                    Some(Refusal::Link(link)) => !skipped.contains(&Skipped::Link { path: link }),
-                    Some(Refusal::Outside | Refusal::Hidden) => true,
-                };
-                if report {
-                    skipped.push(Skipped::Reference {
-                        arrow_doc: doc.path.clone(),
-                        raw: raw.clone(),
-                    });
-                }
-            }
-        }
+        note_refused_references(&root, &arrow_docs, &mut skipped);
         skipped.sort();
         skipped.dedup();
 
@@ -376,6 +366,36 @@ fn note_link(path: &Path, skipped: &mut Vec<Skipped>) {
     }
 }
 
+/// Record each arrow-doc reference that is refused in `skipped`, unless it
+/// passes through a link that is there already.
+fn note_refused_references(root: &Path, arrow_docs: &[ArrowDoc], skipped: &mut Vec<Skipped>) {
+    let unreported = |refusal: Option<Refusal>, skipped: &[Skipped]| match refusal {
+        None => false,
+        Some(Refusal::Link(path)) => !skipped.contains(&Skipped::Link { path }),
+        Some(Refusal::Outside | Refusal::Hidden) => true,
+    };
+    for doc in arrow_docs {
+        let refs = &doc.references;
+        for raw in refs.hld.iter().chain(&refs.lld).chain(&refs.ears) {
+            if unreported(refusal(root, raw), skipped) {
+                skipped.push(Skipped::Reference {
+                    arrow_doc: doc.path.clone(),
+                    raw: raw.clone(),
+                });
+            }
+        }
+        let entries = refs.tests.iter().chain(&refs.code);
+        for listed in entries.filter_map(|raw| parse::markdown::arrow_ref_path(raw)) {
+            if unreported(declaration_refusal(root, listed), skipped) {
+                skipped.push(Skipped::Declaration {
+                    arrow_doc: doc.path.clone(),
+                    listed: listed.to_owned(),
+                });
+            }
+        }
+    }
+}
+
 /// Whether a walk may start at `dir`: it is a directory inside the project.
 /// A walk root that is a link leading out is recorded in `skipped`.
 fn walkable(root: &Path, dir: &Path, skipped: &mut Vec<Skipped>) -> bool {
@@ -390,9 +410,11 @@ fn walkable(root: &Path, dir: &Path, skipped: &mut Vec<Skipped>) -> bool {
 /// `rel` joined to `root` with `.` and `..` resolved by name alone, when the
 /// result stays under `root`; `None` when it climbs out. An absolute `rel`
 /// stands on its own. `rel`'s own components are resolved, so a `..` is
-/// never folded into a verbatim (`\\?\`) root. No filesystem access, so
+/// never folded into a verbatim (`\\?\`) root, and an absolute `rel` may
+/// spell the root without that prefix. No filesystem access, so
 /// the answer says nothing about what exists outside the project.
 pub(crate) fn lexically_under_root(root: &Path, rel: &Path) -> Option<PathBuf> {
+    let rel = rel.strip_prefix(crate::path::plain(root)).unwrap_or(rel);
     let mut out = if rel.has_root() {
         PathBuf::new()
     } else {
@@ -419,8 +441,7 @@ pub(crate) fn listed_path(root: &Path, raw: &str) -> Option<PathBuf> {
     lexically_under_root(root, Path::new(parse::markdown::arrow_ref_path(raw)?))
 }
 
-/// Why discovery refuses the path an `### HLD`, `### LLD` or `### EARS`
-/// bullet names.
+/// Why the path an arrow-doc bullet names is refused.
 #[derive(Debug)]
 pub(crate) enum Refusal {
     /// It leaves the project by name: a `..` above the root, or an absolute
@@ -450,11 +471,29 @@ pub(crate) fn refusal(root: &Path, raw: &str) -> Option<Refusal> {
     {
         return Some(Refusal::Hidden);
     }
+    refused_link(root, below, |link| inside_root(root, link))
+}
+
+/// The [`Refusal`] for the path a `### Tests` or `### Code` entry lists, or
+/// `None` when it may be looked up. Unlike [`refusal`] it accepts a hidden
+/// path such as `.github/workflows/ci.yml`: the entry is only looked up,
+/// never loaded. A link is judged by where it ends.
+pub(crate) fn declaration_refusal(root: &Path, listed: &str) -> Option<Refusal> {
+    let Some(lexical) = lexically_under_root(root, Path::new(listed)) else {
+        return Some(Refusal::Outside);
+    };
+    refused_link(root, lexical.strip_prefix(root).ok()?, |link| {
+        fs::canonicalize(link).is_ok_and(|real| real.starts_with(root))
+    })
+}
+
+/// The first symlink on the way from `root` to `below` that is not `allowed`.
+fn refused_link(root: &Path, below: &Path, allowed: impl Fn(&Path) -> bool) -> Option<Refusal> {
     let mut at = root.to_path_buf();
     for c in below.components() {
         at.push(c);
         match fs::symlink_metadata(&at) {
-            Ok(m) if m.file_type().is_symlink() && !inside_root(root, &at) => {
+            Ok(m) if m.file_type().is_symlink() && !allowed(&at) => {
                 return Some(Refusal::Link(at));
             }
             Ok(_) => {}
@@ -1336,6 +1375,30 @@ arrows:
             assert!(
                 matches!(refusal(root, hidden), Some(Refusal::Hidden)),
                 "{hidden}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_absolute_path_in_a_verbatim_root_is_inside() {
+        let root = Path::new(r"\\?\C:\proj");
+        for inside in [
+            "C:/proj/src/a.rs",
+            r"C:\proj\src\a.rs",
+            r"\\?\C:\proj\src\a.rs",
+        ] {
+            assert_eq!(
+                lexically_under_root(root, Path::new(inside)),
+                Some(root.join("src").join("a.rs")),
+                "{inside}"
+            );
+        }
+        for outside in ["C:/projector/a.rs", "C:/proj/../a.rs", "D:/proj/a.rs"] {
+            assert_eq!(
+                lexically_under_root(root, Path::new(outside)),
+                None,
+                "{outside}"
             );
         }
     }

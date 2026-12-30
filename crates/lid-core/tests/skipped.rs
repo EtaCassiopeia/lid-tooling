@@ -447,8 +447,9 @@ fn an_absolute_outside_reference_reads_the_same_whether_or_not_it_exists() {
     assert_eq!(runs[0], runs[1]);
 }
 
+// @spec CORE-078
 #[test]
-fn tests_and_code_references_outside_are_still_checked_for_existence() {
+fn tests_and_code_references_outside_are_skipped_not_looked_up() {
     let dir = parent(false);
     let root = dir.path().join("proj");
     schema_1(&root, &["docs/specs/auth-specs.md"]);
@@ -459,18 +460,18 @@ fn tests_and_code_references_outside_are_still_checked_for_existence() {
     );
     let (repo, findings) = findings(&root);
 
-    assert!(repo.skipped.is_empty(), "{:?}", repo.skipped);
-    assert!(of(&findings, CheckId::Schema).is_empty(), "{findings:#?}");
-    let missing: Vec<&str> = of(&findings, CheckId::ReferenceCoherence)
-        .iter()
-        .map(|f| f.message.as_str())
-        .collect();
+    let declaration = |listed: &str| Skipped::Declaration {
+        arrow_doc: repo.root.join("docs/arrows/auth.md"),
+        listed: listed.to_owned(),
+    };
     assert_eq!(
-        missing,
-        vec![
-            "arrow `docs/arrows/auth.md` cites missing Tests reference `../shared/t.rs`",
-            "arrow `docs/arrows/auth.md` cites missing Code reference `../shared/c.rs`",
-        ]
+        repo.skipped,
+        [declaration("../shared/c.rs"), declaration("../shared/t.rs")]
+    );
+    assert_eq!(of(&findings, CheckId::Schema).len(), 2, "{findings:#?}");
+    assert!(
+        of(&findings, CheckId::ReferenceCoherence).is_empty(),
+        "{findings:#?}"
     );
 }
 

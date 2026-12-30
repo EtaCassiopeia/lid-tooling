@@ -40,11 +40,13 @@ impl Check for SchemaCheck {
     }
 }
 
-/// A warning for each artifact discovery refused to load and each source file
-/// or folder it could not read. The message names
-/// only what the project holds (the link's project-relative path, or the
-/// reference as the arrow doc writes it), never the resolved target or its
-/// content.
+const REFERENCE_FIX: &str = "write the path relative to the project root, copy the file into the \
+project, or remove the reference";
+
+/// A warning for each link or reference discovery refused and each source
+/// file or folder it could not read. The message names only what the project
+/// holds (the link's project-relative path, or the reference as the arrow doc
+/// writes it), never the resolved target or its content.
 fn skipped_findings(repo: &LidRepo) -> Vec<Finding> {
     let rel = |p: &std::path::Path| crate::path::root_relative(p, &repo.root);
     repo.skipped
@@ -65,11 +67,15 @@ fn skipped_findings(repo: &LidRepo) -> Vec<Finding> {
                     crate::parse::markdown::arrow_ref_path(raw).unwrap_or(raw.trim()),
                 ),
                 arrow_doc,
-                Some(
-                    "write the path relative to the project root, copy the file into the project, \
-                     or remove the reference"
-                        .to_owned(),
+                Some(REFERENCE_FIX.to_owned()),
+            ),
+            Skipped::Declaration { arrow_doc, listed } => warning_at(
+                format!(
+                    "arrow `{}` lists `{listed}` as tests or code, which leads outside the project or through a broken link; it has no effect",
+                    rel(arrow_doc),
                 ),
+                arrow_doc,
+                Some(REFERENCE_FIX.to_owned()),
             ),
             Skipped::Unreadable { path, kind } => warning_at(
                 format!(
