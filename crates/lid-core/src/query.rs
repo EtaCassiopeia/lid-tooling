@@ -24,6 +24,15 @@ pub enum QueryError {
     NoSpecsFile(String),
     #[error("segment '{0}' has no usable spec prefix")]
     NoPrefix(String),
+    #[error(
+        "the next ID for {file} would be {id}, which belongs to {owner} (prefix {prefix}); declare a `prefix:` in {file}"
+    )]
+    NextIdOfOtherFile {
+        id: String,
+        file: String,
+        owner: String,
+        prefix: String,
+    },
     #[error("`next:` in {file} is `{value}`, not a whole number")]
     InvalidNext { file: String, value: String },
 }
@@ -321,7 +330,8 @@ impl LidRepo {
     ///
     /// # Errors
     /// When the segment is unknown, has no specs file, no usable prefix, or a
-    /// `next:` that is not a whole number.
+    /// `next:` that is not a whole number, or when the ID suggested for a file
+    /// with no effective prefix belongs to another file.
     pub fn next_spec_id_for(&self, segment: &str) -> Result<(SpecId, &SpecFile), QueryError> {
         if !self.has_segment(segment) {
             return Err(QueryError::UnknownSegment(segment.to_owned()));
@@ -339,6 +349,14 @@ impl LidRepo {
         let id = self
             .next_spec_id(file)
             .ok_or_else(|| QueryError::NoPrefix(segment.to_owned()))?;
+        if let Some(owner) = self.other_owner(&id, file.prefix.as_deref(), &file.path) {
+            return Err(QueryError::NextIdOfOtherFile {
+                id: id.to_string(),
+                file: self.display_path(&file.path),
+                owner: self.display_path(&owner.path),
+                prefix: self.effective_prefix(owner).unwrap_or_default(),
+            });
+        }
         Ok((id, file))
     }
 

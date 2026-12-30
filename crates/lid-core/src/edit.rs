@@ -371,9 +371,9 @@ pub fn add_spec_in(
 
     // An existing file's effective prefix, the one `lid_next_spec_id` and
     // `spec-id-format` use: its declared `prefix:`, else its design doc's,
-    // else its folder's. Only a file with none of them (the flat layout)
-    // falls back to the prefix its specs already use. A new file takes the
-    // ID's own prefix.
+    // else its folder's. Only a file with none of them (the flat layout, or
+    // a folder such as `2fa`) falls back to the prefix its specs already
+    // use. A new file takes the ID's own prefix.
     let (path, expected) = if let Some(sf) = repo.segment_spec_file(segment.as_str()) {
         let expected = repo.effective_prefix(sf).or_else(|| {
             let ids: Vec<SpecId> = sf.specs.iter().map(|s| s.id.clone()).collect();
@@ -1921,7 +1921,9 @@ mod tests {
     fn add_spec_undeclared_file_takes_prefix_from_its_ids() {
         let (_dir, repo) = fixture_repo();
         add_segment(&repo, &add("task")).unwrap();
-        let path = repo.root.join("docs/intent/task/task-specs.md");
+        // No folder of its own, so no prefix from its path.
+        std::fs::remove_dir_all(repo.root.join("docs/intent/task")).unwrap();
+        let path = repo.root.join("docs/intent/task-specs.md");
         let body = "# task specs\n\n- [ ] **TASK-001**: x.\n";
         std::fs::write(&path, body).unwrap();
         let repo = reload(&repo);
@@ -1933,6 +1935,14 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+
+        // The file's name is only a suggestion.
+        std::fs::write(&path, "# task specs\n").unwrap();
+        let added = add_spec(&reload(&repo), &seg("task"), &spec("ZED-001"), "y");
+        assert_eq!(
+            added.unwrap(),
+            "added spec ZED-001 to docs/intent/task-specs.md"
+        );
     }
 
     #[test]

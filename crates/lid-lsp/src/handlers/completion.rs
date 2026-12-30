@@ -212,7 +212,7 @@ fn next_id_item(
     ) else {
         tracing::debug!(
             ?path,
-            "no next spec ID: no usable `prefix:` frontmatter, design-doc prefix, ID in the file, or prefix from its path"
+            "no next spec ID: no usable `prefix:` frontmatter, design-doc prefix, prefix from its path, ID in the file, or `-specs.md` name"
         );
         return None;
     };
@@ -237,6 +237,10 @@ fn next_id_item(
         );
         return None;
     };
+    if let Some(owner) = repo.other_owner(&id, declared.as_deref(), path) {
+        tracing::debug!(%id, owner = ?owner.path, "no next spec ID: it belongs to another file");
+        return None;
+    }
 
     let (new_text, format) = if snippet_support {
         (
@@ -855,12 +859,159 @@ ok
         assert_eq!(labels(&resp), ["HLD", "LLD", "EARS", "Tests", "Code"]);
     }
 
+    /// Every case: schema version, the specs file, its IDs, and the next ID.
+    type NextIdCase = (
+        u32,
+        &'static str,
+        &'static [&'static str],
+        Option<&'static str>,
+    );
+
+    const NEXT_ID_CASES: [NextIdCase; 12] = [
+        (2, "docs/intent/core/core-specs.md", &[], Some("CORE-001")),
+        // The folder names the prefix, whatever the IDs in the file say.
+        (
+            2,
+            "docs/intent/core/core-specs.md",
+            &["TASK-001"],
+            Some("CORE-001"),
+        ),
+        (
+            2,
+            "docs/intent/core/core-specs.md",
+            &["TASK-001", "TASK-002", "CORE-001"],
+            Some("CORE-002"),
+        ),
+        // No folder to go by: the IDs, then the file name.
+        (2, "docs/intent/core-specs.md", &[], Some("CORE-001")),
+        (
+            2,
+            "docs/intent/core-specs.md",
+            &["TASK-001"],
+            Some("TASK-002"),
+        ),
+        (1, "docs/specs/core-specs.md", &[], Some("CORE-001")),
+        (
+            1,
+            "docs/specs/core-specs.md",
+            &["TASK-001"],
+            Some("TASK-002"),
+        ),
+        (
+            1,
+            "docs/specs/core-specs.md",
+            &["TASK-001", "TASK-002", "BILL-001"],
+            Some("TASK-003"),
+        ),
+        (
+            1,
+            "docs/specs/core-specs.md",
+            &["TASK-001", "BILL-001"],
+            Some("BILL-002"),
+        ),
+        (1, "docs/specs/core.md", &[], None),
+        // `2FA` cannot start an ID.
+        (
+            2,
+            "docs/intent/2fa/core-specs.md",
+            &["TFA-001"],
+            Some("TFA-002"),
+        ),
+        (2, "docs/intent/2fa/core-specs.md", &[], Some("CORE-001")),
+    ];
+
+    /// The editor, `lidc next-id` and `lid_add_spec` agree on the prefix.
+    // @spec XS-030, CORE-073
+    #[test]
+    fn the_editor_offers_the_id_lidc_prints_and_add_spec_takes_it() {
+        for (version, rel, ids, expected) in NEXT_ID_CASES {
+            let case = format!("schema {version}, {rel} with {ids:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let write = |rel: &str, text: &str| {
+                let path = dir.path().join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            write(
+                "docs/arrows/index.yaml",
+                &format!(
+                    "schema_version: {version}\narrows:\n  core:\n    status: MAPPED\n    detail: core.md\n"
+                ),
+            );
+            write(
+                "docs/arrows/core.md",
+                &format!("# core\n\n## References\n\n### EARS\n- {rel}\n"),
+            );
+            let lines: Vec<String> = ids
+                .iter()
+                .map(|id| format!("- [ ] **{id}**: a.\n"))
+                .collect();
+            let text = format!("# core\n\n{}", lines.concat());
+            write(rel, &text);
+
+            let repo = lid_core::lock::LockedRepo::open(dir.path()).unwrap();
+            let file_uri: String = Url::from_file_path(repo.root.join(rel)).unwrap().into();
+            let offered = next_id(&repo, &file_uri, &format!("{text}- [ ] **"), true);
+            assert_eq!(offered.map(|i| i.label).as_deref(), expected, "{case}");
+
+            let printed = repo.next_spec_id_for("core").ok().map(|(id, _)| id);
+            assert_eq!(
+                printed.as_ref().map(SpecId::as_str),
+                expected,
+                "lidc: {case}"
+            );
+            if let Some(id) = printed {
+                let segment = lid_core::SegmentId::parse("core").unwrap();
+                let added = lid_core::edit::add_spec(&repo, &segment, &id, "b.");
+                assert!(added.is_ok(), "{case}: {added:?}");
+            }
+        }
+    }
+
+    /// `lid_add_spec` refuses an ID that another file owns, so neither offers
+    /// one until the file declares its own prefix.
+    // @spec XS-030, CORE-073
+    #[test]
+    fn an_id_another_file_owns_is_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let ui = "docs/specs/auth-ui-specs.md";
+        for (rel, text) in [
+            (
+                "docs/arrows/index.yaml",
+                "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n  auth-ui:\n    status: MAPPED\n    detail: auth-ui.md\n",
+            ),
+            ("docs/arrows/auth.md", "# auth\n"),
+            ("docs/arrows/auth-ui.md", "# auth-ui\n"),
+            (
+                "docs/specs/auth-specs.md",
+                "---\nprefix: AUTH\n---\n\n- [ ] **AUTH-001**: a.\n",
+            ),
+            (ui, "# auth-ui\n\n"),
+        ] {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let repo = lid_core::lock::LockedRepo::open(dir.path()).unwrap();
+        assert_eq!(
+            repo.next_spec_id_for("auth-ui").unwrap_err().to_string(),
+            "the next ID for docs/specs/auth-ui-specs.md would be AUTH-UI-001, which belongs to \
+             docs/specs/auth-specs.md (prefix AUTH); declare a `prefix:` in docs/specs/auth-ui-specs.md"
+        );
+        let file_uri: String = Url::from_file_path(repo.root.join(ui)).unwrap().into();
+        assert!(next_id(&repo, &file_uri, "# auth-ui\n\n- [ ] **", true).is_none());
+        let declared = "---\nprefix: AUTH-UI\n---\n\n- [ ] **";
+        let offered = next_id(&repo, &file_uri, declared, true);
+        assert_eq!(offered.unwrap().label, "AUTH-UI-001");
+    }
+
     #[test]
     fn without_frontmatter_the_prefix_is_inferred_from_the_ids() {
         let repo = repo_with_specs(&[]);
+        let specs = "docs/intent/auth-specs.md";
         let text = "# auth\n\n- [x] **BILL-001**: a\n- [x] **BILL-002**: b\n- [ ] **";
         assert_eq!(
-            next_id(&repo, &uri(SPECS), text, true).unwrap().label,
+            next_id(&repo, &uri(specs), text, true).unwrap().label,
             "BILL-003"
         );
     }

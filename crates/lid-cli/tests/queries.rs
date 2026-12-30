@@ -69,6 +69,46 @@ fn specs_empty_result_is_success() {
     assert_eq!(v, Value::Array(vec![]));
 }
 
+/// @spec CORE-073
+#[test]
+fn next_id_answers_without_a_declared_prefix() {
+    for (version, rel, specs) in [
+        (
+            2,
+            "docs/intent/core/core-specs.md",
+            "- [ ] **TASK-001**: a.\n",
+        ),
+        (1, "docs/specs/core-specs.md", ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            (
+                "docs/arrows/index.yaml",
+                format!(
+                    "schema_version: {version}\narrows:\n  core:\n    status: MAPPED\n    detail: core.md\n"
+                ),
+            ),
+            (
+                "docs/arrows/core.md",
+                format!("# core\n\n## References\n\n### EARS\n- {rel}\n"),
+            ),
+            (rel, format!("# core\n\n{specs}")),
+        ] {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        Command::cargo_bin("lidc")
+            .unwrap()
+            .arg("--root")
+            .arg(dir.path())
+            .args(["next-id", "core"])
+            .assert()
+            .success()
+            .stdout("CORE-001\n");
+    }
+}
+
 #[test]
 fn next_id_prints_only_the_id() {
     let out = lidc(&["next-id", "auth"])

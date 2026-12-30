@@ -47,7 +47,6 @@ pub use lost_links::LostLinksCheck;
 pub use misplaced_ears::MisplacedEarsCheck;
 pub use orphans::OrphanCheck;
 pub use path_coherent_prefix::PathCoherentPrefixCheck;
-pub(crate) use path_coherent_prefix::derive_prefix;
 pub use proven_coverage::ProvenCoverageCheck;
 pub use references::ReferenceCoherenceCheck;
 pub use reliance::RelianceCheck;

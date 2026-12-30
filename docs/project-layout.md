@@ -329,10 +329,12 @@ The segment's design doc can declare `prefix:` in its frontmatter too, as LID 1.
 
 The path implies a prefix as well: the folder names under `docs/intent/`, uppercased and joined with `-`. `docs/intent/payment/gateway/gateway-specs.md` implies `PAYMENT-GATEWAY`.
 
-The file's effective prefix, which editors use to suggest the next free ID, is the first of these that applies:
+The file's effective prefix, the first choice for its next free ID, is the first of these that applies:
 1. the specs file's `prefix:`, unless it is blank;
 2. the design doc's `prefix:`;
-3. the path-derived prefix.
+3. the path-derived prefix, unless no ID can start with it: a folder named `2fa` is skipped.
+
+A file with none of these, such as one directly in `docs/intent/`, owns no IDs. Its next ID takes the prefix most of its IDs have (on a tie, that of the last one), else its file name without `-specs.md`, uppercased. If that ID would belong to another file, completion offers none and `lidc next-id` and `lid_next_spec_id` fail: declare a `prefix:`.
 
 An ID belongs to the spec file whose effective prefix is the longest one it starts with, followed by `-`: `AUTH-UI-001` belongs to an `AUTH-UI` file before an `AUTH` one, and `AUTHZ-001` to neither. `spec-id-format` warns when an ID is defined in a file it does not belong to, and the editor's quick fix for an undefined citation adds the ID to the file it belongs to.
 
@@ -605,4 +607,4 @@ A `schema_version: 1` index has the same fields as version 2 (without `parent` a
 
 Spec lines, IDs, citations, arrow docs and every check work as for version 2; checks about the `docs/intent/` tree (such as `path-coherent-prefix`) find nothing to report. Editing existing specs works too. A segment's spec file and design doc are the ones its arrow doc lists under `### EARS` and `### LLD`, else `docs/specs/<segment>.md` and `docs/llds/<segment>.md`; `lid_add_spec` and `lid_append_to_design_doc` write to those. The Navigator opens one design doc per segment: of those its arrow doc lists and `docs/llds/<segment>.md`, the one named after the segment, else the first by path, and the root high-level design only when it is the only one. Adding a segment, or creating a spec file or design doc for one, writes the version-2 tree, so `lid_add_segment`, and `lid_add_spec` and `lid_append_to_design_doc` for a segment without that file, refuse a version-1 project; migrate it with LID's `/update-lid` first.
 
-The editor features work in every spec file and design doc of a version-1 project too, wherever it is and whatever its name, with two limits. A new spec file needs a `prefix:` or its first ID before completion offers the next one, unless it is named `*-specs.md`. IntelliJ's [structure view](intellij.md#language-server-features) shows headings for some spec files.
+The editor features work in every spec file and design doc of a version-1 project too, wherever it is and whatever its name, with two limits. A new spec file needs a `prefix:` or its first ID before completion, `lidc next-id` and `lid_next_spec_id` offer the next one, unless it is named `*-specs.md`. IntelliJ's [structure view](intellij.md#language-server-features) shows headings for some spec files.

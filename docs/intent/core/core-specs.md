@@ -84,3 +84,4 @@ prefix: CORE
 - [x] **CORE-074**: If computing `staleness` from the open buffers fails inside the editor server itself, then the editor server shall show the `staleness` findings of the last load.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.
 - [x] **CORE-034**: When a test citation sits above a test that a JUnit case of the same file names, proven-coverage shall judge the spec by that test's cases only, and otherwise by every case of the file, saying in a failure that it was matched by file.
+- [x] **CORE-073**: Where a specs file has no effective prefix, the system shall number its next spec ID with the prefix most of its IDs have, else with its file name without `-specs.md`, uppercased, and give no ID when that one belongs to another file.

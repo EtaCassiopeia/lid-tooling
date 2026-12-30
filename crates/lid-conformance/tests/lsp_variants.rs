@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use lid_conformance::generate::{
     GenProject, Layout, POOL, arb_layout, arb_project, spec_id, write_project_in,
 };
-use lid_conformance::model::Model;
+use lid_conformance::model::{Model, SpecFile};
 use lid_conformance::surfaces::cli;
 use lid_conformance::surfaces::lsp::{Session, uri};
 use lid_conformance::variant::{
@@ -540,7 +540,7 @@ proptest! {
         }
     }
 
-    // @spec XS-024
+    // @spec XS-024, XS-030
     #[test]
     fn the_next_id_is_the_one_of_lidc(project in arb_project(), layout in arb_layout()) {
         let (_dir, root) = temp_root();
@@ -553,19 +553,36 @@ proptest! {
             let out = cli::run(&["--root", root.to_str().unwrap(), "--json", "next-id", segment]);
             if !out.status.success() {
                 let message = String::from_utf8_lossy(&out.stdout);
+                // The ID would belong to another file: the editor offers none.
+                let refused = |f: &&SpecFile| {
+                    message.contains(&format!("the next ID for {} would be ", f.rel))
+                };
+                if let Some(file) = model.spec_files.iter().find(refused) {
+                    prop_assert!(file.declared.is_none(), "{segment}: {out:?}");
+                    if opened.insert(file.rel.clone()) {
+                        let saved = std::fs::read_to_string(root.join(&file.rel)).unwrap();
+                        lsp.open(&view.uri(&file.rel), &format!("{saved}{NEW_LINE}\n"));
+                        let answer = next_id(&mut lsp, &view, &file.rel, saved.lines().count());
+                        prop_assert!(answer[0]["label"].is_null(), "{}: {answer}", file.rel);
+                    }
+                    continue;
+                }
                 prop_assert!(message.contains("no usable spec prefix"), "{segment}: {out:?}");
                 let def = POOL.iter().find(|def| def.id == segment).unwrap();
                 let mut files = model.listed.get(segment).cloned().unwrap_or_default();
                 files.push(def.specs_rel_in(layout));
                 let mut of_segment = model.spec_files.iter().filter(|f| files.contains(&f.rel));
-                prop_assert!(of_segment.any(|f| f.declared.is_none()), "{segment}: {out:?}");
+                let unnamed = |rel: &str| !rel.ends_with("-specs.md");
+                prop_assert!(
+                    of_segment.any(|f| f.declared.is_none() && f.specs.is_empty() && unnamed(&f.rel)),
+                    "{segment}: {out:?}"
+                );
                 continue;
             }
             let lidc: Value = serde_json::from_slice(&out.stdout).unwrap();
             // An arrow doc of the flat layout can list another segment's file.
             let rel = lidc["file"].as_str().unwrap();
-            let file = model.spec_files.iter().find(|f| f.rel == rel).unwrap();
-            if file.declared.is_none() || !opened.insert(rel.to_owned()) {
+            if !opened.insert(rel.to_owned()) {
                 continue;
             }
             let saved = std::fs::read_to_string(root.join(rel)).unwrap();

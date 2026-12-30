@@ -92,6 +92,7 @@ impl From<QueryError> for McpToolError {
             QueryError::UnknownSpec(s) => Self::SpecNotFound(s),
             e @ (QueryError::NoSpecsFile(_)
             | QueryError::NoPrefix(_)
+            | QueryError::NextIdOfOtherFile { .. }
             | QueryError::InvalidNext { .. }) => Self::InvalidInput(e.to_string()),
         }
     }

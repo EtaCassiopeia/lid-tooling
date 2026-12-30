@@ -609,17 +609,18 @@ fn is_non_artifact_filename(path: &Path) -> bool {
 }
 
 impl LidRepo {
-    /// The prefix a spec file's IDs use: its non-blank frontmatter `prefix:`, else
-    /// the one its path under `docs/intent/` implies. The two sources the
-    /// `spec-id-format` and `path-coherent-prefix` checks treat as
-    /// authoritative.
+    /// The prefix of the IDs a spec file owns: its non-blank frontmatter
+    /// `prefix:`, else its design doc's, else the one its path under
+    /// `docs/intent/` implies, when an ID can start with it. `None` when none
+    /// of these applies: the file then owns no IDs, and only
+    /// [`LidRepo::next_spec_id`] guesses a prefix.
     #[must_use]
     pub fn effective_prefix(&self, file: &SpecFile) -> Option<String> {
         file.prefix
             .clone()
             .filter(|p| !p.trim().is_empty())
             .or_else(|| self.design_prefix(file))
-            .or_else(|| crate::checks::derive_prefix(&self.root, &file.path))
+            .or_else(|| crate::spec_ids::path_prefix(&self.root, &file.path))
     }
 
     /// The `prefix:` declared by a design doc in the same folder as `file`
@@ -648,13 +649,23 @@ impl LidRepo {
         }
     }
 
-    /// The next spec ID for `file`: one past the highest number of its
-    /// effective prefix in use anywhere in the project, and never below the
-    /// file's `next:` frontmatter, which records the highest number ever
-    /// issued so a deleted ID is not offered again.
+    /// The next spec ID for `file`: one past the highest number of its prefix
+    /// in use anywhere in the project, and never below the file's `next:`
+    /// frontmatter, which records the highest number ever issued so a deleted
+    /// ID is not offered again.
+    ///
+    /// The prefix is the effective one, else the one its IDs or its name
+    /// suggest ([`crate::spec_ids::infer_file_prefix`]).
     #[must_use]
     pub fn next_spec_id(&self, file: &SpecFile) -> Option<crate::model::SpecId> {
-        let prefix = self.effective_prefix(file)?;
+        let own: Vec<crate::model::SpecId> = file.specs.iter().map(|s| s.id.clone()).collect();
+        let prefix = crate::spec_ids::infer_file_prefix(
+            file.prefix.as_deref(),
+            self.design_prefix(file).as_deref(),
+            &own,
+            &self.root,
+            &file.path,
+        )?;
         let ids: Vec<&crate::model::SpecId> = self
             .specs
             .iter()
@@ -786,6 +797,33 @@ impl LidRepo {
                 .join(format!("{segment}.md")),
         );
         paths
+    }
+
+    /// The other spec file that owns `id`, the next ID suggested for the file
+    /// at `path` whose frontmatter declares `declared`. `None` for a file with
+    /// an effective prefix, as its own IDs belong to it. Takes no
+    /// [`SpecFile`], so an editor can ask for a file that is unsaved.
+    #[must_use]
+    pub fn other_owner(
+        &self,
+        id: &crate::SpecId,
+        declared: Option<&str>,
+        path: &Path,
+    ) -> Option<&SpecFile> {
+        let effective = declared.is_some_and(|p| !p.trim().is_empty())
+            || path
+                .parent()
+                .is_some_and(|dir| self.design_prefix_in(dir).is_some())
+            || crate::spec_ids::path_prefix(&self.root, path).is_some();
+        if effective {
+            return None;
+        }
+        let same = |f: &&SpecFile| self.root.join(&f.path) == self.root.join(path);
+        let owners = self.spec_files_owning(id);
+        if owners.iter().any(same) {
+            return None;
+        }
+        owners.first().copied()
     }
 
     /// The spec files whose effective prefix `P` owns `id`, i.e. `id`
@@ -1528,6 +1566,23 @@ arrows:
             let r = repo(vec![file("docs/intent/auth/ui/ui-specs.md", None)]);
             assert_eq!(owners(&r, "AUTH-UI-001").len(), 1);
             assert_eq!(r.effective_prefix(&r.specs[0]).as_deref(), Some("AUTH-UI"));
+        }
+
+        /// Guessing one would make the file own IDs, and give findings.
+        #[test]
+        fn a_file_whose_place_gives_no_prefix_owns_no_ids() {
+            for rel in ["docs/specs/task-specs.md", "docs/intent/2fa/task-specs.md"] {
+                let mut f = file(rel, None);
+                f.specs = vec![crate::model::SpecLine {
+                    id: SpecId::parse("TASK-001").unwrap(),
+                    status: crate::model::SpecStatus::Open,
+                    text: "a.".into(),
+                    line: 1,
+                }];
+                let r = repo(vec![f]);
+                assert_eq!(r.effective_prefix(&r.specs[0]), None, "{rel}");
+                assert_eq!(owners(&r, "TASK-002"), Vec::<&Path>::new(), "{rel}");
+            }
         }
 
         #[test]
