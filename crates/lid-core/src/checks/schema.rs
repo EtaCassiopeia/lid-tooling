@@ -70,6 +70,14 @@ fn skipped_findings(repo: &LidRepo) -> Vec<Finding> {
                         .to_owned(),
                 ),
             ),
+            Skipped::Unreadable { path, kind } => warning_at(
+                format!(
+                    "`{}` cannot be read ({kind}), so no check sees the citations in it",
+                    rel(path)
+                ),
+                path,
+                Some("make it readable, or list it in `.gitignore` or `.ignore`".to_owned()),
+            ),
         })
         .collect()
 }

@@ -29,6 +29,7 @@
 //! filter by requiring at least one digit. That excludes both `A-Z`
 //! pseudo-matches and accidental CamelCase hits such as `GSI-ByX`.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -36,6 +37,7 @@ use ignore::WalkBuilder;
 use regex::Regex;
 
 use crate::model::{ArrowDoc, CitationKind, SpecCitation, SpecId};
+use crate::repo::Skipped;
 
 /// An `@spec` keyword and the citation list that directly follows it.
 ///
@@ -240,26 +242,58 @@ pub fn would_scan(root: &Path, path: &Path) -> bool {
 /// the built-in conventions deciding each citation's kind.
 ///
 /// Skips nested LID projects (directories with their own
-/// `docs/arrows/index.yaml`). Honours `.gitignore` and `.ignore`, and skips
-/// files that aren't valid UTF-8. Citations are returned sorted by
-/// `(file, line)`; several citations on one line keep their textual order.
+/// `docs/arrows/index.yaml`). Honours `.gitignore` and `.ignore`. Text that
+/// is not UTF-8 is read; binary files, and files and folders that cannot be
+/// read, are passed over without a message: [`crate::LidRepo::skipped`] has
+/// the latter. Citations are returned sorted by `(file, line)`; several
+/// citations on one line keep their textual order.
 #[must_use]
 pub fn scan_path(root: &Path) -> Vec<SpecCitation> {
-    scan_path_with(root, &PathClassifier::default())
+    scan_path_with(root, &PathClassifier::default(), &mut Vec::new())
+}
+
+/// The text of the source file at `path`, or `None` when it is binary: not
+/// valid UTF-8, with a NUL byte. UTF-16 is recognised by its byte-order
+/// mark. In other text each byte that is not UTF-8 is read as U+FFFD, which
+/// keeps the lines and the ASCII of `@spec` in Latin-1 and its relatives.
+///
+/// # Errors
+///
+/// The file cannot be read.
+pub(crate) fn read_source(path: &Path) -> io::Result<Option<String>> {
+    let bytes = match String::from_utf8(std::fs::read(path)?) {
+        Ok(text) => return Ok(Some(text)),
+        Err(e) => e.into_bytes(),
+    };
+    Ok(match bytes.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => Some(utf_16(rest, u16::from_le_bytes)),
+        [0xFE, 0xFF, rest @ ..] => Some(utf_16(rest, u16::from_be_bytes)),
+        bytes if bytes.contains(&0) => None,
+        bytes => Some(String::from_utf8_lossy(bytes).into_owned()),
+    })
+}
+
+fn utf_16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let units: Vec<u16> = bytes.as_chunks().0.iter().copied().map(unit).collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// Walk `root` and collect every `@spec` citation in source files, with
 /// `classifier` deciding each citation's kind.
 ///
 /// Skips nested LID projects (directories with their own
-/// `docs/arrows/index.yaml`). Honours `.gitignore` and `.ignore`, and skips files that aren't valid
-/// UTF-8 (binaries, byte-sequences). Errors during walking are silently
-/// ignored — this is best-effort discovery, not validation.
+/// `docs/arrows/index.yaml`). Honours `.gitignore` and `.ignore`, and passes
+/// binary files over ([`read_source`]). A test or code file or a folder that
+/// cannot be read is added to `skipped`: the checks need the citations in it.
 ///
 /// Citations are returned sorted by `(file, line)`; several citations on
 /// one line keep their textual order.
 #[must_use]
-pub(crate) fn scan_path_with(root: &Path, classifier: &PathClassifier) -> Vec<SpecCitation> {
+pub(crate) fn scan_path_with(
+    root: &Path,
+    classifier: &PathClassifier,
+    skipped: &mut Vec<Skipped>,
+) -> Vec<SpecCitation> {
     let mut out = Vec::new();
     let root_buf = root.to_path_buf();
     let walk = WalkBuilder::new(root)
@@ -270,14 +304,19 @@ pub(crate) fn scan_path_with(root: &Path, classifier: &PathClassifier) -> Vec<Sp
         })
         .build();
     for result in walk {
-        let Ok(entry) = result else { continue };
+        let entry = match result {
+            Ok(entry) => entry,
+            Err(e) => {
+                if let Some((path, kind)) = walk_error(&e) {
+                    note_unreadable(path, kind, skipped);
+                }
+                continue;
+            }
+        };
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
         let path = entry.path();
-        let Ok(content) = std::fs::read_to_string(path) else {
-            continue;
-        };
         // Classify on the path inside the repo: directories above the
         // root (`~/test/project`, `/builds/tests/…`) must not turn code
         // into tests. A file given as `root` strips to an empty path, so
@@ -288,10 +327,37 @@ pub(crate) fn scan_path_with(root: &Path, classifier: &PathClassifier) -> Vec<Sp
             .filter(|rel| !rel.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new(entry.file_name()));
         let kind = classifier.classify(classify_as);
-        scan_content_classified(&content, path, classify_as, kind, &mut out);
+        match read_source(path) {
+            Ok(Some(content)) => {
+                scan_content_classified(&content, path, classify_as, kind, &mut out);
+            }
+            Err(e) if kind.is_source_reference() => note_unreadable(path, e.kind(), skipped),
+            // Binary, or a file whose citations no check reads.
+            Ok(None) | Err(_) => {}
+        }
     }
     sort_citations(&mut out);
     out
+}
+
+/// The path that a walk could not read, and why. `None` for an error that is
+/// not about reading one, such as a loop of links.
+fn walk_error(error: &ignore::Error) -> Option<(&Path, io::ErrorKind)> {
+    match error {
+        ignore::Error::WithDepth { err, .. } => walk_error(err),
+        ignore::Error::WithPath { path, err } => Some((path, err.io_error()?.kind())),
+        _ => None,
+    }
+}
+
+/// Record that `path` cannot be read, unless it went away during the walk.
+fn note_unreadable(path: &Path, kind: io::ErrorKind, skipped: &mut Vec<Skipped>) {
+    if !matches!(kind, io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
+        skipped.push(Skipped::Unreadable {
+            path: path.to_path_buf(),
+            kind,
+        });
+    }
 }
 
 /// Order citations by `(file, line)`. The walk yields entries in filesystem
@@ -2660,10 +2726,11 @@ mod tests {
         let root = dir.path();
         fs::create_dir_all(root.join("checks")).unwrap();
         fs::write(root.join("checks/smoke.sh"), "# @spec A-001\n").unwrap();
-        let kinds: Vec<CitationKind> = scan_path_with(root, &classifier(&["checks/"], &[]))
-            .iter()
-            .map(|c| c.kind)
-            .collect();
+        let kinds: Vec<CitationKind> =
+            scan_path_with(root, &classifier(&["checks/"], &[]), &mut Vec::new())
+                .iter()
+                .map(|c| c.kind)
+                .collect();
         assert_eq!(kinds, vec![CitationKind::Test]);
         let kinds: Vec<CitationKind> = scan_path(root).iter().map(|c| c.kind).collect();
         assert_eq!(kinds, vec![CitationKind::Code]);

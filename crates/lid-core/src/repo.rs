@@ -45,10 +45,11 @@ pub enum Layout {
     Flat,
 }
 
-/// An artifact discovery refused to load because it leads outside the
-/// project or to a hidden path. The `schema` check reports each one as a
-/// warning. Neither variant holds the resolved target: what was refused is
-/// named only by what the project itself contains.
+/// Something discovery did not load: an artifact that leads outside the
+/// project or to a hidden path, or a source file or folder it cannot read.
+/// The `schema` check reports each one as a warning. No variant holds a
+/// resolved target: what was refused is named only by what the project itself
+/// contains.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Skipped {
@@ -61,6 +62,13 @@ pub enum Skipped {
     /// through an in-project link that leads out (unless a walk already
     /// reported that link). `raw` is the bullet as written.
     Reference { arrow_doc: PathBuf, raw: String },
+    /// A test file, a code file or a folder at the absolute `path` that the
+    /// citation scan cannot read. The kind of the error, not its text, which
+    /// differs between systems: a baseline holds the message.
+    Unreadable {
+        path: PathBuf,
+        kind: std::io::ErrorKind,
+    },
 }
 
 impl Layout {
@@ -94,8 +102,8 @@ pub struct LidRepo {
     /// a design doc. `None` when the file does not exist. Kept apart from
     /// `llds` so the per-node design-doc checks do not apply to it.
     pub root_hld: Option<LldDoc>,
-    /// Links and references discovery refused to load, sorted and without
-    /// duplicates. See [`Skipped`].
+    /// What discovery did not load, sorted and without duplicates. See
+    /// [`Skipped`].
     pub skipped: Vec<Skipped>,
 }
 
@@ -185,6 +193,7 @@ impl LidRepo {
         let citations = parse::source::scan_path_with(
             &root,
             &parse::source::PathClassifier::from_arrow_docs(&arrow_docs),
+            &mut skipped,
         );
         let decision_docs = collect_decision_docs(&root, &mut skipped)?;
         let hld_path = root.join("docs").join("high-level-design.md");

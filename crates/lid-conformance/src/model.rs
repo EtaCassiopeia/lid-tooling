@@ -705,6 +705,25 @@ fn ids_after_at_spec(s: &str) -> Vec<String> {
     out
 }
 
+/// §Ignore rules: the text of a source file, or `None` for a binary one.
+fn source_text(bytes: &[u8]) -> Option<String> {
+    let units = |swap: bool| -> Vec<u16> {
+        let pair = |p: &[u8; 2]| u16::from(p[0]) | u16::from(p[1]) << 8;
+        let units = bytes[2..].as_chunks::<2>().0.iter().map(pair);
+        units
+            .map(|u| if swap { u.swap_bytes() } else { u })
+            .collect()
+    };
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return Some(String::from_utf16_lossy(&units(false)));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return Some(String::from_utf16_lossy(&units(true)));
+    }
+    let binary = std::str::from_utf8(bytes).is_err() && bytes.contains(&0);
+    (!binary).then(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
 fn citations_in(rel: &str, text: &str) -> Vec<Citation> {
     let kind = classify(rel);
     let ext = Path::new(rel)
@@ -833,7 +852,7 @@ impl Model {
             if rel.starts_with("docs/") && Path::new(&rel).extension().is_some_and(|e| e == "md") {
                 continue; // LID documents, not tests or code.
             }
-            if let Ok(text) = fs::read_to_string(p) {
+            if let Some(text) = source_text(&fs::read(p).unwrap_or_default()) {
                 m.citations.extend(citations_in(&rel, &text));
             }
         }

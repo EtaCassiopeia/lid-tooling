@@ -229,6 +229,60 @@ fn model_and_core_agree_on_glued_punctuation_and_tsx() {
     );
 }
 
+/// project-layout.md §Ignore rules: text that is not UTF-8 is read, a binary
+/// file is not. The generator writes neither.
+// @spec CORE-076
+#[test]
+fn model_and_core_agree_on_files_that_are_not_utf_8() {
+    use lid_conformance::generate::write;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "docs/arrows/index.yaml",
+        "schema_version: 1\narrows:\n  web:\n    status: MAPPED\n    detail: web.md\n",
+    );
+    write(root, "docs/arrows/web.md", "# web\n");
+    write(
+        root,
+        "docs/specs/web.md",
+        "---\nprefix: WEB\n---\n\n# web\n\n- [x] **WEB-001**: The page shall load.\n",
+    );
+    let utf_16: Vec<u8> = "\u{FEFF}// \u{e9}\n// @spec WEB-405\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for (name, bytes) in [
+        (
+            "latin_1.rs",
+            &b"// caf\xe9\n// @spec WEB-001, WEB-404\n"[..],
+        ),
+        ("utf_16.rs", &utf_16),
+        ("binary.rs", b"\x00\xff\n// @spec WEB-406\n"),
+    ] {
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(root.join("tests").join(name), bytes).unwrap();
+    }
+
+    let expected = bag(Model::load(root).findings());
+    let actual = only(&surfaces::core::findings(root), &MODEL_CHECKS);
+    let orphans: Vec<(&str, usize)> = expected
+        .keys()
+        .filter(|(c, ..)| c == "reverse-orphan")
+        .map(|(_, _, p, l)| (p.as_deref().unwrap(), l.unwrap()))
+        .collect();
+    assert_eq!(
+        orphans,
+        [("tests/latin_1.rs", 2), ("tests/utf_16.rs", 2)],
+        "{expected:?}"
+    );
+    assert!(
+        expected == actual,
+        "model and lid-core disagree:\n{}",
+        diff("model", &expected, "lid-core", &actual)
+    );
+}
+
 /// project-layout.md §Spec lines: a label that is not a valid spec line is
 /// meant as an ID only when it ends in an all-digit segment or starts with
 /// the file's prefix; task labels are ordinary text.

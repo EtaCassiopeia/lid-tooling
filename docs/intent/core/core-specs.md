@@ -83,3 +83,5 @@ prefix: CORE
 - [x] **CORE-072**: If a reload fails inside the editor server itself, then the editor server shall keep the findings of the last load, `staleness` included, when a file is opened, edited or closed.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.
 - [x] **CORE-034**: When a test citation sits above a test that a JUnit case of the same file names, proven-coverage shall judge the spec by that test's cases only, and otherwise by every case of the file, saying in a failure that it was matched by file.
+- [x] **CORE-076**: When a source file is text but not valid UTF-8, the system shall read the citations in it.
+- [x] **CORE-077**: If a test file, a code file or a folder that the citation scan has to read cannot be read, then the system shall report a schema warning that names it.
