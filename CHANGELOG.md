@@ -193,6 +193,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   nothing, so moving the base did not refresh `lost-links`.
 - Editors: renaming a spec ID fails and names the file when a file that may hold the ID exists but cannot be read, for
   example because it is not UTF-8. The rename succeeded and left the old ID in that file.
+- `lid_update_spec_text` refuses empty text and text with more than one line, as `lid_add_spec` does. It used to write
+  them, so a line break in the text could add another spec to the file, and empty text made the spec malformed.
 - `lid_add_spec` and the error for a `next:` that is not a whole number name the specs file relative to the project root,
   not by its full path.
 - An arrow doc reference with `..` in it, such as `docs/arrows/../llds/auth.md`, is resolved from the project root
@@ -291,6 +293,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   or that a client may reject.
 - An `index.yaml` with `schema_version` that lists its segments under `segments:` instead of `arrows:` no longer
   loads silently as a project with no segments: the `schema` check reports it as an error.
+- `lidc impact` and `lid_impact` map a deleted file given by an absolute path through a symlinked root, and on Windows by
+  any absolute path. It was listed by that full path, and a deleted arrow doc lost its segment. Absolute paths with `..`,
+  through a link to a folder of the project, or of a file in a linked folder of the project now work too.
 - In a schema-1 project, `lidc impact` and `lid_impact` report every segment whose arrow doc lists a changed specs file
   or design doc, and their dependents, instead of only the first segment in ID order. A code file citing a spec in such
   a file touches all of those segments too.

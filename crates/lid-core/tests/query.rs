@@ -844,3 +844,204 @@ fn loaded_path_tells_apart_a_file_and_itself_through_a_link_to_the_root() {
     assert!(repo.is_spec_file(&nested), "the link is followed");
     assert_eq!(repo.loaded_path(&nested), Some(nested));
 }
+
+/// Absolute paths that reach the project by another spelling than its
+/// canonical root: through a link, with `..`, or in another case.
+mod other_spellings {
+    use super::*;
+
+    /// `src/a.rs` cites TASK-001; `docs/intent/linked` is a link to
+    /// `shared/linked`, which holds a specs file.
+    fn files(r: &Path) {
+        write(
+            r,
+            "docs/arrows/index.yaml",
+            "schema_version: 2\narrows:\n  task:\n    status: MAPPED\n    detail: task/overview.md\n  linked:\n    status: MAPPED\n    detail: linked/overview.md\n",
+        );
+        write(r, "docs/arrows/task/overview.md", "# task\n");
+        write(r, "docs/arrows/linked/overview.md", "# linked\n");
+        write(
+            r,
+            "docs/intent/task/task-specs.md",
+            "# task\n\n- [x] **TASK-001**: a.\n",
+        );
+        write(
+            r,
+            "shared/linked/linked-specs.md",
+            "# linked\n\n- [x] **LINKED-001**: b.\n",
+        );
+        write(r, "src/a.rs", "// @spec TASK-001, LINKED-001\n");
+    }
+
+    fn specs_of(repo: &LidRepo, path: PathBuf) -> Vec<String> {
+        let impact = repo.impact(&[path], false);
+        impact.specs.iter().map(ToString::to_string).collect()
+    }
+
+    #[cfg(unix)]
+    mod links {
+        use std::os::unix::fs::symlink;
+
+        use super::*;
+
+        struct Linked {
+            _dir: tempfile::TempDir,
+            repo: LidRepo,
+            /// A link to the root.
+            alias: PathBuf,
+            /// A link, outside the project, to its `src`.
+            src: PathBuf,
+            /// The folder that holds the root and both links.
+            outside: PathBuf,
+        }
+
+        fn linked() -> Linked {
+            let dir = tempfile::tempdir().unwrap();
+            let outside = dir.path().canonicalize().unwrap();
+            let root = outside.join("project");
+            fs::create_dir(&root).unwrap();
+            files(&root);
+            symlink("../../shared/linked", root.join("docs/intent/linked")).unwrap();
+            symlink("nowhere", root.join("src/dangling.rs")).unwrap();
+            symlink("src", root.join("app")).unwrap();
+            let alias = outside.join("alias");
+            symlink(&root, &alias).unwrap();
+            let src = outside.join("src-link");
+            symlink(root.join("src"), &src).unwrap();
+            Linked {
+                repo: LidRepo::discover(&root).unwrap(),
+                _dir: dir,
+                alias,
+                src,
+                outside,
+            }
+        }
+
+        #[test]
+        fn a_deleted_file_is_named_from_the_root() {
+            let l = linked();
+            for (given, expected) in [
+                (l.alias.join("src/gone.rs"), "src/gone.rs"),
+                (l.alias.join("gone/deep/x.rs"), "gone/deep/x.rs"),
+                (
+                    l.alias.join("docs/intent/linked/gone.md"),
+                    "docs/intent/linked/gone.md",
+                ),
+                (l.src.join("gone.rs"), "src/gone.rs"),
+                (l.src.join("gone/x.rs"), "src/gone/x.rs"),
+                (l.alias.join("src/dangling.rs"), "src/dangling.rs"),
+            ] {
+                assert_eq!(l.repo.relative(&given), Path::new(expected), "{given:?}");
+            }
+        }
+
+        #[test]
+        fn a_deleted_arrow_doc_keeps_its_segment() {
+            let l = linked();
+            fs::remove_file(l.repo.root.join("docs/arrows/task/overview.md")).unwrap();
+            let impact = l
+                .repo
+                .impact(&[l.alias.join("docs/arrows/task/overview.md")], false);
+            let segments: Vec<&str> = impact.segments.iter().map(AsRef::as_ref).collect();
+            assert_eq!(segments, ["task"]);
+            assert_eq!(impact.unmapped, Vec::<PathBuf>::new());
+        }
+
+        /// Files are loaded under the name of the link that leads to them.
+        #[test]
+        fn a_file_in_a_linked_folder_keeps_the_name_it_was_loaded_by() {
+            let l = linked();
+            let rel = "docs/intent/linked/linked-specs.md";
+            let by_root = l.repo.impact(&[l.repo.root.join(rel)], false);
+            assert_eq!(by_root.files[0].path, Path::new(rel));
+            assert_eq!(by_root.specs.len(), 1);
+            assert_eq!(l.repo.impact(&[l.alias.join(rel)], false), by_root);
+        }
+
+        #[test]
+        fn an_existing_file_is_found_through_either_link() {
+            let l = linked();
+            for given in [l.alias.join("src/a.rs"), l.src.join("a.rs")] {
+                let specs = specs_of(&l.repo, given.clone());
+                assert_eq!(specs, ["LINKED-001", "TASK-001"], "{given:?}");
+            }
+        }
+
+        /// The citation scan follows no links, so a source file is known by
+        /// its own place only.
+        #[test]
+        fn a_source_file_in_a_linked_folder_is_found_in_its_own_place() {
+            let l = linked();
+            let given = l.alias.join("app/a.rs");
+            assert_eq!(l.repo.relative(&given), Path::new("src/a.rs"));
+            assert_eq!(specs_of(&l.repo, given), ["LINKED-001", "TASK-001"]);
+        }
+
+        #[test]
+        fn dots_are_resolved_by_name_below_the_root() {
+            let l = linked();
+            let specs = specs_of(&l.repo, l.repo.root.join("docs/../src/a.rs"));
+            assert_eq!(specs, ["LINKED-001", "TASK-001"]);
+            for given in [
+                l.alias.join("missing/../src/gone.rs"),
+                l.repo.root.join("../project/src/gone.rs"),
+            ] {
+                let rel = l.repo.relative(&given);
+                assert_eq!(rel, Path::new("src/gone.rs"), "{given:?}");
+            }
+        }
+
+        #[test]
+        fn a_path_outside_the_project_is_returned_unchanged() {
+            let l = linked();
+            write(&l.outside, "other/here.rs", "");
+            for given in [
+                l.outside.join("other/here.rs"),
+                l.outside.join("other/gone.rs"),
+                l.outside.join("gone/x.rs"),
+                l.repo.root.join("../other/x.rs"),
+                l.alias.join("../other/x.rs"),
+            ] {
+                assert_eq!(l.repo.relative(&given), given);
+            }
+        }
+    }
+
+    /// Skipped where the disk tells names apart by case.
+    #[test]
+    fn another_case_of_the_root_is_the_same_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("project");
+        fs::create_dir(&root).unwrap();
+        files(&root);
+        let upper = root.with_file_name("PROJECT");
+        if !upper.exists() {
+            return;
+        }
+        let repo = LidRepo::discover(&root).unwrap();
+        assert_eq!(specs_of(&repo, upper.join("SRC/A.rs")).len(), 2);
+        for gone in ["src/gone.rs", "SRC/gone.rs"] {
+            assert_eq!(repo.relative(&upper.join(gone)), Path::new("src/gone.rs"));
+        }
+    }
+
+    /// The canonical root starts with `\\?\`, which nobody types.
+    #[cfg(windows)]
+    #[test]
+    fn a_plain_windows_path_is_named_from_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        files(dir.path());
+        let repo = LidRepo::discover(dir.path()).unwrap();
+        let root = repo.root.to_str().unwrap();
+        let plain = root.strip_prefix(r"\\?\").unwrap();
+        for given in [
+            format!(r"{plain}\src\gone.rs"),
+            format!("{}/src/gone.rs", plain.replace('\\', "/")),
+        ] {
+            let rel = repo.relative(Path::new(&given));
+            assert_eq!(rel, Path::new("src/gone.rs"), "{given}");
+        }
+        let existing = PathBuf::from(format!(r"{plain}\src\a.rs"));
+        assert_eq!(specs_of(&repo, existing).len(), 2);
+    }
+}
