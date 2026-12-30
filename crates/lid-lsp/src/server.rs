@@ -633,11 +633,12 @@ fn results_glob(pattern: &str) -> String {
 /// What the project reads that only its own files name, as watcher globs:
 /// the test and code paths its arrow docs declare, which hold citations in
 /// files of any extension; the JUnit files `settings.results` names; the
-/// file `settings.baseline` names; and with `settings.base` the git refs that can move it, under their
-/// directories in `git` (a linked worktree or a submodule keeps them
-/// outside the workspace). A change there reloads the project, so
-/// re-running the tests or moving the base refreshes `proven-coverage` and
-/// `lost-links`.
+/// file `settings.baseline` names; and with `settings.base` the git refs that
+/// can move it, under their directories in `git` (a linked worktree or a
+/// submodule keeps them outside the workspace). A change there reloads the
+/// project, so re-running the tests or moving the base refreshes
+/// `proven-coverage` and `lost-links`, and another baseline hides other
+/// findings.
 fn evidence_globs(repo: &LidRepo, git: Option<&GitDirs>) -> Vec<WatchGlob> {
     let settings = repo.settings();
     let classifier = lid_core::parse::source::PathClassifier::from_arrow_docs(&repo.arrow_docs);
@@ -2634,6 +2635,8 @@ mod tests {
             // The folder does not exist.
             ("./ci/./lid.baseline", "ci/lid.baseline", "ci/other"),
             (".lid-baseline", ".lid-baseline", "lid-baseline"),
+            // The citation scan skips a hidden folder.
+            (".lid/base.json", ".lid/base.json", ".lid/base.jsonl"),
             ("b[1]/{a}*?.txt", "b[1]/{a}*?.txt", "b1/a.txt"),
         ] {
             let (_dir, repo) = repo_with_settings(&format!("settings:\n  baseline: '{setting}'\n"));
