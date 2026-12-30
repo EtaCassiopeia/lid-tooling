@@ -35,4 +35,5 @@ prefix: XS
 - [x] **XS-027**: While a file is open under two URIs, lid-lsp shall answer a request made from one of them with that URI and the lines of its buffer.
 - [x] **XS-028**: When a file is opened by the client's spelling of the root, has blank lines added or is closed, lid-lsp shall publish for it the findings of the project's load; while it is open, coverage, reverse-orphan and spec-status-counts shall be on their lines in the unsaved text, and staleness as XS-013 says.
 - [ ] **XS-029**: While a file is open by another path than the client's spelling of the root, lid-lsp shall give each of its findings under the URI it was opened by only, and after the close under the client's spelling of the root only.
+- [x] **XS-031**: When the file settings.baseline names changes on disk, whatever its name, lid-lsp shall publish the findings the new baseline does not record.
 - [x] **XS-030**: For a saved specs file of a segment, next-ID completion shall offer the ID that lidc next-id prints.

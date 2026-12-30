@@ -279,6 +279,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   `### Code` (bracketed paths such as `app/[slug]/` included), not only Markdown, YAML, JSON and code files.
 - With `settings.base`, lid-lsp also reloads when the base revision moves in a linked worktree, a submodule or a
   workspace below the repository's top, where git keeps `HEAD` and the refs outside the workspace.
+- Editors notice a change to a baseline whose name does not end in `.json`, such as `lid.baseline`. The old findings stayed
+  until something else reloaded the project.
 - An unreadable `settings.baseline` is reported on its own line of `index.yaml` when the key is quoted or has a
   trailing comment, instead of on line 1.
 - The Navigator shows a warning, not a plain success banner, when a command's edit was written but the reload after it
