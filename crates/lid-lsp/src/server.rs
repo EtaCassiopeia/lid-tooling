@@ -42,7 +42,7 @@
 //! producers keep using the last good snapshot.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
@@ -527,10 +527,10 @@ fn is_arrow_doc_buffer(uri: &Url) -> bool {
 
 /// The files whose change on disk can change a finding, as watcher globs:
 /// Markdown, the YAML under `docs/arrows/` (`index.yaml`, `stamps.yaml`),
-/// JSON (`spec_ids` citations, a baseline), every extension `lid-core`
-/// counts as code, and every file `lid-core` counts as a test by its path,
-/// whatever its extension. The test and code paths the arrow docs declare
-/// are in [`evidence_globs`].
+/// JSON (`spec_ids` citations), every extension `lid-core` counts as code,
+/// and every file `lid-core` counts as a test by its path, whatever its
+/// extension. The test and code paths the arrow docs declare and the
+/// baseline are in [`evidence_globs`].
 fn watcher_globs() -> Vec<String> {
     [
         "**/*.md",
@@ -596,6 +596,18 @@ impl WatchGlob {
     }
 }
 
+/// `path`, relative to the project root, as a glob that matches only that
+/// file: `./` would match nothing, and `\` is an escape in a glob.
+fn file_glob(path: &Path) -> String {
+    path.components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(glob_literal(&name.to_string_lossy())),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// `pattern`, a `settings.results` entry, as a glob matching the files
 /// `lid-core` reads for it: the components before the first with a glob
 /// character are literal ([`lid_core::junit::is_glob`]), so a path with
@@ -620,8 +632,8 @@ fn results_glob(pattern: &str) -> String {
 
 /// What the project reads that only its own files name, as watcher globs:
 /// the test and code paths its arrow docs declare, which hold citations in
-/// files of any extension; the JUnit files `settings.results` names; and
-/// with `settings.base` the git refs that can move it, under their
+/// files of any extension; the JUnit files `settings.results` names; the
+/// file `settings.baseline` names; and with `settings.base` the git refs that can move it, under their
 /// directories in `git` (a linked worktree or a submodule keeps them
 /// outside the workspace). A change there reloads the project, so
 /// re-running the tests or moving the base refreshes `proven-coverage` and
@@ -642,6 +654,12 @@ fn evidence_globs(repo: &LidRepo, git: Option<&GitDirs>) -> Vec<WatchGlob> {
             .results
             .iter()
             .map(|p| WatchGlob::Workspace(format!("**/{}", results_glob(p)))),
+    );
+    globs.extend(
+        settings
+            .baseline
+            .iter()
+            .map(|p| WatchGlob::Workspace(format!("**/{}", file_glob(Path::new(p))))),
     );
     if settings.base.is_some() {
         match git {
@@ -2593,6 +2611,54 @@ mod tests {
         for other in ["pq/t.xml", "p}q/t.json", "r/c.xml"] {
             assert!(!globs.is_match(other), "{other} is watched");
         }
+    }
+
+    /// All the watchers of a project together, matched as a client would.
+    fn all_watched(repo: &LidRepo) -> globset::GlobSet {
+        let evidence = evidence_globs(repo, None)
+            .iter()
+            .map(WatchGlob::plain)
+            .collect::<Vec<_>>();
+        let mut globs = globset::GlobSetBuilder::new();
+        for glob in watcher_globs().iter().chain(&evidence) {
+            globs.add(globset::Glob::new(glob).unwrap());
+        }
+        globs.build().unwrap()
+    }
+
+    // @spec XS-031
+    #[test]
+    fn a_baseline_is_watched_whatever_its_name() {
+        for (setting, file, other) in [
+            ("lid.baseline", "lid.baseline", "lid.baselines"),
+            // The folder does not exist.
+            ("./ci/./lid.baseline", "ci/lid.baseline", "ci/other"),
+            (".lid-baseline", ".lid-baseline", "lid-baseline"),
+            ("b[1]/{a}*?.txt", "b[1]/{a}*?.txt", "b1/a.txt"),
+        ] {
+            let (_dir, repo) = repo_with_settings(&format!("settings:\n  baseline: '{setting}'\n"));
+            let globs = all_watched(&repo);
+            for folder in ["", "sub/project/"] {
+                let watched = format!("{folder}{file}");
+                assert!(globs.is_match(&watched), "{watched} is not watched");
+                let other = format!("{folder}{other}");
+                assert!(!globs.is_match(&other), "{setting}: {other} is watched");
+            }
+            // A change to it reloads the project.
+            #[cfg(unix)]
+            {
+                let uri = Url::from_file_path(repo.root.join(file)).unwrap();
+                assert!(!is_unread(&repo, &uri), "{setting}");
+            }
+        }
+    }
+
+    /// `watch_evidence` registers the globs again when they differ.
+    #[test]
+    fn another_baseline_in_the_settings_changes_the_watchers() {
+        let (_a, one) = repo_with_settings("settings:\n  baseline: one.baseline\n");
+        let (_b, two) = repo_with_settings("settings:\n  baseline: two.baseline\n");
+        assert_ne!(evidence_globs(&one, None), evidence_globs(&two, None));
     }
 
     /// Makes a path such as `/repo` absolute on Windows.
