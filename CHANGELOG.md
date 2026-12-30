@@ -29,6 +29,9 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 
 ### Added
 
+- New default check `work-ordering`: in a project whose design docs have `## Relies on` entries (LID 1.5.0), it warns where
+  `blocks` and `blockedBy` in `index.yaml` do not match them. Editing those lists there, with `lid_add_segment`,
+  `lid_update_segment` or the Navigator, still works and now returns a warning. Projects without entries see no change.
 - lid-lsp: hover, go to definition, find references and rename cover the spec IDs in the `## Relies on` entries of design
   docs, short forms (`-020`) and ranges included. A rename leaves ranges as written.
 - `lidc refs` and `lid_find_spec_references` list the `## Relies on` entries that name a spec, short forms and ranges

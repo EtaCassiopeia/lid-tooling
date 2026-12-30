@@ -20,9 +20,10 @@ pub struct Explanation {
 
 impl CheckId {
     /// Every check, in the order `docs/checks.md` lists them.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Schema,
         Self::Dag,
+        Self::WorkOrdering,
         Self::ReferenceCoherence,
         Self::ImplementingArtifacts,
         Self::Reliance,
@@ -104,6 +105,23 @@ Whether the node still relies on the decision, and whether the test really pins 
 entry not written in [the shape the tools read](project-layout.md#relies-on) is skipped, not reported.\n\n\
 **Fix:** point the entry at the node, heading and spec that now state the decision; when the spec moved, the finding \
 says where to. Name the test that pins the reliance, or end the entry with \"Unpinned.\"",
+            ),
+            Self::WorkOrdering => (
+                "warning",
+                "`blocks` and `blockedBy` match the `## Relies on` entries of the design docs",
+                "From LID 1.5.0 on, `blocks` and `blockedBy` in `index.yaml` are derived from the `## Relies on` entries of the design \
+docs: a segment is `blockedBy` the segments it relies on. This check compares the two once any design doc has an entry. \
+Without entries the lists are kept by hand, and it reports nothing. It reports:\n\n\
+- a segment that relies on another one, but is not `blockedBy` it;\n\
+- an edge that no entry declares, in the design doc of the blocked segment, of a node above it, or in the root design;\n\
+- an edge that only one of the two segments lists;\n\
+- an entry on a node with children that cites no spec they define, so it does not say which of them it means.\n\n\
+An entry on a node with children stands for the segments below it that define the specs it cites. A node with children \
+needs no edges of its own. An edge that the `drift` of a segment explains is accepted: name the other segment there when \
+you leave out an edge that would close a cycle, or keep one that has no entry. Name a node with children there when none of its \
+specs carries out the decision that the entry relies on.\n\n\
+**Fix:** make both lists follow the entries, or add the missing entry. Edit the entry first when a dependency changes, \
+as the next audit derives the lists from it.",
             ),
             Self::SpecIdFormat => (
                 "error, warning",

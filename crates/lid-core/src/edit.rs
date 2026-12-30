@@ -106,6 +106,25 @@ pub struct UpdateSegment {
     pub parent: Option<String>,
 }
 
+/// What an edit of a segment in `index.yaml` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edited {
+    /// The banner text: what was changed.
+    pub action: String,
+    /// Set when the edit changed `blocks` or `blockedBy` in a project that
+    /// derives them from its `## Relies on` entries.
+    pub warning: Option<String>,
+}
+
+const DERIVED_LISTS: &str = "`blocks` and `blockedBy` are derived from the `## Relies on` entries in this project: change the entry in the design doc of the segment that relies on the other, or the next audit undoes this edit";
+
+/// The result of a written edit; `edges` says whether it changed `blocks` or
+/// `blockedBy`.
+fn edited(repo: &LockedRepo, action: String, edges: bool) -> Edited {
+    let warning = (edges && repo.declares_reliance()).then(|| DERIVED_LISTS.to_owned());
+    Edited { action, warning }
+}
+
 /// One side of a connection between two segments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,7 +148,7 @@ pub enum ConnectionKind {
 /// [`EditError::InvalidDetail`] when `detail` leaves the repo,
 /// [`EditError::SegmentNotFound`] when the parent or a child is not in
 /// `index.yaml`, or [`EditError::Io`].
-pub fn add_segment(repo: &LockedRepo, input: &AddSegment) -> Result<String, EditError> {
+pub fn add_segment(repo: &LockedRepo, input: &AddSegment) -> Result<Edited, EditError> {
     if repo.layout() == crate::repo::Layout::Flat {
         return Err(EditError::NeedsSchema2("adding a segment"));
     }
@@ -199,7 +218,8 @@ pub fn add_segment(repo: &LockedRepo, input: &AddSegment) -> Result<String, Edit
     ensure_within(&repo.root, &index_path)?;
     atomic_write(&index_path, &rendered)?;
 
-    Ok(format!("added segment {seg} (prefix: {spec_prefix})"))
+    let action = format!("added segment {seg} (prefix: {spec_prefix})");
+    Ok(edited(repo, action, !input.blocks.is_empty()))
 }
 
 /// Patch the given fields of an existing segment. `parent` and `children`
@@ -210,7 +230,7 @@ pub fn add_segment(repo: &LockedRepo, input: &AddSegment) -> Result<String, Edit
 /// not in `index.yaml`, [`EditError::InvalidSegmentId`] for a bad `parent`,
 /// [`EditError::InvalidRelation`] for a self-link or a child that is also the
 /// parent, or [`EditError::Io`].
-pub fn update_segment(repo: &LockedRepo, input: &UpdateSegment) -> Result<String, EditError> {
+pub fn update_segment(repo: &LockedRepo, input: &UpdateSegment) -> Result<Edited, EditError> {
     let seg = input.segment_id.as_str();
     if !repo.index.arrows.contains_key(&input.segment_id) {
         return Err(EditError::SegmentNotFound(seg.to_owned()));
@@ -240,7 +260,9 @@ pub fn update_segment(repo: &LockedRepo, input: &UpdateSegment) -> Result<String
 
     ensure_within(&repo.root, &index_path)?;
     atomic_write(&index_path, &text.render_checked(&index_path)?)?;
-    Ok(format!("updated segment {seg}"))
+    let current = repo.index.arrows.get(&input.segment_id);
+    let edges = (input.blocks.as_ref()).is_some_and(|b| current.is_none_or(|s| s.blocks != *b));
+    Ok(edited(repo, format!("updated segment {seg}"), edges))
 }
 
 /// Remove a connection from both sides: `blocks`/`blockedBy` as a pair, and
@@ -256,7 +278,7 @@ pub fn remove_connection(
     kind: ConnectionKind,
     segment: &SegmentId,
     target: &SegmentId,
-) -> Result<String, EditError> {
+) -> Result<Edited, EditError> {
     let (s, t) = (segment.as_str(), target.as_str());
     let index_path = index_path(&repo.root);
     let mut text = Text::parse(&std::fs::read_to_string(&index_path)?);
@@ -297,7 +319,12 @@ pub fn remove_connection(
 
     ensure_within(&repo.root, &index_path)?;
     atomic_write(&index_path, &text.render_checked(&index_path)?)?;
-    Ok(format!("removed connection {s} -> {t}"))
+    let edges = matches!(kind, ConnectionKind::Blocks | ConnectionKind::BlockedBy);
+    Ok(edited(
+        repo,
+        format!("removed connection {s} -> {t}"),
+        edges,
+    ))
 }
 
 /// What [`add_spec_in`] did.
@@ -1613,7 +1640,7 @@ mod tests {
 
         let mut input = add("payments");
         input.blocks = vec![seg("billing")];
-        let msg = add_segment(&repo, &input).unwrap();
+        let msg = add_segment(&repo, &input).unwrap().action;
         assert_eq!(msg, "added segment payments (prefix: PAYMENTS)");
 
         let after = read_index(&repo);
@@ -1678,7 +1705,7 @@ mod tests {
         let (_dir, repo) = fixture_repo();
         let mut input = add("login");
         input.parent = Some(seg("auth"));
-        let msg = add_segment(&repo, &input).unwrap();
+        let msg = add_segment(&repo, &input).unwrap().action;
         assert_eq!(msg, "added segment login (prefix: AUTH-LOGIN)");
         assert!(
             repo.root

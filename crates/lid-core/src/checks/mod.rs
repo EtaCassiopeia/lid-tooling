@@ -34,6 +34,7 @@ pub mod schema;
 pub mod spec_id_format;
 pub mod spec_status_counts;
 pub mod staleness;
+pub mod work_ordering;
 
 pub use arrow_doc_structure::ArrowDocStructureCheck;
 pub use code_coverage::CodeCoverageCheck;
@@ -55,6 +56,7 @@ pub use schema::SchemaCheck;
 pub use spec_id_format::SpecIdFormatCheck;
 pub use spec_status_counts::SpecStatusCountsCheck;
 pub use staleness::StalenessCheck;
+pub use work_ordering::WorkOrderingCheck;
 
 /// The checks a `lidc check` pass runs when none are asked for: every
 /// check except the [opt-in](CheckId::is_opt_in) ones.
@@ -90,6 +92,7 @@ pub fn all_checks() -> Vec<Box<dyn Check>> {
         Box::new(PathCoherentPrefixCheck),
         Box::new(MisplacedEarsCheck),
         Box::new(RelianceCheck),
+        Box::new(WorkOrderingCheck),
         Box::new(StalenessCheck),
         Box::new(EarsLintCheck),
         Box::new(CodeCoverageCheck),
@@ -132,6 +135,7 @@ pub enum CheckId {
     ProvenCoverage,
     Staleness,
     Reliance,
+    WorkOrdering,
 }
 
 impl CheckId {
@@ -161,6 +165,7 @@ impl CheckId {
             Self::ProvenCoverage => "proven-coverage",
             Self::Staleness => "staleness",
             Self::Reliance => "reliance",
+            Self::WorkOrdering => "work-ordering",
         }
     }
 
@@ -205,6 +210,7 @@ impl std::str::FromStr for CheckId {
             Self::ProvenCoverage,
             Self::Staleness,
             Self::Reliance,
+            Self::WorkOrdering,
         ] {
             if id.as_str() == s {
                 return Ok(id);
@@ -493,6 +499,7 @@ mod tests {
             CheckId::ProvenCoverage,
             CheckId::Staleness,
             CheckId::Reliance,
+            CheckId::WorkOrdering,
         ] {
             let serde_form = serde_json::to_string(&id).unwrap();
             let serde_form = serde_form.trim_matches('"');
@@ -528,6 +535,7 @@ mod tests {
             CheckId::ProvenCoverage,
             CheckId::Staleness,
             CheckId::Reliance,
+            CheckId::WorkOrdering,
         ] {
             let back: CheckId = id.as_str().parse().unwrap();
             assert_eq!(back, id);

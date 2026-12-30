@@ -98,8 +98,8 @@ arrows:
 | `detail` | yes, unless the segment has `children` | path | The segment's arrow doc, relative to `docs/arrows/`. A grouping node (a segment with `children`) may go without one until its design doc is written. It may instead point at the segment's design doc through the intent tree (`../intent/auth/auth-design.md`); that design doc is then not an orphan. `schema` reports a path that does not exist. |
 | `parent` | no | segment ID | The segment this one sits under. |
 | `children` | no | segment IDs | Segments under this one. |
-| `blocks` | no | segment IDs | Segments that depend on this one. Must not form a cycle. |
-| `blockedBy` | no | segment IDs | Segments this one depends on. |
+| `blocks` | no | segment IDs | Segments that depend on this one. Must not form a cycle. Derived from [`## Relies on`](#relies-on) in a project that has such entries, and compared with them by [`work-ordering`](checks.md#work-ordering). |
+| `blockedBy` | no | segment IDs | Segments this one depends on, the other side of `blocks`. |
 | `merged_into` | no | segment ID | Where a `MERGED` segment went. Required when the status is `MERGED`. |
 | `next` | no | string | The next piece of work. Counted by `lidc status`. |
 | `drift` | no | string | Known differences between intent and code. Counted by `lidc status`. |
@@ -568,6 +568,8 @@ A design doc can list, under `## Relies on`, the decisions of other nodes that i
 - **The pin** is ``pinned by `test` in `path` ``, with several tests joined by commas or `and`, in backticks or double quotes. For a qualified name such as `auth::test_ttl`, the last part is enough. The path is relative to the project root. An entry that no test pins says "unpinned".
 
 In an editor, hover, go to definition, find references and rename cover the spec IDs of a pointer. Renaming a spec writes its whole new ID, also in place of a short form, but leaves a range as it is, because its ends say which specs it names. Change the range yourself; until then `reliance` reports the ID it misses. [`lidc refs`](cli.md#lidc-refs) and the `lid_find_spec_references` [MCP tool](mcp.md) list the entries that name a spec.
+
+Once a project has entries, `blocks` and `blockedBy` in `index.yaml` follow from them, and [`work-ordering`](checks.md#work-ordering) reports where they differ. The tools do not write the lists from the entries: that takes decisions, such as which edge of a cycle to leave out.
 
 A bullet with nothing in parentheses, such as `- None.`, is not an entry, and neither is `- None (…)`.
 

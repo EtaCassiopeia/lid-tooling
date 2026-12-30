@@ -17,8 +17,8 @@
 
 use lid_core::LidError;
 use lid_core::edit::{
-    AddSegment, ConnectionKind, EditError, UpdateSegment, add_segment, add_spec, remove_connection,
-    set_spec_status, update_segment,
+    AddSegment, ConnectionKind, EditError, Edited, UpdateSegment, add_segment, add_spec,
+    remove_connection, set_spec_status, update_segment,
 };
 use lid_core::lock::LockedRepo;
 use lid_core::model::{SegmentId, SpecId, SpecStatus, Status};
@@ -217,15 +217,23 @@ impl Command {
     ///
     /// # Errors
     /// The [`EditError`] of the operation.
-    pub fn run(&self, repo: &LockedRepo) -> Result<String, EditError> {
+    pub fn run(&self, repo: &LockedRepo) -> Result<Edited, EditError> {
+        let without_warning = |action| Edited {
+            action,
+            warning: None,
+        };
         match self {
             Self::AddSegment(input) => add_segment(repo, input),
             Self::UpdateSegment(input) => update_segment(repo, input),
             Self::RemoveConnection(kind, segment, target) => {
                 remove_connection(repo, *kind, segment, target)
             }
-            Self::AddSpec(segment, id, text) => add_spec(repo, segment, id, text),
-            Self::SetSpecStatus(id, status) => set_spec_status(repo, id, *status),
+            Self::AddSpec(segment, id, text) => {
+                add_spec(repo, segment, id, text).map(without_warning)
+            }
+            Self::SetSpecStatus(id, status) => {
+                set_spec_status(repo, id, *status).map(without_warning)
+            }
         }
     }
 }

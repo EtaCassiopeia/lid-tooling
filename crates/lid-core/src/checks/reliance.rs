@@ -181,40 +181,59 @@ fn finding(
         severity: Severity::Warning,
         category: Category::References,
         message: format!("{}: {problem}", node_name(repo, doc)),
-        location: Some(Location {
-            path: doc.path.clone(),
-            line: Some(entry.line),
-        }),
+        location: Some(entry_location(doc, entry)),
         spec: None,
         remediation: Some(fix.to_owned()),
         related: Vec::new(),
     }
 }
 
+pub(super) fn entry_location(doc: &LldDoc, entry: &RelianceEntry) -> Location {
+    Location {
+        path: doc.path.clone(),
+        line: Some(entry.line),
+    }
+}
+
 /// The IDs defined in the spec files of `owner` and of every node below it:
 /// a grouping node's decisions may be specified in its children.
 fn specs_of<'a>(repo: &'a LidRepo, owner: &'a str) -> BTreeSet<&'a SpecId> {
+    node_and_below(&children_by_node(repo), owner)
+        .into_iter()
+        .flat_map(|node| repo.segment_spec_files(node))
+        .flat_map(|file| file.specs.iter().map(|s| &s.id))
+        .collect()
+}
+
+/// The nodes directly below each node that has any, by either link:
+/// `children` or `parent`.
+pub(super) fn children_by_node(repo: &LidRepo) -> BTreeMap<&str, Vec<&str>> {
     let mut below: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (id, segment) in &repo.index.arrows {
-        let children = segment.children.iter().map(AsRef::as_ref);
-        below.entry(id.as_ref()).or_default().extend(children);
+        if !segment.children.is_empty() {
+            let children = segment.children.iter().map(AsRef::as_ref);
+            below.entry(id.as_ref()).or_default().extend(children);
+        }
         if let Some(parent) = &segment.parent {
             below.entry(parent.as_ref()).or_default().push(id.as_ref());
         }
     }
-    let mut nodes = vec![owner];
+    below
+}
+
+/// `node` and every node below it. The links may form a cycle.
+pub(super) fn node_and_below<'a>(
+    children: &BTreeMap<&'a str, Vec<&'a str>>,
+    node: &'a str,
+) -> BTreeSet<&'a str> {
+    let mut nodes = vec![node];
     let mut seen = BTreeSet::new();
-    let mut ids = BTreeSet::new();
     while let Some(node) = nodes.pop() {
-        if !seen.insert(node) {
-            continue;
+        if seen.insert(node) {
+            nodes.extend(children.get(node).into_iter().flatten());
         }
-        for file in repo.segment_spec_files(node) {
-            ids.extend(file.specs.iter().map(|s| &s.id));
-        }
-        nodes.extend(below.get(node).into_iter().flatten());
     }
-    ids
+    seen
 }
 
 fn definitions(repo: &LidRepo, id: &SpecId) -> Vec<Location> {
@@ -289,7 +308,7 @@ fn read_test_file(root: &Path, path: &str) -> Result<String, Unread> {
         .map_err(|e| Unread::Failed(e.to_string()))
 }
 
-fn node_name(repo: &LidRepo, doc: &LldDoc) -> String {
+pub(super) fn node_name(repo: &LidRepo, doc: &LldDoc) -> String {
     if repo.root_hld.as_ref().is_some_and(|h| h.path == doc.path) {
         return "hld".to_owned();
     }

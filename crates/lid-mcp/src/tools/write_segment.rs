@@ -19,7 +19,9 @@ pub struct AddSegmentInput {
     pub status: String,
     /// Path to the detail document, relative to `docs/arrows/`.
     pub detail: String,
-    /// Segment IDs this segment blocks (optional).
+    /// Segment IDs this segment blocks (optional). From LID 1.5.0 on this is
+    /// derived from the `## Relies on` entries of the design docs: add the
+    /// entry instead.
     #[serde(default)]
     pub blocks: Vec<String>,
     /// Child segment IDs (optional).
@@ -57,11 +59,11 @@ pub async fn lid_add_segment(
         spec_prefix: input.spec_prefix.clone(),
         parent,
     };
-    let action = run_edit(registry, &input.project_root, move |repo| {
+    let edited = run_edit(registry, &input.project_root, move |repo| {
         edit::add_segment(repo, &add)
     })
     .await?;
-    write_result(action, registry, &input.project_root).await
+    write_result(edited.action, edited.warning, registry, &input.project_root).await
 }
 
 // ── lid_update_segment ────────────────────────────────────────────────────────
@@ -80,6 +82,8 @@ pub struct UpdateSegmentInput {
     #[serde(default)]
     pub drift: Option<String>,
     /// When present, replace the `blocks` array (empty list → remove field).
+    /// From LID 1.5.0 on it is derived from the `## Relies on` entries of the
+    /// design docs: change the entry instead.
     #[serde(default)]
     pub blocks: Option<Vec<String>>,
     /// When present, replace the `children` array (empty list → remove field)
@@ -110,11 +114,11 @@ pub async fn lid_update_segment(
         children,
         parent: input.parent.clone(),
     };
-    let action = run_edit(registry, &input.project_root, move |repo| {
+    let edited = run_edit(registry, &input.project_root, move |repo| {
         edit::update_segment(repo, &update)
     })
     .await?;
-    write_result(action, registry, &input.project_root).await
+    write_result(edited.action, edited.warning, registry, &input.project_root).await
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────

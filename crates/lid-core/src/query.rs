@@ -205,6 +205,13 @@ impl LidRepo {
         self.index.arrows.keys().any(|id| id.as_ref() == segment)
     }
 
+    /// Whether any design doc has a `## Relies on` entry (LID 1.5.0). Then
+    /// `blocks` and `blockedBy` in `index.yaml` are derived from the entries.
+    #[must_use]
+    pub fn declares_reliance(&self) -> bool {
+        self.design_docs().any(|d| !d.relies_on.is_empty())
+    }
+
     /// Whether some spec file defines `id`.
     #[must_use]
     pub fn is_defined(&self, id: &SpecId) -> bool {

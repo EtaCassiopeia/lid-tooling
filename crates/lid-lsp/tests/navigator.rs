@@ -658,6 +658,37 @@ fn remove_connection_drops_both_sides() {
 }
 
 #[test]
+fn an_edit_of_derived_blocks_answers_with_a_warning() {
+    let p = Project::new();
+    let design = p.root.join("docs/intent/billing/billing-design.md");
+    fs::create_dir_all(design.parent().unwrap()).unwrap();
+    fs::write(
+        design,
+        "# billing\n\n## Relies on\n\n- a (`auth`; AUTH-001). Unpinned.\n",
+    )
+    .unwrap();
+    let mut s = Session::start(&p.root);
+    let status = s.command(
+        "lid.navigator.updateSegment",
+        &json!({"segmentId": "auth", "status": "AUDITED"}),
+    );
+    assert_eq!(status["result"], json!({"message": "updated segment auth"}));
+    let removed = s.command(
+        "lid.navigator.removeConnection",
+        &json!({"kind": "blocks", "segmentId": "auth", "target": "billing"}),
+    );
+    assert_eq!(
+        removed["result"]["message"], "removed connection auth -> billing",
+        "{removed}"
+    );
+    let warning = removed["result"]["warning"].as_str().unwrap();
+    assert!(
+        warning.contains("derived from the `## Relies on`"),
+        "{warning}"
+    );
+}
+
+#[test]
 fn graph_root_hint_discovers_the_project_before_any_repo_is_loaded() {
     let p = Project::new();
     let mut s = Session::start_at(None);
