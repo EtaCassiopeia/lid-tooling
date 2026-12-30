@@ -396,6 +396,37 @@ async fn writes_report_what_they_changed() {
     assert_ne!(r.is_error, Some(true), "an empty parent means none: {r:?}");
 }
 
+/// @spec MCP-079
+#[tokio::test]
+async fn spec_text_that_is_not_one_line_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let root = dir.path().to_string_lossy().into_owned();
+    let specs = dir.path().join("docs/intent/auth/auth-specs.md");
+    let before = fs::read_to_string(&specs).unwrap();
+    let c = connect().await;
+    for (text, reason) in [
+        ("", "empty"),
+        ("x\n- [x] **AUTH-009**: injected", "single line"),
+    ] {
+        for (tool, args) in [
+            (
+                "lid_update_spec_text",
+                json!({"project_root": root, "spec_id": "AUTH-002", "new_text": text}),
+            ),
+            (
+                "lid_add_spec",
+                json!({"project_root": root, "segment_id": "auth", "spec_id": "AUTH-008", "text": text}),
+            ),
+        ] {
+            let r = raw(&c, tool, args).await;
+            assert_eq!(r.is_error, Some(true), "{tool} {text:?}: {r:?}");
+            assert!(format!("{r:?}").contains(reason), "{tool} {text:?}: {r:?}");
+        }
+    }
+    assert_eq!(fs::read_to_string(&specs).unwrap(), before);
+}
+
 #[tokio::test]
 async fn init_reports_its_files() {
     let dir = tempfile::tempdir().unwrap();
