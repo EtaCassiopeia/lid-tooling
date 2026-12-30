@@ -228,6 +228,11 @@ mod tests {
     }
 
     #[test]
+    fn nothing_follows_the_largest_number() {
+        assert_eq!(next("AUTH", &["AUTH-18446744073709551615"]), None);
+    }
+
+    #[test]
     fn invalid_prefix_gives_none() {
         assert_eq!(next("auth", &[]), None);
         assert_eq!(next("", &[]), None);

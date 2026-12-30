@@ -241,6 +241,26 @@ fn impact_reads_stdin_and_lists_unmapped() {
         .stdout(contains("unmapped:   nope.rs"));
 }
 
+/// @spec CLI-034
+#[cfg(unix)]
+#[test]
+fn impact_names_a_deleted_file_from_the_root_when_given_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(fixture(), &alias).unwrap();
+    for root in [&fixture(), &alias] {
+        Command::cargo_bin("lidc")
+            .unwrap()
+            .arg("--root")
+            .arg(root)
+            .arg("impact")
+            .arg(alias.join("src/gone.rs"))
+            .assert()
+            .success()
+            .stdout(contains("unmapped:   src/gone.rs"));
+    }
+}
+
 /// A schema-1 project whose `auth` and `billing` arrow docs both list one
 /// specs file: impact names both segments.
 // @spec CLI-016

@@ -543,6 +543,9 @@ pub fn update_spec_status_in_text(
 /// Returns the updated file content, or `None` if `spec_id` is not found.
 /// Spec lines inside fenced code blocks and HTML comments are not
 /// definitions and are left unchanged.
+///
+/// `new_text` must be one non-empty line. That is not checked here:
+/// [`crate::edit::set_spec_text`] does it.
 #[must_use]
 pub fn update_spec_text_in_text(content: &str, spec_id: &SpecId, new_text: &str) -> Option<String> {
     replace_definition_line(content, spec_id, |m| {

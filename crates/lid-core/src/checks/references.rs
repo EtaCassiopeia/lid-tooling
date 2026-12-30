@@ -85,6 +85,9 @@ fn check_category(
             continue;
         };
         if !resolved.exists() {
+            // One outside the project is named as the arrow doc writes it.
+            let shown = crate::repo::listed_path(&repo.root, raw)
+                .map_or_else(|| raw.clone(), |path| display_relative(repo, &path));
             findings.push(Finding {
                 related: Vec::new(),
                 check: CheckId::ReferenceCoherence,
@@ -100,8 +103,7 @@ fn check_category(
                 }),
                 spec: None,
                 remediation: Some(format!(
-                    "ensure `{}` exists or update its {category} entry under `## References`",
-                    display_relative(repo, &resolved),
+                    "ensure `{shown}` exists or update its {category} entry under `## References`",
                 )),
             });
         }
@@ -231,6 +233,27 @@ mod tests {
             "{}",
             findings[0].message
         );
+    }
+
+    #[test]
+    fn the_remediation_names_a_file_from_the_root_or_as_written() {
+        for (raw, shown) in [
+            ("src/./gone.rs", "src/gone.rs"),
+            ("../sibling/gone.rs", "../sibling/gone.rs"),
+        ] {
+            let refs = ArrowReferences {
+                code: vec![raw.into()],
+                ..Default::default()
+            };
+            let (_dir, repo) = make_repo(&[], refs);
+            let findings = ReferenceCoherenceCheck.run(&repo);
+            assert_eq!(
+                findings[0].remediation.as_deref(),
+                Some(&*format!(
+                    "ensure `{shown}` exists or update its Code entry under `## References`"
+                ))
+            );
+        }
     }
 
     #[test]

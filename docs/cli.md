@@ -366,7 +366,7 @@ lidc impact <file>… [--transitive]
 git diff --name-only main | lidc impact -
 ```
 
-Maps changed files to what they touch. Paths may be root-relative or absolute; `-` reads one path per line from stdin.
+Maps changed files to what they touch. Paths may be root-relative or absolute. An absolute path may lead to the project through a symlink, and the file may be deleted. `-` reads one path per line from stdin.
 
 - A code or test file touches the spec IDs it cites.
 - A specs file touches the specs it defines and its segment (in a schema-1 project, every segment whose arrow doc lists it).

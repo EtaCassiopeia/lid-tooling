@@ -356,14 +356,7 @@ pub fn add_spec_in(
     text: &str,
     section: Option<&str>,
 ) -> Result<AddedSpec, EditError> {
-    if text.trim().is_empty() {
-        return Err(EditError::InvalidSpecText("text is empty".to_owned()));
-    }
-    if text.contains(['\n', '\r']) {
-        return Err(EditError::InvalidSpecText(
-            "text must be a single line".to_owned(),
-        ));
-    }
+    check_spec_text(text)?;
     if !repo.index.arrows.contains_key(segment) {
         return Err(EditError::SegmentNotFound(segment.as_str().to_owned()));
     }
@@ -474,11 +467,27 @@ pub fn set_spec_status(
     Ok(format!("updated {} to {status}", spec_id.as_str()))
 }
 
+/// Refuse text that would not stay on its spec's line: more lines could
+/// define other specs, and a spec without text is not one.
+fn check_spec_text(text: &str) -> Result<(), EditError> {
+    if text.trim().is_empty() {
+        return Err(EditError::InvalidSpecText("text is empty".to_owned()));
+    }
+    if text.contains(['\n', '\r']) {
+        return Err(EditError::InvalidSpecText(
+            "text must be a single line".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Replace a spec's text, keeping its ID and status marker.
 ///
 /// # Errors
+/// [`EditError::InvalidSpecText`] for empty or multi-line text,
 /// [`EditError::SpecNotFound`] or [`EditError::Io`].
 pub fn set_spec_text(repo: &LockedRepo, spec_id: &SpecId, text: &str) -> Result<String, EditError> {
+    check_spec_text(text)?;
     let not_found = || EditError::SpecNotFound(spec_id.as_str().to_owned());
     let file = repo
         .specs
@@ -2465,12 +2474,23 @@ arrows:
         assert_eq!(read_index(&repo), before);
     }
 
+    /// Texts that are not one non-empty line. The third would define a spec.
+    const NOT_ONE_LINE: [&str; 7] = [
+        "",
+        "   ",
+        "x\n- [x] **AUTH-009**: injected",
+        "two\nlines",
+        "x\n",
+        "x\r\ny",
+        "cr\rhere",
+    ];
+
     #[test]
     fn add_spec_rejects_empty_or_multiline_text() {
         let (_dir, repo) = fixture_repo();
         let path = repo.root.join("docs/intent/auth/auth-specs.md");
         let before = std::fs::read_to_string(&path).unwrap();
-        for bad in ["", "   ", "two\nlines", "cr\rhere"] {
+        for bad in NOT_ONE_LINE {
             let err = add_spec(&repo, &seg("auth"), &spec("AUTH-009"), bad).unwrap_err();
             assert!(
                 matches!(err, EditError::InvalidSpecText(_)),
@@ -2478,6 +2498,44 @@ arrows:
             );
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn set_spec_text_rejects_empty_or_multiline_text() {
+        let (_dir, repo) = fixture_repo();
+        let path = repo.root.join("docs/intent/auth/auth-specs.md");
+        let before = std::fs::read_to_string(&path).unwrap();
+        // The unknown ID: the text is judged before the spec is looked up.
+        for id in ["AUTH-001", "AUTH-404"] {
+            for bad in NOT_ONE_LINE {
+                let result = set_spec_text(&repo, &spec(id), bad);
+                assert!(
+                    matches!(result, Err(EditError::InvalidSpecText(_))),
+                    "{id} {bad:?}: {result:?}"
+                );
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// Editors may break a line at these, but the spec parser does not, so
+    /// they cannot smuggle in a second spec.
+    #[test]
+    fn other_line_separators_stay_inside_the_spec_text() {
+        for sep in ['\u{2028}', '\u{2029}', '\u{85}', '\u{c}', '\u{b}'] {
+            let text = format!("x{sep}- [x] **AUTH-099**: injected");
+            let (_dir, repo) = fixture_repo();
+            set_spec_text(&repo, &spec("AUTH-001"), &text).unwrap();
+            add_spec(&repo, &seg("auth"), &spec("AUTH-009"), &text).unwrap();
+            let after = LidRepo::discover(&repo.root).unwrap();
+            let text_of = |id: &str| {
+                let mut all = after.specs.iter().flat_map(|f| &f.specs);
+                all.find(|s| s.id.as_str() == id).map(|s| s.text.clone())
+            };
+            assert_eq!(text_of("AUTH-001").as_ref(), Some(&text), "{sep:?}");
+            assert_eq!(text_of("AUTH-009").as_ref(), Some(&text), "{sep:?}");
+            assert_eq!(text_of("AUTH-099"), None, "{sep:?}");
+        }
     }
 
     #[test]
