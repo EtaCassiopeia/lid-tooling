@@ -42,7 +42,7 @@
 //! producers keep using the last good snapshot.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
@@ -108,6 +108,10 @@ enum Reload {
 
 /// How the server loads the repo: [`load`], or a stand-in in tests.
 type Loader = fn(&Path, &StdMutex<BaseCache>) -> Load;
+
+/// How the server computes the live staleness: [`live_staleness`], or a
+/// stand-in in tests.
+type LiveCheck = fn(&LidRepo, &[Arc<Document>]) -> WorkspaceMap;
 
 /// The outcome of loading the repo and running every check.
 enum Load {
@@ -421,6 +425,20 @@ fn live_staleness(repo: &LidRepo, docs: &[Arc<Document>]) -> WorkspaceMap {
     wsd::group_findings(&repo.root, &findings)
 }
 
+/// The `staleness` entries of `map`, the stored diagnostics of a load.
+fn saved_staleness(map: &WorkspaceMap) -> WorkspaceMap {
+    map.iter()
+        .map(|(path, entries)| {
+            let stale = |w: &&WorkspaceDiagnostic| w.check == Some(CheckId::Staleness);
+            (
+                path.clone(),
+                entries.iter().filter(stale).cloned().collect(),
+            )
+        })
+        .filter(|(_, entries): &(PathBuf, Vec<WorkspaceDiagnostic>)| !entries.is_empty())
+        .collect()
+}
+
 /// `workspace` with its `staleness` entries replaced by `live`.
 fn with_live(
     workspace: &[WorkspaceDiagnostic],
@@ -527,10 +545,10 @@ fn is_arrow_doc_buffer(uri: &Url) -> bool {
 
 /// The files whose change on disk can change a finding, as watcher globs:
 /// Markdown, the YAML under `docs/arrows/` (`index.yaml`, `stamps.yaml`),
-/// JSON (`spec_ids` citations, a baseline), every extension `lid-core`
-/// counts as code, and every file `lid-core` counts as a test by its path,
-/// whatever its extension. The test and code paths the arrow docs declare
-/// are in [`evidence_globs`].
+/// JSON (`spec_ids` citations), every extension `lid-core` counts as code,
+/// and every file `lid-core` counts as a test by its path, whatever its
+/// extension. The test and code paths the arrow docs declare and the
+/// baseline are in [`evidence_globs`].
 fn watcher_globs() -> Vec<String> {
     [
         "**/*.md",
@@ -596,6 +614,18 @@ impl WatchGlob {
     }
 }
 
+/// `path`, relative to the project root, as a glob that matches only that
+/// file: `./` would match nothing, and `\` is an escape in a glob.
+fn file_glob(path: &Path) -> String {
+    path.components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(glob_literal(&name.to_string_lossy())),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// `pattern`, a `settings.results` entry, as a glob matching the files
 /// `lid-core` reads for it: the components before the first with a glob
 /// character are literal ([`lid_core::junit::is_glob`]), so a path with
@@ -620,12 +650,13 @@ fn results_glob(pattern: &str) -> String {
 
 /// What the project reads that only its own files name, as watcher globs:
 /// the test and code paths its arrow docs declare, which hold citations in
-/// files of any extension; the JUnit files `settings.results` names; and
-/// with `settings.base` the git refs that can move it, under their
-/// directories in `git` (a linked worktree or a submodule keeps them
-/// outside the workspace). A change there reloads the project, so
-/// re-running the tests or moving the base refreshes `proven-coverage` and
-/// `lost-links`.
+/// files of any extension; the JUnit files `settings.results` names; the
+/// file `settings.baseline` names; and with `settings.base` the git refs that
+/// can move it, under their directories in `git` (a linked worktree or a
+/// submodule keeps them outside the workspace). A change there reloads the
+/// project, so re-running the tests or moving the base refreshes
+/// `proven-coverage` and `lost-links`, and another baseline hides other
+/// findings.
 fn evidence_globs(repo: &LidRepo, git: Option<&GitDirs>) -> Vec<WatchGlob> {
     let settings = repo.settings();
     let classifier = lid_core::parse::source::PathClassifier::from_arrow_docs(&repo.arrow_docs);
@@ -642,6 +673,12 @@ fn evidence_globs(repo: &LidRepo, git: Option<&GitDirs>) -> Vec<WatchGlob> {
             .results
             .iter()
             .map(|p| WatchGlob::Workspace(format!("**/{}", results_glob(p)))),
+    );
+    globs.extend(
+        settings
+            .baseline
+            .iter()
+            .map(|p| WatchGlob::Workspace(format!("**/{}", file_glob(Path::new(p))))),
     );
     if settings.base.is_some() {
         match git {
@@ -766,6 +803,8 @@ pub struct State {
     evidence_watchers: Mutex<Vec<WatchGlob>>,
     /// Loads the repo; [`load`] but in tests.
     loader: Loader,
+    /// Computes the live staleness; [`live_staleness`] but in tests.
+    live_check: LiveCheck,
 }
 
 impl LidServer {
@@ -791,7 +830,7 @@ impl LidServer {
 
     fn with_loader(client: Client, loader: Loader) -> Self {
         Self {
-            state: Arc::new(State::new(client, loader)),
+            state: Arc::new(State::new(client, loader, live_staleness)),
         }
     }
 }
@@ -814,10 +853,11 @@ impl Drop for Discovering<'_> {
 }
 
 impl State {
-    fn new(client: Client, loader: Loader) -> Self {
+    fn new(client: Client, loader: Loader, live_check: LiveCheck) -> Self {
         Self {
             client,
             loader,
+            live_check,
             store: DocStore::new(),
             repo: RwLock::new(None),
             repo_root: OnceCell::new(),
@@ -1387,18 +1427,22 @@ impl State {
 
     /// The live staleness of `repo` and the open buffers; none while the
     /// stored findings are a load error, which replaces every finding. The
-    /// last error does not tell: a panicked reload keeps the findings.
+    /// last error does not tell: a panicked reload keeps the findings. When
+    /// the computation panics, the findings of the last load stand in: none
+    /// would read as corrected, and an older live result could name a spec
+    /// or text that is gone.
     async fn current_live(&self, repo: &Arc<LidRepo>) -> WorkspaceMap {
         if wsd::is_load_error(&*self.workspace_diags.read().await) {
             return WorkspaceMap::new();
         }
         let repo = Arc::clone(repo);
         let docs = self.store.snapshot_all();
-        match tokio::task::spawn_blocking(move || live_staleness(&repo, &docs)).await {
+        let live_check = self.live_check;
+        match tokio::task::spawn_blocking(move || live_check(&repo, &docs)).await {
             Ok(live) => live,
             Err(e) => {
-                tracing::error!(error = %e, "live staleness task failed — showing none");
-                WorkspaceMap::new()
+                tracing::error!(error = %e, "live staleness task failed — showing the last load's");
+                saved_staleness(&*self.workspace_diags.read().await)
             }
         }
     }
@@ -2593,6 +2637,56 @@ mod tests {
         for other in ["pq/t.xml", "p}q/t.json", "r/c.xml"] {
             assert!(!globs.is_match(other), "{other} is watched");
         }
+    }
+
+    /// All the watchers of a project together, matched as a client would.
+    fn all_watched(repo: &LidRepo) -> globset::GlobSet {
+        let evidence = evidence_globs(repo, None)
+            .iter()
+            .map(WatchGlob::plain)
+            .collect::<Vec<_>>();
+        let mut globs = globset::GlobSetBuilder::new();
+        for glob in watcher_globs().iter().chain(&evidence) {
+            globs.add(globset::Glob::new(glob).unwrap());
+        }
+        globs.build().unwrap()
+    }
+
+    // @spec XS-031
+    #[test]
+    fn a_baseline_is_watched_whatever_its_name() {
+        for (setting, file, other) in [
+            ("lid.baseline", "lid.baseline", "lid.baselines"),
+            // The folder does not exist.
+            ("./ci/./lid.baseline", "ci/lid.baseline", "ci/other"),
+            (".lid-baseline", ".lid-baseline", "lid-baseline"),
+            // The citation scan skips a hidden folder.
+            (".lid/base.json", ".lid/base.json", ".lid/base.jsonl"),
+            ("b[1]/{a}*?.txt", "b[1]/{a}*?.txt", "b1/a.txt"),
+        ] {
+            let (_dir, repo) = repo_with_settings(&format!("settings:\n  baseline: '{setting}'\n"));
+            let globs = all_watched(&repo);
+            for folder in ["", "sub/project/"] {
+                let watched = format!("{folder}{file}");
+                assert!(globs.is_match(&watched), "{watched} is not watched");
+                let other = format!("{folder}{other}");
+                assert!(!globs.is_match(&other), "{setting}: {other} is watched");
+            }
+            // A change to it reloads the project.
+            #[cfg(unix)]
+            {
+                let uri = Url::from_file_path(repo.root.join(file)).unwrap();
+                assert!(!is_unread(&repo, &uri), "{setting}");
+            }
+        }
+    }
+
+    /// `watch_evidence` registers the globs again when they differ.
+    #[test]
+    fn another_baseline_in_the_settings_changes_the_watchers() {
+        let (_a, one) = repo_with_settings("settings:\n  baseline: one.baseline\n");
+        let (_b, two) = repo_with_settings("settings:\n  baseline: two.baseline\n");
+        assert_ne!(evidence_globs(&one, None), evidence_globs(&two, None));
     }
 
     /// Makes a path such as `/repo` absolute on Windows.
@@ -4634,6 +4728,158 @@ mod tests {
 
         close(&service, uri).await;
         assert_eq!(*state.live_staleness.read().await, before);
+    }
+
+    #[test]
+    fn only_staleness_entries_are_saved_staleness() {
+        let entry = |check| WorkspaceDiagnostic {
+            check,
+            diagnostic: Diagnostic::default(),
+        };
+        let stale = entry(Some(CheckId::Staleness));
+        let map = WorkspaceMap::from([
+            (
+                PathBuf::from("a"),
+                vec![entry(Some(CheckId::Coverage)), stale.clone()],
+            ),
+            (PathBuf::from("b"), vec![entry(Some(CheckId::Schema))]),
+            (PathBuf::from("c"), vec![entry(None)]),
+        ]);
+        let expected = WorkspaceMap::from([(PathBuf::from("a"), vec![stale])]);
+        assert_eq!(saved_staleness(&map), expected);
+    }
+
+    /// Panics while the project has a file named `panic`.
+    fn live_panic_when_marked(repo: &LidRepo, docs: &[Arc<Document>]) -> WorkspaceMap {
+        assert!(!repo.root.join("panic").exists(), "a defect in staleness");
+        live_staleness(repo, docs)
+    }
+
+    /// A project with AUTH-001 stale on disk and AUTH-002 stamped with its
+    /// test `tests/b.rs`, loaded by a server whose live staleness panics
+    /// while the root has a file named `panic`.
+    struct LivePanic {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        service: tower_lsp::LspService<LidServer>,
+        state: Arc<State>,
+    }
+
+    impl LivePanic {
+        async fn start() -> Self {
+            let (dir, root) = stamped_project();
+            std::fs::write(
+                root.join(SPECS),
+                "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n\
+                 - [x] **AUTH-002**: The system shall log out.\n",
+            )
+            .unwrap();
+            let second = STAMPED_TEST.replace("AUTH-001", "AUTH-002");
+            std::fs::write(root.join("tests/b.rs"), second).unwrap();
+            let repo = lid_core::lock::LockedRepo::open(&root).unwrap();
+            lid_core::stamp::stamp(&repo, None, "ok").unwrap();
+            drop(repo);
+            let edited = STAMPED_TEST.replace("assert!(true)", "assert!(false)");
+            std::fs::write(root.join("tests/a.rs"), edited).unwrap();
+
+            let (service, _socket) = tower_lsp::LspService::new(|client| LidServer {
+                state: Arc::new(State::new(client, load, live_panic_when_marked)),
+            });
+            let state = Arc::clone(&service.inner().state);
+            assert!(state.discover_and_store(root.clone()).await.is_some());
+            Self {
+                _dir: dir,
+                root,
+                service,
+                state,
+            }
+        }
+
+        fn panic(&self, on: bool) {
+            let marker = self.root.join("panic");
+            if on {
+                std::fs::write(marker, "").unwrap();
+            } else {
+                std::fs::remove_file(marker).unwrap();
+            }
+        }
+
+        async fn edit(&self, file: &str, text: String, version: i32) -> Url {
+            let uri = Url::from_file_path(self.root.join(file)).unwrap();
+            let _ = self.state.store.upsert(uri.as_str(), text, version);
+            self.state.publish_diagnostics_for(uri.clone()).await;
+            uri
+        }
+
+        async fn reload(&self) {
+            let generation = self.state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_eq!(self.state.reload_now(generation).await, Reload::Applied);
+        }
+
+        /// The specs with a `staleness` finding shown.
+        async fn stale(&self) -> Vec<&'static str> {
+            let live = self.state.live_staleness.read().await;
+            let messages: Vec<&String> = (live.values().flatten())
+                .map(|w| &w.diagnostic.message)
+                .collect();
+            ["AUTH-001", "AUTH-002"]
+                .into_iter()
+                .filter(|id| messages.iter().any(|m| m.contains(id)))
+                .collect()
+        }
+    }
+
+    const SPECS: &str = "docs/intent/auth/auth-specs.md";
+
+    // @spec CORE-074
+    #[tokio::test]
+    async fn a_panicked_live_staleness_shows_the_findings_of_the_last_load() {
+        let h = LivePanic::start().await;
+        assert_eq!(h.stale().await, ["AUTH-001"]);
+        let on_disk = std::fs::read_to_string(h.root.join("tests/a.rs")).unwrap();
+
+        h.panic(true);
+        let uri = h.edit("tests/a.rs", format!("{on_disk}\n"), 1).await;
+        assert_eq!(h.stale().await, ["AUTH-001"], "after an edit");
+        h.reload().await;
+        assert_eq!(h.stale().await, ["AUTH-001"], "after a reload");
+        close(&h.service, uri).await;
+        assert_eq!(h.stale().await, ["AUTH-001"], "after a close");
+
+        h.panic(false);
+        let _ = h.edit("tests/a.rs", STAMPED_TEST.to_owned(), 2).await;
+        assert!(h.stale().await.is_empty(), "after the next edit");
+    }
+
+    // @spec CORE-074
+    #[tokio::test]
+    async fn a_panicked_live_staleness_after_a_reload_shows_no_finding_of_an_older_load() {
+        let h = LivePanic::start().await;
+        let specs = h.root.join(SPECS);
+        assert!(h.state.live_staleness.read().await.contains_key(&specs));
+        std::fs::write(
+            &specs,
+            "# auth\n\n- [x] **AUTH-002**: The system shall log out.\n",
+        )
+        .unwrap();
+        h.panic(true);
+        h.reload().await;
+        let live = h.state.live_staleness.read().await;
+        assert_eq!(live.get(&specs), None, "{live:?}");
+    }
+
+    // @spec CORE-074
+    #[tokio::test]
+    async fn a_panicked_live_staleness_at_a_close_drops_the_warning_of_the_unsaved_text() {
+        let h = LivePanic::start().await;
+        let unsaved = STAMPED_TEST
+            .replace("AUTH-001", "AUTH-002")
+            .replace("assert!(true)", "assert!(false)");
+        let uri = h.edit("tests/b.rs", unsaved, 1).await;
+        assert_eq!(h.stale().await, ["AUTH-001", "AUTH-002"]);
+        h.panic(true);
+        close(&h.service, uri).await;
+        assert_eq!(h.stale().await, ["AUTH-001"]);
     }
 
     async fn close(service: &tower_lsp::LspService<LidServer>, uri: Url) {
