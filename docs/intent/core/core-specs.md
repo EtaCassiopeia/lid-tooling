@@ -88,6 +88,8 @@ prefix: CORE
 - [x] **CORE-082**: When an entry points to a node with children, work-ordering shall take it as an entry on each segment there that defines a spec it cites, and report a warning when there is none, unless the `drift` of the relying segment names the node.
 - [x] **CORE-083**: While no design doc has a `## Relies on` entry, work-ordering shall report nothing.
 - [x] **CORE-084**: Where a design doc has a `## Relies on` entry, when an edit adds, replaces or removes an edge in `blocks` or `blockedBy`, the system shall write it and return a warning that the lists are derived.
+||||||| 0ffca0c
+- [x] **CORE-078**: If a `### Tests` or `### Code` entry of an arrow doc leads outside the project, then the system shall report one schema warning that is the same whether or not something exists there.
 - [x] **CORE-072**: If a reload fails inside the editor server itself, then the editor server shall keep the findings of the last load, `staleness` included, when a file is opened, edited or closed.
 - [x] **CORE-074**: If computing `staleness` from the open buffers fails inside the editor server itself, then the editor server shall show the `staleness` findings of the last load.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.

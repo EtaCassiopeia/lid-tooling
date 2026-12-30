@@ -104,7 +104,8 @@ ignored; each is reported here (error) instead of stopping the load, as are a `s
 that cannot be used and a `segments:` map written in place of `arrows:`.
 A symlink with a visible name that leads outside the project or to a hidden path, and an
 arrow doc's `### HLD`, `### LLD` or `### EARS` reference that does, are not loaded; each is a warning here that
-names the link, or the reference as written, and never what it leads to. A test file, a code file or a
+names the link, or the reference as written, and never what it leads to. A `### Tests` or `### Code` entry that
+leads outside the project or through a broken link is a warning too, and has no effect. A test file, a code file or a
 folder that the citation scan cannot read is a warning too, as the checks do not see the citations in it.
 
 **Fix:** correct the segment name, path, status or cluster, or add the missing segment. For a link or reference
@@ -157,7 +158,9 @@ as the next audit derives the lists from it.
 
 Every path listed under an arrow doc's `## References`, as `###` bullets (`### HLD`, `### LLD`, `### EARS`, `### Tests`,
 `### Code`) or as rows of a references table, must exist. For `path.md §Section`, only the path is checked. An HLD, LLD or
-EARS path that discovery refuses is not checked here, so its existence is never probed; [`schema`](#schema) reports it.
+EARS path that discovery refuses, and a Tests or Code path that leads outside the project, are not checked here, so
+their existence is never probed; [`schema`](#schema) reports them. A hidden Tests or Code path
+(`.github/workflows/ci.yml`) is checked like any other.
 
 **Fix:** correct the path, or remove its bullet or table entry if the file is gone.
 

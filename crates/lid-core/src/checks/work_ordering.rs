@@ -176,7 +176,8 @@ impl<'a> Run<'a> {
 
         // Upstream leaves the lists of a grouping node empty.
         if !self.is_group(segment) {
-            let listed = |other| blocked_by.contains(other) || listed_in_blocks.contains(other);
+            let listed =
+                |other: &'a str| blocked_by.contains(other) || listed_in_blocks.contains(other);
             self.missing(segment, declared, |o| related(o) || listed(o), findings);
         }
     }
@@ -187,7 +188,7 @@ impl<'a> Run<'a> {
         &self,
         segment: &str,
         declared: Implied<'a>,
-        settled: impl Fn(&str) -> bool,
+        settled: impl Fn(&'a str) -> bool,
         findings: &mut Vec<Finding>,
     ) {
         for (other, (doc, entry)) in declared {

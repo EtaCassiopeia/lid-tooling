@@ -472,7 +472,7 @@ When a project's layout does not match the conventions (`src/uiTest/`, `Foo.Test
 - `deploy/k8s.yaml`
 ```
 
-- An entry covers the file it names, or everything under the directory it names (`scenarios/` covers `scenarios/a/b.yaml` but not `scenarios-old/a.yaml`). There are no globs, and `reference-coherence` checks that every entry exists.
+- An entry covers the file it names, or everything under the directory it names (`scenarios/` covers `scenarios/a/b.yaml` but not `scenarios-old/a.yaml`). There are no globs, and `reference-coherence` checks that every entry exists. One that leads outside the project has no effect, and `schema` warns about it without looking it up.
 - A declaration applies to any file type: a Markdown test plan or a YAML suite listed under `### Tests` is a test.
 - The order is: listed under `### Tests`, then a test by convention, then listed under `### Code`, then the other conventions. So a directory listed under `### Code` (`crates/core/`) keeps the tests inside it, and a path listed under both is a test.
 - A bullet counts only when it reads as a path (it contains a `/` or has a known extension). A bare `Makefile` is not read; write `./Makefile`, or list the directory that holds it.
