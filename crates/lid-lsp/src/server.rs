@@ -109,6 +109,10 @@ enum Reload {
 /// How the server loads the repo: [`load`], or a stand-in in tests.
 type Loader = fn(&Path, &StdMutex<BaseCache>) -> Load;
 
+/// How the server computes the live staleness: [`live_staleness`], or a
+/// stand-in in tests.
+type LiveCheck = fn(&LidRepo, &[Arc<Document>]) -> WorkspaceMap;
+
 /// The outcome of loading the repo and running every check.
 enum Load {
     /// The repo, its findings, and with `settings.base` where git keeps
@@ -419,6 +423,20 @@ fn live_staleness(repo: &LidRepo, docs: &[Arc<Document>]) -> WorkspaceMap {
         }
     }
     wsd::group_findings(&repo.root, &findings)
+}
+
+/// The `staleness` entries of `map`, the stored diagnostics of a load.
+fn saved_staleness(map: &WorkspaceMap) -> WorkspaceMap {
+    map.iter()
+        .map(|(path, entries)| {
+            let stale = |w: &&WorkspaceDiagnostic| w.check == Some(CheckId::Staleness);
+            (
+                path.clone(),
+                entries.iter().filter(stale).cloned().collect(),
+            )
+        })
+        .filter(|(_, entries): &(PathBuf, Vec<WorkspaceDiagnostic>)| !entries.is_empty())
+        .collect()
 }
 
 /// `workspace` with its `staleness` entries replaced by `live`.
@@ -785,6 +803,8 @@ pub struct State {
     evidence_watchers: Mutex<Vec<WatchGlob>>,
     /// Loads the repo; [`load`] but in tests.
     loader: Loader,
+    /// Computes the live staleness; [`live_staleness`] but in tests.
+    live_check: LiveCheck,
 }
 
 impl LidServer {
@@ -810,7 +830,7 @@ impl LidServer {
 
     fn with_loader(client: Client, loader: Loader) -> Self {
         Self {
-            state: Arc::new(State::new(client, loader)),
+            state: Arc::new(State::new(client, loader, live_staleness)),
         }
     }
 }
@@ -833,10 +853,11 @@ impl Drop for Discovering<'_> {
 }
 
 impl State {
-    fn new(client: Client, loader: Loader) -> Self {
+    fn new(client: Client, loader: Loader, live_check: LiveCheck) -> Self {
         Self {
             client,
             loader,
+            live_check,
             store: DocStore::new(),
             repo: RwLock::new(None),
             repo_root: OnceCell::new(),
@@ -1406,18 +1427,22 @@ impl State {
 
     /// The live staleness of `repo` and the open buffers; none while the
     /// stored findings are a load error, which replaces every finding. The
-    /// last error does not tell: a panicked reload keeps the findings.
+    /// last error does not tell: a panicked reload keeps the findings. When
+    /// the computation panics, the findings of the last load stand in: none
+    /// would read as corrected, and an older live result could name a spec
+    /// or text that is gone.
     async fn current_live(&self, repo: &Arc<LidRepo>) -> WorkspaceMap {
         if wsd::is_load_error(&*self.workspace_diags.read().await) {
             return WorkspaceMap::new();
         }
         let repo = Arc::clone(repo);
         let docs = self.store.snapshot_all();
-        match tokio::task::spawn_blocking(move || live_staleness(&repo, &docs)).await {
+        let live_check = self.live_check;
+        match tokio::task::spawn_blocking(move || live_check(&repo, &docs)).await {
             Ok(live) => live,
             Err(e) => {
-                tracing::error!(error = %e, "live staleness task failed — showing none");
-                WorkspaceMap::new()
+                tracing::error!(error = %e, "live staleness task failed — showing the last load's");
+                saved_staleness(&*self.workspace_diags.read().await)
             }
         }
     }
@@ -4703,6 +4728,158 @@ mod tests {
 
         close(&service, uri).await;
         assert_eq!(*state.live_staleness.read().await, before);
+    }
+
+    #[test]
+    fn only_staleness_entries_are_saved_staleness() {
+        let entry = |check| WorkspaceDiagnostic {
+            check,
+            diagnostic: Diagnostic::default(),
+        };
+        let stale = entry(Some(CheckId::Staleness));
+        let map = WorkspaceMap::from([
+            (
+                PathBuf::from("a"),
+                vec![entry(Some(CheckId::Coverage)), stale.clone()],
+            ),
+            (PathBuf::from("b"), vec![entry(Some(CheckId::Schema))]),
+            (PathBuf::from("c"), vec![entry(None)]),
+        ]);
+        let expected = WorkspaceMap::from([(PathBuf::from("a"), vec![stale])]);
+        assert_eq!(saved_staleness(&map), expected);
+    }
+
+    /// Panics while the project has a file named `panic`.
+    fn live_panic_when_marked(repo: &LidRepo, docs: &[Arc<Document>]) -> WorkspaceMap {
+        assert!(!repo.root.join("panic").exists(), "a defect in staleness");
+        live_staleness(repo, docs)
+    }
+
+    /// A project with AUTH-001 stale on disk and AUTH-002 stamped with its
+    /// test `tests/b.rs`, loaded by a server whose live staleness panics
+    /// while the root has a file named `panic`.
+    struct LivePanic {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        service: tower_lsp::LspService<LidServer>,
+        state: Arc<State>,
+    }
+
+    impl LivePanic {
+        async fn start() -> Self {
+            let (dir, root) = stamped_project();
+            std::fs::write(
+                root.join(SPECS),
+                "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n\
+                 - [x] **AUTH-002**: The system shall log out.\n",
+            )
+            .unwrap();
+            let second = STAMPED_TEST.replace("AUTH-001", "AUTH-002");
+            std::fs::write(root.join("tests/b.rs"), second).unwrap();
+            let repo = lid_core::lock::LockedRepo::open(&root).unwrap();
+            lid_core::stamp::stamp(&repo, None, "ok").unwrap();
+            drop(repo);
+            let edited = STAMPED_TEST.replace("assert!(true)", "assert!(false)");
+            std::fs::write(root.join("tests/a.rs"), edited).unwrap();
+
+            let (service, _socket) = tower_lsp::LspService::new(|client| LidServer {
+                state: Arc::new(State::new(client, load, live_panic_when_marked)),
+            });
+            let state = Arc::clone(&service.inner().state);
+            assert!(state.discover_and_store(root.clone()).await.is_some());
+            Self {
+                _dir: dir,
+                root,
+                service,
+                state,
+            }
+        }
+
+        fn panic(&self, on: bool) {
+            let marker = self.root.join("panic");
+            if on {
+                std::fs::write(marker, "").unwrap();
+            } else {
+                std::fs::remove_file(marker).unwrap();
+            }
+        }
+
+        async fn edit(&self, file: &str, text: String, version: i32) -> Url {
+            let uri = Url::from_file_path(self.root.join(file)).unwrap();
+            let _ = self.state.store.upsert(uri.as_str(), text, version);
+            self.state.publish_diagnostics_for(uri.clone()).await;
+            uri
+        }
+
+        async fn reload(&self) {
+            let generation = self.state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_eq!(self.state.reload_now(generation).await, Reload::Applied);
+        }
+
+        /// The specs with a `staleness` finding shown.
+        async fn stale(&self) -> Vec<&'static str> {
+            let live = self.state.live_staleness.read().await;
+            let messages: Vec<&String> = (live.values().flatten())
+                .map(|w| &w.diagnostic.message)
+                .collect();
+            ["AUTH-001", "AUTH-002"]
+                .into_iter()
+                .filter(|id| messages.iter().any(|m| m.contains(id)))
+                .collect()
+        }
+    }
+
+    const SPECS: &str = "docs/intent/auth/auth-specs.md";
+
+    // @spec CORE-074
+    #[tokio::test]
+    async fn a_panicked_live_staleness_shows_the_findings_of_the_last_load() {
+        let h = LivePanic::start().await;
+        assert_eq!(h.stale().await, ["AUTH-001"]);
+        let on_disk = std::fs::read_to_string(h.root.join("tests/a.rs")).unwrap();
+
+        h.panic(true);
+        let uri = h.edit("tests/a.rs", format!("{on_disk}\n"), 1).await;
+        assert_eq!(h.stale().await, ["AUTH-001"], "after an edit");
+        h.reload().await;
+        assert_eq!(h.stale().await, ["AUTH-001"], "after a reload");
+        close(&h.service, uri).await;
+        assert_eq!(h.stale().await, ["AUTH-001"], "after a close");
+
+        h.panic(false);
+        let _ = h.edit("tests/a.rs", STAMPED_TEST.to_owned(), 2).await;
+        assert!(h.stale().await.is_empty(), "after the next edit");
+    }
+
+    // @spec CORE-074
+    #[tokio::test]
+    async fn a_panicked_live_staleness_after_a_reload_shows_no_finding_of_an_older_load() {
+        let h = LivePanic::start().await;
+        let specs = h.root.join(SPECS);
+        assert!(h.state.live_staleness.read().await.contains_key(&specs));
+        std::fs::write(
+            &specs,
+            "# auth\n\n- [x] **AUTH-002**: The system shall log out.\n",
+        )
+        .unwrap();
+        h.panic(true);
+        h.reload().await;
+        let live = h.state.live_staleness.read().await;
+        assert_eq!(live.get(&specs), None, "{live:?}");
+    }
+
+    // @spec CORE-074
+    #[tokio::test]
+    async fn a_panicked_live_staleness_at_a_close_drops_the_warning_of_the_unsaved_text() {
+        let h = LivePanic::start().await;
+        let unsaved = STAMPED_TEST
+            .replace("AUTH-001", "AUTH-002")
+            .replace("assert!(true)", "assert!(false)");
+        let uri = h.edit("tests/b.rs", unsaved, 1).await;
+        assert_eq!(h.stale().await, ["AUTH-001", "AUTH-002"]);
+        h.panic(true);
+        close(&h.service, uri).await;
+        assert_eq!(h.stale().await, ["AUTH-001"]);
     }
 
     async fn close(service: &tower_lsp::LspService<LidServer>, uri: Url) {
