@@ -117,6 +117,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   `index.yaml`, instead of only in the log, so the editor says why it shows every finding while `lidc check` fails.
 - When `lid-lsp` offers no next spec ID on a new spec line, it logs why at debug level (`RUST_LOG=lid_lsp=debug`):
   no prefix could be found, the prefix is invalid or the numbers in use overflow, or the `next:` value cannot be applied.
+- Next-ID completion takes the prefix of the specs file's folder before that of the IDs in the file, as `lidc next-id` and
+  `lid_add_spec` do. To keep another prefix, declare `prefix:` in the design doc.
 - `ears-lint` matches `shall` and the EARS starts (`The`, `When`, `While`, `Where`, `If`) ignoring case, so RFC
   2119-style `The system SHALL …` is in an EARS form and counts as one obligation.
 - `lid_add_spec` (and the editor's add-spec) checks a new ID against the specs file's effective prefix, the one
@@ -434,6 +436,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
 - `lidc stamp` / staleness: a test block no longer ends early at a nested block's closer, a multi-line signature or
   attribute, or an `@spec` inside a string, so edits there are now noticed; stamps recorded before this may report
   stale once and need a re-stamp.
+- `lidc next-id` and `lid_next_spec_id` answer for a schema 1 specs file, or one directly in `docs/intent/`, that declares
+  no prefix. They failed where completion offered an ID.
 - `lidc impact` and `lid_impact` read relative paths as root-relative even when run from a subdirectory, and report a
   path that climbs out of the root as unmapped instead of mapping it to a file in the repo.
 - In schema_version 1 projects, `lidc impact` and `lid_impact` again map a `<segment>-specs.md` or

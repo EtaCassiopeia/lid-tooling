@@ -134,3 +134,34 @@ proptest! {
         prop_assert_eq!(r.json(), cli_v);
     }
 }
+
+// @spec CORE-073, XS-006
+#[test]
+fn next_id_agrees_on_a_schema_1_file_that_declares_no_prefix() {
+    for (specs, expected) in [("", "CORE-001"), ("- [ ] **TASK-001**: a.\n", "TASK-002")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (rel, text) in [
+            (
+                "docs/arrows/index.yaml",
+                "schema_version: 1\narrows:\n  core:\n    status: MAPPED\n    detail: core.md\n",
+            ),
+            (
+                "docs/arrows/core.md",
+                "# core\n\n## References\n\n### EARS\n- docs/specs/core-specs.md\n",
+            ),
+            ("docs/specs/core-specs.md", &format!("# core\n\n{specs}")),
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let (code, cli_v) = lidc(root, &["next-id", "core"]);
+        assert_eq!(code, Some(0), "{cli_v}");
+        assert_eq!(cli_v["spec_id"], expected);
+        let args = json!({"project_root": root, "segment_id": "core"});
+        let r = Mcp::start().call("lid_next_spec_id", &args);
+        assert!(!r.failed(), "{}", r.text);
+        assert_eq!(r.json(), cli_v);
+    }
+}

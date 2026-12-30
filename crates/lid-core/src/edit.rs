@@ -378,9 +378,9 @@ pub fn add_spec_in(
 
     // An existing file's effective prefix, the one `lid_next_spec_id` and
     // `spec-id-format` use: its declared `prefix:`, else its design doc's,
-    // else its folder's. Only a file with none of them (the flat layout)
-    // falls back to the prefix its specs already use. A new file takes the
-    // ID's own prefix.
+    // else its folder's. Only a file with none of them (the flat layout, or
+    // a folder such as `2fa`) falls back to the prefix its specs already
+    // use. A new file takes the ID's own prefix.
     let (path, expected) = if let Some(sf) = repo.segment_spec_file(segment.as_str()) {
         let expected = repo.effective_prefix(sf).or_else(|| {
             let ids: Vec<SpecId> = sf.specs.iter().map(|s| s.id.clone()).collect();

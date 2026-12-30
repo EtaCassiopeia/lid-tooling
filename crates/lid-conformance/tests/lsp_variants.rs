@@ -540,7 +540,7 @@ proptest! {
         }
     }
 
-    // @spec XS-024
+    // @spec XS-024, XS-030
     #[test]
     fn the_next_id_is_the_one_of_lidc(project in arb_project(), layout in arb_layout()) {
         let (_dir, root) = temp_root();
@@ -558,14 +558,17 @@ proptest! {
                 let mut files = model.listed.get(segment).cloned().unwrap_or_default();
                 files.push(def.specs_rel_in(layout));
                 let mut of_segment = model.spec_files.iter().filter(|f| files.contains(&f.rel));
-                prop_assert!(of_segment.any(|f| f.declared.is_none()), "{segment}: {out:?}");
+                let unnamed = |rel: &str| !rel.ends_with("-specs.md");
+                prop_assert!(
+                    of_segment.any(|f| f.declared.is_none() && f.specs.is_empty() && unnamed(&f.rel)),
+                    "{segment}: {out:?}"
+                );
                 continue;
             }
             let lidc: Value = serde_json::from_slice(&out.stdout).unwrap();
             // An arrow doc of the flat layout can list another segment's file.
             let rel = lidc["file"].as_str().unwrap();
-            let file = model.spec_files.iter().find(|f| f.rel == rel).unwrap();
-            if file.declared.is_none() || !opened.insert(rel.to_owned()) {
+            if !opened.insert(rel.to_owned()) {
                 continue;
             }
             let saved = std::fs::read_to_string(root.join(rel)).unwrap();

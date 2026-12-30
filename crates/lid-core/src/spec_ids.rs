@@ -21,15 +21,25 @@ fn split_number(id: &str) -> Option<(&str, &str)> {
         .then_some((prefix, number))
 }
 
+/// The prefix the path implies, unless no ID can start with it (`2FA`).
+pub(crate) fn path_prefix(root: &Path, path: &Path) -> Option<String> {
+    derive_prefix(root, path).filter(|p| is_valid_prefix(p))
+}
+
 /// The prefix a spec file's next ID should use.
 ///
 /// In order of priority:
 /// 1. `declared`, the file's `prefix:` frontmatter, when not blank;
 /// 2. `design`, the `prefix:` of the design doc in the file's folder;
-/// 3. the prefix that occurs most often among `file_ids`, the IDs in the
+/// 3. the prefix derived from the path (`docs/intent/auth/ui/…` → `AUTH-UI`),
+///    when an ID can start with it;
+/// 4. the prefix that occurs most often among `file_ids`, the IDs in the
 ///    file in line order; a tie goes to the prefix of the last of them;
-/// 4. the prefix derived from the path (`docs/intent/auth/ui/…` → `AUTH-UI`);
 /// 5. the file name without `-specs.md`, uppercased.
+///
+/// The first three are the file's effective prefix
+/// ([`crate::LidRepo::effective_prefix`]). The last two only suggest an ID:
+/// they do not make the file own IDs.
 #[must_use]
 pub fn infer_file_prefix(
     declared: Option<&str>,
@@ -43,11 +53,11 @@ pub fn infer_file_prefix(
             return Some(p.to_owned());
         }
     }
+    if let Some(p) = path_prefix(root, path) {
+        return Some(p);
+    }
     if let Some(p) = most_frequent_prefix(file_ids) {
         return Some(p.to_owned());
-    }
-    if let Some(p) = derive_prefix(root, path) {
-        return Some(p);
     }
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_suffix("-specs.md")?;
@@ -240,7 +250,7 @@ mod tests {
 
     #[test]
     fn blank_declared_prefix_is_ignored() {
-        let p = infer(Some("  "), &["AUTH-001"], "docs/intent/x/x-specs.md");
+        let p = infer(Some("  "), &["AUTH-001"], "docs/specs/x-specs.md");
         assert_eq!(p.as_deref(), Some("AUTH"));
     }
 
@@ -249,15 +259,28 @@ mod tests {
         let p = infer(
             None,
             &["AUTH-001", "AUTH-002", "BILL-001"],
-            "docs/intent/x/x-specs.md",
+            "docs/specs/x-specs.md",
         );
         assert_eq!(p.as_deref(), Some("AUTH"));
     }
 
     #[test]
     fn tie_goes_to_the_last_line() {
-        let p = infer(None, &["AUTH-001", "BILL-001"], "docs/intent/x/x-specs.md");
+        let p = infer(None, &["AUTH-001", "BILL-001"], "docs/specs/x-specs.md");
         assert_eq!(p.as_deref(), Some("BILL"));
+    }
+
+    #[test]
+    fn the_path_wins_over_the_ids() {
+        let p = infer(None, &["AUTH-001"], "docs/intent/x/x-specs.md");
+        assert_eq!(p.as_deref(), Some("X"));
+    }
+
+    #[test]
+    fn a_folder_name_that_cannot_start_an_id_is_skipped() {
+        let rel = "docs/intent/2fa/x-specs.md";
+        assert_eq!(infer(None, &["TFA-001"], rel).as_deref(), Some("TFA"));
+        assert_eq!(infer(None, &[], rel).as_deref(), Some("X"));
     }
 
     #[test]
