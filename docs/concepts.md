@@ -59,6 +59,9 @@ arrows:
     detail: billing/overview.md
 ```
 
+In a project whose design docs say what they rely on ([`## Relies on`](project-layout.md#relies-on), LID 1.5.0), `blocks`
+and `blockedBy` are derived from those entries. Otherwise you keep them by hand.
+
 `blocks` edges form a graph, and it must have no cycles. The [Intent Navigator](navigator.md) draws it:
 
 ```mermaid

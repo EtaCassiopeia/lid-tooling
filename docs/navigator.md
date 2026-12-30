@@ -61,6 +61,8 @@ The page does not write files itself. Every edit goes to `lid-lsp`, the same lan
   nothing is written.
 - `index.yaml` keeps its comments and formatting.
 - Removing a `blocks` connection also removes the matching `blockedBy` entry on the other segment.
+- In a project with [`## Relies on`](project-layout.md#relies-on) entries, adding a segment with `blocks` or removing
+  such a connection is written, with a warning: the lists are derived from the entries, so change the entry too.
 
 ```mermaid
 sequenceDiagram

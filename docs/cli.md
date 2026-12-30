@@ -84,9 +84,9 @@ lidc check [--only ID,ID,...] [--fail-on error|warning|info] [--baseline FILE | 
 | `--results GLOB` | `settings.results` | Read JUnit XML test results (a path, or a glob with `*` and `**`, relative to the working directory; repeatable) and report [unproven coverage](#proving-coverage-with-test-results) as `proven-coverage` findings. `settings.results` patterns are relative to the project root. |
 | `--no-results` | | Ignore `settings.results`. |
 
-16 of the 20 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
+17 of the 21 checks run by default, in a fixed order. [Checks](checks.md) describes each one and its severity. The IDs accepted by `--only` are:
 
-`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`, `lost-links`, `proven-coverage`, `staleness`, `reliance`
+`schema`, `arrow-doc-structure`, `reference-coherence`, `orphan`, `reverse-orphan`, `spec-id-format`, `coverage`, `spec-status-counts`, `lld-decisions`, `dag`, `implementing-artifacts`, `decisions-structure`, `path-coherent-prefix`, `misplaced-ears`, `ears-lint`, `code-coverage`, `lost-links`, `proven-coverage`, `staleness`, `reliance`, `work-ordering`
 
 `ears-lint` and `code-coverage` are [opt-in](checks.md#opt-in-checks): they run only when named in `--only`, `settings.checks` or `settings.enable`. [`lost-links`](checks.md#lost-links) reports only with `--base` or [`settings.base`](project-layout.md#settings), and [`proven-coverage`](checks.md#proven-coverage) only with `--results` or `settings.results`; an `--only` that leaves either check out also turns its setting off. Naming either check in `--only`, `settings.checks` or `settings.enable` without its input prints a warning on stderr, since it would report nothing. [`staleness`](checks.md#staleness) runs by default but reports nothing until [`lidc stamp`](#lidc-stamp) has written a stamps file.
 

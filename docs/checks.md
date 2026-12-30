@@ -1,6 +1,6 @@
 # Checks
 
-`lid-core` has twenty checks: sixteen run by default ([`staleness`](#staleness) reports only once specs are stamped), two [opt-in checks](#opt-in-checks) run only when a project asks for them, [`lost-links`](#lost-links) runs only when you compare with a base revision, and [`proven-coverage`](#proven-coverage) only when you pass test results. You get the same findings from every tool: `lidc check` in CI, the
+`lid-core` has twenty-one checks: seventeen run by default ([`staleness`](#staleness) reports only once specs are stamped), two [opt-in checks](#opt-in-checks) run only when a project asks for them, [`lost-links`](#lost-links) runs only when you compare with a base revision, and [`proven-coverage`](#proven-coverage) only when you pass test results. You get the same findings from every tool: `lidc check` in CI, the
 Problems panel and status bar in your editor, `lid_check` for agents, and the status item in Orca. This page lists each
 check, what it verifies and how to fix what it reports.
 
@@ -25,6 +25,7 @@ unusable [`settings`](project-layout.md#settings) entry. See
 |----|----------|------------------|
 | [`schema`](#schema) | error, warning | Every segment named in `index.yaml` exists, and every `detail:` path is an arrow doc |
 | [`dag`](#dag) | error | The `blocks` graph has no cycles |
+| [`work-ordering`](#work-ordering) | warning | `blocks` and `blockedBy` match the `## Relies on` entries of the design docs |
 | [`reference-coherence`](#reference-coherence) | error | Every path under an arrow doc's `## References` exists |
 | [`implementing-artifacts`](#implementing-artifacts) | error | Every path in a spec file's `**Implementing artifacts**:` list exists |
 | [`reliance`](#reliance) | warning | Every `## Relies on` entry names a node, headings, specs and a pinning test that exist |
@@ -62,7 +63,7 @@ point back at the specs they cite.
 flowchart TB
     subgraph IDX["index.yaml: segments and their edges"]
         direction LR
-        schema:::err ~~~ dag:::err
+        schema:::err ~~~ dag:::err ~~~ work-ordering:::warn
     end
     subgraph ARW["arrow docs: each segment's references"]
         direction LR
@@ -131,6 +132,25 @@ The `blocks` edges must not form a cycle, and a segment must not block itself. E
 segments in it.
 
 **Fix:** remove one of the `blocks` edges in the cycle. Usually one of them should be a `children` relation instead.
+
+### `work-ordering`
+
+From LID 1.5.0 on, `blocks` and `blockedBy` in `index.yaml` are derived from the `## Relies on` entries of the design
+docs: a segment is `blockedBy` the segments it relies on. This check compares the two once any design doc has an entry.
+Without entries the lists are kept by hand, and it reports nothing. It reports:
+
+- a segment that relies on another one, but is not `blockedBy` it;
+- an edge that no entry declares, in the design doc of the blocked segment, of a node above it, or in the root design;
+- an edge that only one of the two segments lists;
+- an entry on a node with children that cites no spec they define, so it does not say which of them it means.
+
+An entry on a node with children stands for the segments below it that define the specs it cites. A node with children
+needs no edges of its own. An edge that the `drift` of a segment explains is accepted: name the other segment there when
+you leave out an edge that would close a cycle, or keep one that has no entry. Name a node with children there when none of its
+specs carries out the decision that the entry relies on.
+
+**Fix:** make both lists follow the entries, or add the missing entry. Edit the entry first when a dependency changes,
+as the next audit derives the lists from it.
 
 ## Links between documents
 

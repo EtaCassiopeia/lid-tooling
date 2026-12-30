@@ -63,5 +63,5 @@ pub async fn lid_append_to_design_doc(
         edit::append_to_design_doc(repo, &id, &content)
     })
     .await?;
-    write_result(action, registry, &input.project_root).await
+    write_result(action, None, registry, &input.project_root).await
 }

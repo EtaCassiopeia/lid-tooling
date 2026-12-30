@@ -1339,7 +1339,7 @@ impl State {
             .or_else(|| self.workspace_root.get())
             .cloned()
             .ok_or_else(|| Error::invalid_params("no project root".to_owned()))?;
-        let message = tokio::task::spawn_blocking(move || {
+        let edited = tokio::task::spawn_blocking(move || {
             let repo = LockedRepo::open(&hint).map_err(|e| navigator::load_error(&e))?;
             command.run(&repo).map_err(|e| navigator::edit_error(&e))
         })
@@ -1359,12 +1359,14 @@ impl State {
             // snapshot is behind it. Have the client read the graph again: it
             // gets the load error until the next reload succeeds.
             self.send_graph_changed().await;
-            return Ok(serde_json::json!({
-                "message": message,
-                "warning": RELOAD_FAILED_WARNING,
-            }));
         }
-        Ok(serde_json::json!({ "message": message }))
+        let reload_failed = (reload == Reload::Panicked).then(|| RELOAD_FAILED_WARNING.to_owned());
+        let warnings: Vec<String> = edited.warning.into_iter().chain(reload_failed).collect();
+        let mut result = serde_json::json!({ "message": edited.action });
+        if !warnings.is_empty() {
+            result["warning"] = warnings.join("; ").into();
+        }
+        Ok(result)
     }
 
     // ── Diagnostics ────────────────────────────────────────────────────────────
@@ -2943,6 +2945,45 @@ mod tests {
             let index = std::fs::read_to_string(arrows.join("index.yaml")).unwrap();
             assert!(index.contains("status: AUDITED"), "{index}");
             h.next("lid/graphChanged").await;
+        }
+
+        #[tokio::test]
+        async fn a_command_gives_the_warnings_of_the_edit_and_of_its_failed_reload() {
+            let dir = tempfile::tempdir().unwrap();
+            let write = |rel: &str, text: &str| {
+                let path = dir.path().join("docs").join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            write(
+                "arrows/index.yaml",
+                "schema_version: 2\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n    blocks: [web]\n  web:\n    status: MAPPED\n    detail: web.md\n",
+            );
+            write(
+                "intent/web/web-design.md",
+                "## Relies on\n\n- a (`auth`; AUTH-001). Unpinned.\n",
+            );
+            let mut h = Harness::start(dir.path(), panicking).await;
+            h.next("lid/checkSummary").await;
+
+            let response = h
+                .call(
+                    Request::build("workspace/executeCommand")
+                        .id(2)
+                        .params(json!({
+                            "command": navigator::COMMANDS[2],
+                            "arguments": [{"kind": "blocks", "segmentId": "auth", "target": "web"}],
+                        }))
+                        .finish(),
+                )
+                .await
+                .unwrap();
+            let warning = response["result"]["warning"].as_str().unwrap();
+            let edit = warning.strip_suffix(&format!("; {RELOAD_FAILED_WARNING}"));
+            assert!(
+                edit.is_some_and(|w| w.starts_with("`blocks` and `blockedBy` are derived")),
+                "{response}"
+            );
         }
 
         static RELOAD_PANICS: AtomicBool = AtomicBool::new(false);

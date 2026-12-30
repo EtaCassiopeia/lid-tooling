@@ -25,7 +25,8 @@ pub struct UpdateSpecStatusInput {
 pub struct WriteResult {
     pub action: String,
     /// Something the edit did that the caller should know about, such as
-    /// adding a spec ID below the file's `next:`. Absent when there is none.
+    /// adding a spec ID below the file's `next:`, or changing `blocks` where
+    /// it is derived. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     pub rediscover_error: Option<String>,
@@ -44,7 +45,7 @@ pub async fn lid_update_spec_status(
         edit::set_spec_status(repo, &spec_id, new_status)
     })
     .await?;
-    write_result(action, registry, &input.project_root).await
+    write_result(action, None, registry, &input.project_root).await
 }
 
 // ── lid_update_spec_text ──────────────────────────────────────────────────────
@@ -72,7 +73,7 @@ pub async fn lid_update_spec_text(
         edit::set_spec_text(repo, &spec_id, &text)
     })
     .await?;
-    write_result(action, registry, &input.project_root).await
+    write_result(action, None, registry, &input.project_root).await
 }
 
 // ── lid_add_spec ──────────────────────────────────────────────────────────────
@@ -109,13 +110,7 @@ pub async fn lid_add_spec(
         edit::add_spec_in(repo, &segment, &spec_id, &text, section.as_deref())
     })
     .await?;
-    let rediscover_error = registry.reload_error(Path::new(&input.project_root)).await;
-    let out = WriteResult {
-        action: added.action,
-        warning: added.warning,
-        rediscover_error,
-    };
-    serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    write_result(added.action, added.warning, registry, &input.project_root).await
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -148,13 +143,14 @@ where
 /// Reload the project after an edit and render the tool result.
 pub(crate) async fn write_result(
     action: String,
+    warning: Option<String>,
     registry: &RepoRegistry,
     project_root: &str,
 ) -> Result<String, ErrorData> {
     let rediscover_error = registry.reload_error(Path::new(project_root)).await;
     let out = WriteResult {
         action,
-        warning: None,
+        warning,
         rediscover_error,
     };
     serde_json::to_string_pretty(&out).map_err(|e| ErrorData::internal_error(e.to_string(), None))

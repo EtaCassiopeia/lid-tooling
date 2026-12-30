@@ -1528,3 +1528,54 @@ async fn init_does_not_write_through_a_dangling_agents_symlink() {
     );
     assert!(!dir.path().join("elsewhere.md").exists());
 }
+
+#[tokio::test]
+async fn editing_derived_blocks_is_written_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    make_repo(dir.path());
+    fs::write(
+        dir.path().join("docs/intent/auth/auth-design.md"),
+        "# auth\n\n## Relies on\n\n- a (`auth`; AUTH-001). Unpinned.\n",
+    )
+    .unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let registry = RepoRegistry::new();
+    let added = tools::write_segment::lid_add_segment(
+        &registry,
+        tools::write_segment::AddSegmentInput {
+            project_root: root.clone(),
+            segment_id: "billing".to_owned(),
+            status: "UNMAPPED".to_owned(),
+            detail: "billing/core.md".to_owned(),
+            blocks: vec!["auth".to_owned()],
+            children: vec![],
+            spec_prefix: None,
+            parent: None,
+        },
+    );
+    let added: serde_json::Value = serde_json::from_str(&added.await.unwrap()).unwrap();
+    let update = |status: Option<&str>, blocks: Option<Vec<String>>| {
+        tools::write_segment::lid_update_segment(
+            &registry,
+            tools::write_segment::UpdateSegmentInput {
+                project_root: root.clone(),
+                segment_id: "billing".to_owned(),
+                status: status.map(str::to_owned),
+                next: None,
+                drift: None,
+                blocks,
+                children: None,
+                parent: None,
+            },
+        )
+    };
+    let cleared: serde_json::Value =
+        serde_json::from_str(&update(None, Some(vec![])).await.unwrap()).unwrap();
+    for out in [&added, &cleared] {
+        let warning = out["warning"].as_str().unwrap();
+        assert!(warning.contains("derived from the `## Relies on`"), "{out}");
+    }
+    let status: serde_json::Value =
+        serde_json::from_str(&update(Some("MAPPED"), None).await.unwrap()).unwrap();
+    assert!(status.get("warning").is_none(), "{status}");
+}
