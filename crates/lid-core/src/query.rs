@@ -129,13 +129,14 @@ impl LidRepo {
 
     /// `path` relative to the root, whichever form it was stored or given in,
     /// with `.` and `..` resolved by name. A relative `path` is
-    /// root-relative, never cwd-relative. The file need not exist, and links
-    /// below the root keep their name, as the files loaded through them do.
+    /// root-relative, never cwd-relative. The file need not exist. Links
+    /// below the root keep their name, unless the project knows the file only
+    /// by its own place.
     /// An absolute path outside the root, or a relative one that climbs out
     /// of it, is returned unchanged.
     ///
     /// Reads the file system only for an absolute path that does not start
-    /// with the stored root.
+    /// with the stored root or climbs out of it.
     #[must_use]
     pub fn relative(&self, path: &Path) -> PathBuf {
         let rel = if path.is_absolute() {
@@ -163,9 +164,22 @@ impl LidRepo {
             })
             .and_then(below);
         match (named, real) {
-            (Some(named), Some(real)) if !same_but_for_case(&named, &real) => Some(named),
+            (Some(named), Some(real))
+                if !same_but_for_case(&named, &real)
+                    && (self.is_read(&named) || !self.is_read(&real)) =>
+            {
+                Some(named)
+            }
             (named, real) => real.or(named),
         }
+    }
+
+    /// Whether the root-relative `rel` is a file the project knows: one of
+    /// its documents, or a file with a citation. Documents are known by the
+    /// links that lead to them; the citation scan follows none.
+    fn is_read(&self, rel: &Path) -> bool {
+        let cited = |c: &SpecCitation| c.file.strip_prefix(&self.root).unwrap_or(&c.file) == rel;
+        self.is_loaded(rel) || self.citations.iter().any(cited)
     }
 
     /// `path` as every lidc and lid-mcp output gives it: relative to the

@@ -903,6 +903,7 @@ mod other_spellings {
             files(&root);
             symlink("../../shared/linked", root.join("docs/intent/linked")).unwrap();
             symlink("nowhere", root.join("src/dangling.rs")).unwrap();
+            symlink("src", root.join("app")).unwrap();
             let alias = outside.join("alias");
             symlink(&root, &alias).unwrap();
             let src = outside.join("src-link");
@@ -966,6 +967,16 @@ mod other_spellings {
             }
         }
 
+        /// The citation scan follows no links, so a source file is known by
+        /// its own place only.
+        #[test]
+        fn a_source_file_in_a_linked_folder_is_found_in_its_own_place() {
+            let l = linked();
+            let given = l.alias.join("app/a.rs");
+            assert_eq!(l.repo.relative(&given), Path::new("src/a.rs"));
+            assert_eq!(specs_of(&l.repo, given), ["LINKED-001", "TASK-001"]);
+        }
+
         #[test]
         fn dots_are_resolved_by_name_below_the_root() {
             let l = linked();
@@ -1009,10 +1020,9 @@ mod other_spellings {
         }
         let repo = LidRepo::discover(&root).unwrap();
         assert_eq!(specs_of(&repo, upper.join("SRC/A.rs")).len(), 2);
-        assert_eq!(
-            repo.relative(&upper.join("src/gone.rs")),
-            Path::new("src/gone.rs")
-        );
+        for gone in ["src/gone.rs", "SRC/gone.rs"] {
+            assert_eq!(repo.relative(&upper.join(gone)), Path::new("src/gone.rs"));
+        }
     }
 
     /// The canonical root starts with `\\?\`, which nobody types.
