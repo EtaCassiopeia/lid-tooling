@@ -283,8 +283,9 @@ fn read_test_file(root: &Path, path: &str) -> Result<String, Unread> {
     if !inside_root(root, &file) || !file.is_file() {
         return Err(Unread::NotInProject);
     }
-    std::fs::read(&file)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    // A binary file contains no test name.
+    crate::parse::source::read_source(&file)
+        .map(Option::unwrap_or_default)
         .map_err(|e| Unread::Failed(e.to_string()))
 }
 

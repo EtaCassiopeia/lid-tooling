@@ -422,6 +422,10 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   `settings.checks` leaves the `schema` check out.
 - The misplaced-ears warning for a spec line in the root high-level design now names where the requirement belongs
   instead of printing a literal `{node}` placeholder.
+- Citations in a source file that is text but not UTF-8, such as Latin-1, or UTF-16 with a byte-order mark, are read. The
+  file was skipped without a message, so a spec could be reported as uncited although a test cites it.
+- `schema` warns about a test file, a code file or a folder that cannot be read. Its citations were missing without a
+  message.
 - `lidc check --baseline` and `lid_check` no longer count the entries of checks that did not run (left out by
   `--only`/`checks`, or lost-links/proven-coverage without `--base`/`--results`) as resolved, so the "shrink it" hint
   no longer drops findings that return on the next full run.

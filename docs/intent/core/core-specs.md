@@ -80,6 +80,8 @@ prefix: CORE
 - [x] **CORE-065**: While the project fails to load, the editor server shall keep the load error in the check summary when a request comes from a file outside the project.
 - [x] **CORE-066**: When a request finds the project while a reload that started above it is running, the editor server shall keep the project loaded.
 - [x] **CORE-071**: When the editor server loads a project after a file was opened, it shall publish the findings of that open file, whether or not the project has other findings.
+- [x] **CORE-076**: When a source file is text but not valid UTF-8, the system shall read the citations in it.
+- [x] **CORE-077**: If a test file, a code file or a folder that the citation scan has to read cannot be read, then the system shall report a schema warning that names it.
 - [x] **CORE-072**: If a reload fails inside the editor server itself, then the editor server shall keep the findings of the last load, `staleness` included, when a file is opened, edited or closed.
 - [x] **CORE-074**: If computing `staleness` from the open buffers fails inside the editor server itself, then the editor server shall show the `staleness` findings of the last load.
 - [x] **CORE-033**: If settings.results in index.yaml names an absolute path or one with `..`, or settings.base is empty or starts with `-`, then the system shall ignore it and report it as a schema finding.

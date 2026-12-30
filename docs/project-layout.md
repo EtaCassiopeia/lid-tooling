@@ -501,7 +501,8 @@ Citations are found by walking the whole project with the same rules as ripgrep 
 - `.gitignore`, the global gitignore and `.git/info/exclude` apply only inside a git repository.
 - `.ignore` files apply anywhere, in or out of git.
 - Hidden files and directories (names starting with `.`, such as `.github/`) are never scanned.
-- Files that are not valid UTF-8 are skipped.
+- Text that is not UTF-8 is read too: UTF-16 when it starts with a byte-order mark, and otherwise with the bytes that are not UTF-8 replaced, so the ASCII of `@spec` and the IDs is found in Latin-1 and similar encodings. UTF-16 without the mark is not recognised. A binary file, one that is not valid UTF-8 and has a NUL byte, is skipped. Prefer UTF-8 for a test that [`staleness`](checks.md#staleness) watches: in another encoding a change from one non-ASCII character to another is not seen, and an editor that has the file open can report its spec as stale.
+- A test file, a code file or a folder that cannot be read is a [`schema`](checks.md#schema) warning. An ignored or hidden one is not.
 - A directory below the root that has its own `docs/arrows/index.yaml` is a separate LID project (a test fixture, for example) and is not scanned.
 
 ## Stamps

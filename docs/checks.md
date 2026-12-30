@@ -103,11 +103,13 @@ ignored; each is reported here (error) instead of stopping the load, as are a `s
 that cannot be used and a `segments:` map written in place of `arrows:`.
 A symlink with a visible name that leads outside the project or to a hidden path, and an
 arrow doc's `### HLD`, `### LLD` or `### EARS` reference that does, are not loaded; each is a warning here that
-names the link, or the reference as written, and never what it leads to.
+names the link, or the reference as written, and never what it leads to. A test file, a code file or a
+folder that the citation scan cannot read is a warning too, as the checks do not see the citations in it.
 
 **Fix:** correct the segment name, path, status or cluster, or add the missing segment. For a link or reference
 that was not loaded, copy the file into the project, or remove the link or reference; a reference's path is
-relative to the project root, not to the arrow doc.
+relative to the project root, not to the arrow doc. Make a file or folder that cannot be read readable, or list it
+in `.gitignore` or `.ignore`.
 
 #### Entries the loader repaired
 

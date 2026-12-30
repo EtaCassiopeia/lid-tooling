@@ -197,7 +197,8 @@ fn cited_tests(repo: &LidRepo) -> BTreeMap<&crate::model::SpecId, Vec<Cited>> {
         // joined by file.
         texts.entry(&c.file).or_insert_with(|| {
             let rel = c.file.strip_prefix(&repo.root).unwrap_or(&c.file);
-            std::fs::read_to_string(repo.root.join(rel)).unwrap_or_default()
+            let text = crate::parse::source::read_source(&repo.root.join(rel));
+            text.ok().flatten().unwrap_or_default()
         });
     }
     let lines: BTreeMap<&Path, Vec<&str>> = texts

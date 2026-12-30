@@ -40,7 +40,8 @@ impl Check for SchemaCheck {
     }
 }
 
-/// A warning for each artifact discovery refused to load. The message names
+/// A warning for each artifact discovery refused to load and each source file
+/// or folder it could not read. The message names
 /// only what the project holds (the link's project-relative path, or the
 /// reference as the arrow doc writes it), never the resolved target or its
 /// content.
@@ -69,6 +70,14 @@ fn skipped_findings(repo: &LidRepo) -> Vec<Finding> {
                      or remove the reference"
                         .to_owned(),
                 ),
+            ),
+            Skipped::Unreadable { path, kind } => warning_at(
+                format!(
+                    "`{}` cannot be read ({kind}), so no check sees the citations in it",
+                    rel(path)
+                ),
+                path,
+                Some("make it readable, or list it in `.gitignore` or `.ignore`".to_owned()),
             ),
         })
         .collect()

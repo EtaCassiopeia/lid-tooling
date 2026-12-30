@@ -498,10 +498,10 @@ impl FileCache<'_> {
         self.texts.entry(file.to_path_buf()).or_insert_with(|| {
             // A cited file that cannot be read hashes as empty, which
             // changes the hash: staleness then asks for a review.
-            buffers
-                .get(&root.join(file))
-                .cloned()
-                .unwrap_or_else(|| std::fs::read_to_string(root.join(file)).unwrap_or_default())
+            buffers.get(&root.join(file)).cloned().unwrap_or_else(|| {
+                let text = crate::parse::source::read_source(&root.join(file));
+                text.ok().flatten().unwrap_or_default()
+            })
         })
     }
 }
