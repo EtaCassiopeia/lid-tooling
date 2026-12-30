@@ -357,9 +357,6 @@ pub trait Check: Send + Sync {
 
 /// Resolve a raw `## References` bullet to a filesystem path.
 ///
-/// Shared by `references::ReferenceCoherenceCheck` and
-/// `orphans::OrphanCheck` so both consume bullets the same way.
-///
 /// The methodology's prose convention permits decorated bullets:
 ///
 /// * `docs/llds/auth.md`

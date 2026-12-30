@@ -15,7 +15,7 @@ use std::path::Path;
 use crate::LidRepo;
 use crate::model::ArrowDoc;
 
-use super::{Category, Check, CheckId, Finding, Location, Severity, resolve_arrow_ref};
+use super::{Category, Check, CheckId, Finding, Location, Severity};
 
 pub struct ReferenceCoherenceCheck;
 
@@ -74,20 +74,21 @@ fn check_category(
     bullets: &[String],
     findings: &mut Vec<Finding>,
 ) {
-    // An artifact reference discovery refuses is reported by `schema`;
-    // probing whether it exists would tell what is outside the project.
-    let loaded = matches!(category, "HLD" | "LLD" | "EARS");
+    // A refused reference is reported by `schema`; probing whether it exists
+    // would tell what is outside the project.
+    let refused = |raw: &str| match category {
+        "Tests" | "Code" => crate::parse::markdown::arrow_ref_path(raw)
+            .and_then(|listed| crate::repo::declaration_refusal(&repo.root, listed)),
+        _ => crate::repo::refusal(&repo.root, raw),
+    };
     for raw in bullets {
-        if loaded && crate::repo::refusal(&repo.root, raw).is_some() {
+        if refused(raw).is_some() {
             continue;
         }
-        let Some(resolved) = resolve_arrow_ref(repo, raw) else {
+        let Some(path) = crate::repo::listed_path(&repo.root, raw) else {
             continue;
         };
-        if !resolved.exists() {
-            // One outside the project is named as the arrow doc writes it.
-            let shown = crate::repo::listed_path(&repo.root, raw)
-                .map_or_else(|| raw.clone(), |path| display_relative(repo, &path));
+        if !path.exists() {
             findings.push(Finding {
                 related: Vec::new(),
                 check: CheckId::ReferenceCoherence,
@@ -103,7 +104,8 @@ fn check_category(
                 }),
                 spec: None,
                 remediation: Some(format!(
-                    "ensure `{shown}` exists or update its {category} entry under `## References`",
+                    "ensure `{}` exists or update its {category} entry under `## References`",
+                    display_relative(repo, &path),
                 )),
             });
         }
@@ -236,24 +238,17 @@ mod tests {
     }
 
     #[test]
-    fn the_remediation_names_a_file_from_the_root_or_as_written() {
-        for (raw, shown) in [
-            ("src/./gone.rs", "src/gone.rs"),
-            ("../sibling/gone.rs", "../sibling/gone.rs"),
-        ] {
-            let refs = ArrowReferences {
-                code: vec![raw.into()],
-                ..Default::default()
-            };
-            let (_dir, repo) = make_repo(&[], refs);
-            let findings = ReferenceCoherenceCheck.run(&repo);
-            assert_eq!(
-                findings[0].remediation.as_deref(),
-                Some(&*format!(
-                    "ensure `{shown}` exists or update its Code entry under `## References`"
-                ))
-            );
-        }
+    fn the_remediation_names_a_file_from_the_root() {
+        let refs = ArrowReferences {
+            code: vec!["src/./gone.rs".into()],
+            ..Default::default()
+        };
+        let (_dir, repo) = make_repo(&[], refs);
+        let findings = ReferenceCoherenceCheck.run(&repo);
+        assert_eq!(
+            findings[0].remediation.as_deref(),
+            Some("ensure `src/gone.rs` exists or update its Code entry under `## References`")
+        );
     }
 
     #[test]
