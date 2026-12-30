@@ -799,6 +799,33 @@ impl LidRepo {
         paths
     }
 
+    /// The other spec file that owns `id`, the next ID suggested for the file
+    /// at `path` whose frontmatter declares `declared`. `None` for a file with
+    /// an effective prefix, as its own IDs belong to it. Takes no
+    /// [`SpecFile`], so an editor can ask for a file that is unsaved.
+    #[must_use]
+    pub fn other_owner(
+        &self,
+        id: &crate::SpecId,
+        declared: Option<&str>,
+        path: &Path,
+    ) -> Option<&SpecFile> {
+        let effective = declared.is_some_and(|p| !p.trim().is_empty())
+            || path
+                .parent()
+                .is_some_and(|dir| self.design_prefix_in(dir).is_some())
+            || crate::spec_ids::path_prefix(&self.root, path).is_some();
+        if effective {
+            return None;
+        }
+        let same = |f: &&SpecFile| self.root.join(&f.path) == self.root.join(path);
+        let owners = self.spec_files_owning(id);
+        if owners.iter().any(same) {
+            return None;
+        }
+        owners.first().copied()
+    }
+
     /// The spec files whose effective prefix `P` owns `id`, i.e. `id`
     /// starts with `P-`. Only the longest matching prefix counts, so
     /// `AUTH-UI-001` belongs to an `AUTH-UI` file before an `AUTH` one.

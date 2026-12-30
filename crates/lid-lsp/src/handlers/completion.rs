@@ -237,6 +237,10 @@ fn next_id_item(
         );
         return None;
     };
+    if let Some(owner) = repo.other_owner(&id, declared.as_deref(), path) {
+        tracing::debug!(%id, owner = ?owner.path, "no next spec ID: it belongs to another file");
+        return None;
+    }
 
     let (new_text, format) = if snippet_support {
         (
@@ -962,6 +966,43 @@ ok
                 assert!(added.is_ok(), "{case}: {added:?}");
             }
         }
+    }
+
+    /// `lid_add_spec` refuses an ID that another file owns, so neither offers
+    /// one until the file declares its own prefix.
+    // @spec XS-030, CORE-073
+    #[test]
+    fn an_id_another_file_owns_is_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let ui = "docs/specs/auth-ui-specs.md";
+        for (rel, text) in [
+            (
+                "docs/arrows/index.yaml",
+                "schema_version: 1\narrows:\n  auth:\n    status: MAPPED\n    detail: auth.md\n  auth-ui:\n    status: MAPPED\n    detail: auth-ui.md\n",
+            ),
+            ("docs/arrows/auth.md", "# auth\n"),
+            ("docs/arrows/auth-ui.md", "# auth-ui\n"),
+            (
+                "docs/specs/auth-specs.md",
+                "---\nprefix: AUTH\n---\n\n- [ ] **AUTH-001**: a.\n",
+            ),
+            (ui, "# auth-ui\n\n"),
+        ] {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let repo = lid_core::lock::LockedRepo::open(dir.path()).unwrap();
+        assert_eq!(
+            repo.next_spec_id_for("auth-ui").unwrap_err().to_string(),
+            "the next ID for docs/specs/auth-ui-specs.md would be AUTH-UI-001, which belongs to \
+             docs/specs/auth-specs.md (prefix AUTH); declare a `prefix:` in docs/specs/auth-ui-specs.md"
+        );
+        let file_uri: String = Url::from_file_path(repo.root.join(ui)).unwrap().into();
+        assert!(next_id(&repo, &file_uri, "# auth-ui\n\n- [ ] **", true).is_none());
+        let declared = "---\nprefix: AUTH-UI\n---\n\n- [ ] **";
+        let offered = next_id(&repo, &file_uri, declared, true);
+        assert_eq!(offered.unwrap().label, "AUTH-UI-001");
     }
 
     #[test]

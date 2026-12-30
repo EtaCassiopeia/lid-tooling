@@ -1912,7 +1912,9 @@ mod tests {
     fn add_spec_undeclared_file_takes_prefix_from_its_ids() {
         let (_dir, repo) = fixture_repo();
         add_segment(&repo, &add("task")).unwrap();
-        let path = repo.root.join("docs/intent/task/task-specs.md");
+        // No folder of its own, so no prefix from its path.
+        std::fs::remove_dir_all(repo.root.join("docs/intent/task")).unwrap();
+        let path = repo.root.join("docs/intent/task-specs.md");
         let body = "# task specs\n\n- [ ] **TASK-001**: x.\n";
         std::fs::write(&path, body).unwrap();
         let repo = reload(&repo);
@@ -1924,6 +1926,14 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+
+        // The file's name is only a suggestion.
+        std::fs::write(&path, "# task specs\n").unwrap();
+        let added = add_spec(&reload(&repo), &seg("task"), &spec("ZED-001"), "y");
+        assert_eq!(
+            added.unwrap(),
+            "added spec ZED-001 to docs/intent/task-specs.md"
+        );
     }
 
     #[test]

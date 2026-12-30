@@ -437,7 +437,8 @@ of the upstream LID project. `PATCH` increments are tooling-only fixes.
   attribute, or an `@spec` inside a string, so edits there are now noticed; stamps recorded before this may report
   stale once and need a re-stamp.
 - `lidc next-id` and `lid_next_spec_id` answer for a schema 1 specs file, or one directly in `docs/intent/`, that declares
-  no prefix. They failed where completion offered an ID.
+  no prefix. They failed where completion offered an ID. In a folder no ID can be named after, such as `docs/intent/2fa/`,
+  they answer too, and `lid_add_spec` no longer refuses every ID.
 - `lidc impact` and `lid_impact` read relative paths as root-relative even when run from a subdirectory, and report a
   path that climbs out of the root as unmapped instead of mapping it to a file in the repo.
 - In schema_version 1 projects, `lidc impact` and `lid_impact` again map a `<segment>-specs.md` or

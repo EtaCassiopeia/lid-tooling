@@ -334,7 +334,7 @@ The file's effective prefix, the first choice for its next free ID, is the first
 2. the design doc's `prefix:`;
 3. the path-derived prefix, unless no ID can start with it: a folder named `2fa` is skipped.
 
-A file with none of these, such as one directly in `docs/intent/`, owns no IDs. Its next ID takes the prefix most of its IDs have (on a tie, that of the last one), else its file name without `-specs.md`, uppercased.
+A file with none of these, such as one directly in `docs/intent/`, owns no IDs. Its next ID takes the prefix most of its IDs have (on a tie, that of the last one), else its file name without `-specs.md`, uppercased. If that ID would belong to another file, completion offers none and `lidc next-id` and `lid_next_spec_id` fail: declare a `prefix:`.
 
 An ID belongs to the spec file whose effective prefix is the longest one it starts with, followed by `-`: `AUTH-UI-001` belongs to an `AUTH-UI` file before an `AUTH` one, and `AUTHZ-001` to neither. `spec-id-format` warns when an ID is defined in a file it does not belong to, and the editor's quick fix for an undefined citation adds the ID to the file it belongs to.
 
