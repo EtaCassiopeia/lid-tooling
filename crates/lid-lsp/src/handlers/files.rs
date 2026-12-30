@@ -42,6 +42,15 @@ pub(crate) fn under_root(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(root.join(path.strip_prefix(top).ok()?))
 }
 
+/// The order in which buffers opened as `path` stand for one file, the
+/// lowest first: a path the project loaded, then one that is not a link.
+pub(crate) fn buffer_rank(repo: &LidRepo, path: &Path) -> (bool, bool) {
+    // Source files are not loaded documents, and are scanned under their real
+    // path only.
+    let is_link = under_root(&repo.root, path).is_none_or(|p| p != resolved(path));
+    (repo.loaded_path(path).is_none(), is_link)
+}
+
 /// The client's workspace root.
 #[derive(Debug)]
 pub(crate) struct ClientRoot {
@@ -101,14 +110,7 @@ impl<'a> ProjectFiles<'a> {
                 }
                 let path = uri.to_file_path().ok()?;
                 let real = resolved(&path);
-                // Source files are not loaded documents, and are scanned under
-                // their real path only.
-                let is_link = under_root(&repo.root, &path).is_none_or(|p| p != real);
-                let rank = (
-                    request != Some(&uri),
-                    repo.loaded_path(&path).is_none(),
-                    is_link,
-                );
+                let rank = (request != Some(&uri), buffer_rank(repo, &path));
                 Some((rank, uri, real, Arc::clone(&doc.text)))
             })
             .collect();

@@ -15,6 +15,10 @@
    a buffer change in `a` computes it again (refresh_live), and one in `b`
    uses the stored one.
 
+   A file has one URI here. That its findings move with the URI it is open by
+   is checked by the tests of server.rs (shown_uris): what is shown where is
+   read and written under publish_lock only.
+
    A section under publish_lock is more than one step, because the document
    store is not under that lock: an edit can arrive between two reads.
 

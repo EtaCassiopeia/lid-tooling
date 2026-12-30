@@ -41,7 +41,7 @@
 //! `load` error replaces the findings, as in `lidc check`; the per-buffer
 //! producers keep using the last good snapshot.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
@@ -368,13 +368,17 @@ fn project_path(repo: Option<&LidRepo>, uri: &Url) -> Option<PathBuf> {
 
 /// The path under which `map` holds the findings about the file behind `uri`.
 /// Without a project there is no [`LidRepo::loaded_path`] to ask, but a failed
-/// load of `root` stored its error under a path that may be a symlink's.
+/// load of `root` stored its error under a path that may be a symlink's. An
+/// old revision (`git:`) is not the file, and has none.
 fn finding_path(
     repo: Option<&LidRepo>,
     root: Option<&Path>,
     map: &WorkspaceMap,
     uri: &Url,
 ) -> Option<PathBuf> {
+    if uri.scheme() != "file" {
+        return None;
+    }
     if repo.is_none()
         && let Some(root) = root
         && let Ok(path) = uri.to_file_path()
@@ -398,6 +402,39 @@ fn affects_staleness(repo: &LidRepo, path: &Path) -> bool {
             == lid_core::model::CitationKind::Test
 }
 
+/// The open buffers of `docs` by the path of their file. A file open under
+/// several URIs has one that counts: a changed one before one that is as on
+/// disk, then as [`ProjectFiles`] chooses, so that it does not depend on the
+/// order of `docs`. An old revision (`git:`) is not the file. Reads the file
+/// system.
+fn buffers_by_path(repo: &LidRepo, docs: &[Arc<Document>]) -> lid_core::stamp::Buffers {
+    let mut open: BTreeMap<PathBuf, Vec<(Url, &Document)>> = BTreeMap::new();
+    for doc in docs {
+        if let Ok(uri) = Url::parse(&doc.uri)
+            && uri.scheme() == "file"
+            && let Some(path) = project_path(Some(repo), &uri)
+        {
+            open.entry(path).or_default().push((uri, doc));
+        }
+    }
+    open.into_iter()
+        .filter_map(|(path, mut docs)| {
+            if docs.len() > 1 {
+                // Without a file on disk no buffer is as on disk.
+                let saved = std::fs::read_to_string(&path).ok();
+                docs.sort_by_cached_key(|(uri, doc)| {
+                    let unchanged = saved.as_ref() == Some(&*doc.text);
+                    let rank = (uri.to_file_path().ok())
+                        .map(|path| handlers::files::buffer_rank(repo, &path));
+                    (unchanged, rank, uri.clone())
+                });
+            }
+            let (_, doc) = docs.first()?;
+            Some((path, doc.text.as_str().to_owned()))
+        })
+        .collect()
+}
+
 /// The `staleness` diagnostics of `repo` with every open buffer of `store`
 /// read in place of its file, as the last load's would be: none when the
 /// project's settings leave the check out, less what the baseline records.
@@ -406,14 +443,7 @@ fn live_staleness(repo: &LidRepo, docs: &[Arc<Document>]) -> WorkspaceMap {
     if !lid_core::settings::runs_by_default(repo, CheckId::Staleness) {
         return WorkspaceMap::new();
     }
-    let buffers: lid_core::stamp::Buffers = docs
-        .iter()
-        .filter_map(|doc| {
-            let path = project_path(Some(repo), &Url::parse(&doc.uri).ok()?)?;
-            Some((path, doc.text.as_str().to_owned()))
-        })
-        .collect();
-    let mut findings = lid_core::stamp::staleness_with(repo, &buffers);
+    let mut findings = lid_core::stamp::staleness_with(repo, &buffers_by_path(repo, docs));
     if let Some(path) = repo.settings().baseline {
         // As in `load`: a baseline that cannot be read hides nothing. Debug
         // level, as this runs on every edit; the load warns once.
@@ -767,6 +797,9 @@ pub struct State {
     last_summary: Mutex<Option<CheckSummaryParams>>,
     /// The full check suite's diagnostics from the last load, by file.
     workspace_diags: RwLock<WorkspaceMap>,
+    /// The URIs whose last publish had diagnostics. Only
+    /// [`State::publish`] writes it, under `publish_lock`.
+    shown: Mutex<BTreeSet<Url>>,
     /// The `staleness` diagnostics computed from the open buffers, which
     /// replace the last load's: a stamped spec or its test block edited and
     /// not yet saved shows as stale, and undoing the edit clears it.
@@ -867,6 +900,7 @@ impl State {
             semantic_tokens_refresh: AtomicBool::new(false),
             check_summary: AtomicBool::new(false),
             last_summary: Mutex::new(None),
+            shown: Mutex::new(BTreeSet::new()),
             live_staleness: RwLock::new(WorkspaceMap::new()),
             workspace_diags: RwLock::new(WorkspaceMap::new()),
             reload_gen: AtomicU64::new(0),
@@ -1360,9 +1394,47 @@ impl State {
                 *related = spelled;
             }
         }
+        // A canceled request can stop here at each await: `shown` may then
+        // name a URI too many, which costs an empty publish, but never one
+        // too few.
+        let empty = diagnostics.is_empty();
+        if !empty {
+            self.shown.lock().await.insert(uri.clone());
+        }
         self.client
-            .publish_diagnostics(uri, diagnostics, version)
+            .publish_diagnostics(uri.clone(), diagnostics, version)
             .await;
+        if empty {
+            self.shown.lock().await.remove(&uri);
+        }
+    }
+
+    /// Take the diagnostics shown under `uri` away, if there are any. When
+    /// they move to another URI this goes before the publish there: editors
+    /// take URIs that differ only in escaping as one, and would drop what was
+    /// just published.
+    async fn clear(&self, uri: &Url) {
+        let shown = self.shown.lock().await.contains(uri);
+        if shown {
+            self.publish(uri.clone(), Vec::new(), None).await;
+        }
+    }
+
+    /// The documents in which the file with the findings of `path` in `map`
+    /// is open, by URI.
+    fn open_at(
+        &self,
+        repo: Option<&LidRepo>,
+        map: &WorkspaceMap,
+        path: &Path,
+    ) -> Vec<(Url, Arc<Document>)> {
+        let root = self.repo_root.get().map(PathBuf::as_path);
+        let mut open: Vec<_> = (self.store.snapshot_all().into_iter())
+            .filter_map(|doc| Some((Url::parse(&doc.uri).ok()?, doc)))
+            .filter(|(uri, _)| finding_path(repo, root, map, uri).as_deref() == Some(path))
+            .collect();
+        open.sort_by(|(a, _), (b, _)| a.cmp(b));
+        open
     }
 
     /// The stored workspace diagnostics for the file at `path`.
@@ -1393,9 +1465,11 @@ impl State {
             return;
         };
         let buffer = buffer_diagnostics_async(&repo, &uri, &doc.text).await;
-        let path = project_path(Some(&repo), &uri);
+        let path = (uri.scheme() == "file")
+            .then(|| project_path(Some(&repo), &uri))
+            .flatten();
         let live = if path.as_deref().is_some_and(|p| affects_staleness(&repo, p)) {
-            self.refresh_live(&repo, path.as_deref()).await
+            self.refresh_live(&repo, Some(&uri)).await
         } else {
             self.live_staleness.read().await.clone()
         };
@@ -1403,24 +1477,31 @@ impl State {
             Some(p) => with_live(&self.workspace_entries(p).await, live.get(p)),
             None => Vec::new(),
         };
+        // The file was closed until now, or is open under another URI too.
+        if let Some(closed) = path.as_deref().and_then(|p| self.client_uri(p))
+            && closed != uri
+            && self.store.get(closed.as_str()).is_none()
+        {
+            self.clear(&closed).await;
+        }
         self.publish(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
             .await;
     }
 
     /// Recompute the live staleness from the open buffers and republish
-    /// every file but `skip` whose live staleness changed: an edit in one
-    /// file can make a stamped spec in another stale, or fresh again. The
-    /// caller holds `publish_lock`.
-    async fn refresh_live(&self, repo: &Arc<LidRepo>, skip: Option<&Path>) -> WorkspaceMap {
+    /// every file whose live staleness changed, but not under `skip`, which
+    /// the caller publishes: an edit in one file can make a stamped spec in
+    /// another stale, or fresh again. The caller holds `publish_lock`.
+    async fn refresh_live(&self, repo: &Arc<LidRepo>, skip: Option<&Url>) -> WorkspaceMap {
         let live = self.current_live(repo).await;
         let old = std::mem::replace(&mut *self.live_staleness.write().await, live.clone());
         let changed: BTreeSet<&PathBuf> = old
             .keys()
             .chain(live.keys())
-            .filter(|p| old.get(*p) != live.get(*p) && Some(p.as_path()) != skip)
+            .filter(|p| old.get(*p) != live.get(*p))
             .collect();
         for p in changed {
-            self.publish_path(repo, p, live.get(p)).await;
+            self.publish_path(repo, p, live.get(p), skip).await;
         }
         live
     }
@@ -1448,53 +1529,50 @@ impl State {
     }
 
     /// Publish the file at `path` with its stored workspace diagnostics, its
-    /// `live` staleness and, when it is open, its buffer diagnostics.
+    /// `live` staleness and, when it is open, its buffer diagnostics: under
+    /// each URI it is open by, else under that of the closed file, but not
+    /// under `skip`.
     async fn publish_path(
         &self,
         repo: &Arc<LidRepo>,
         path: &Path,
         live: Option<&Vec<WorkspaceDiagnostic>>,
+        skip: Option<&Url>,
     ) {
-        let Some(uri) = self.client_uri(path) else {
-            return;
-        };
         let stored = self.workspace_entries(path).await;
         let workspace = with_live(&stored, live);
-        let open = self.store.snapshot_all().into_iter().find(|d| {
-            Url::parse(&d.uri)
-                .ok()
-                .as_ref()
-                .and_then(|uri| project_path(Some(repo), uri))
-                .as_deref()
-                == Some(path)
-        });
-        match open {
-            Some(doc) => {
-                let uri = Url::parse(&doc.uri).unwrap_or(uri);
-                let buffer = buffer_diagnostics_async(repo, &uri, &doc.text).await;
-                self.publish(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
-                    .await;
+        let open = self.open_at(Some(repo), &*self.workspace_diags.read().await, path);
+        if open.is_empty()
+            && let Some(uri) = self.client_uri(path)
+            && Some(&uri) != skip
+        {
+            self.publish(uri, wsd::merge(&workspace, None), None).await;
+        }
+        for (uri, doc) in open {
+            if Some(&uri) == skip {
+                continue;
             }
-            None => {
-                self.publish(uri, wsd::merge(&workspace, None), None).await;
-            }
+            let buffer = buffer_diagnostics_async(repo, &uri, &doc.text).await;
+            self.publish(uri, wsd::merge(&workspace, Some(buffer)), Some(doc.version))
+                .await;
         }
     }
 
     /// Store `map` as the workspace diagnostics and publish every file
-    /// whose diagnostics may have changed: each file in the old or new map,
-    /// and each open buffer (whose buffer diagnostics follow the repo). With
-    /// `only_if_changed`, nothing is published when `map` is the stored one.
-    /// Then send `summary` as `lid/checkSummary`, after the diagnostics.
-    /// The caller holds `publish_lock`, so a publish is ordered with the
-    /// generation check and the store that produced it.
+    /// whose diagnostics may have changed: each open buffer (whose buffer
+    /// diagnostics follow the repo), each closed file with findings, and each
+    /// URI that shows some and no longer has any. With `only_if_changed`,
+    /// nothing is published when `map` is the stored one. Then send `summary`
+    /// as `lid/checkSummary`, after the diagnostics. The caller holds
+    /// `publish_lock`, so a publish is ordered with the generation check and
+    /// the store that produced it.
     async fn publish_workspace_locked(
         &self,
         map: WorkspaceMap,
         only_if_changed: bool,
         summary: CheckSummaryParams,
     ) {
-        let old = {
+        {
             let mut stored = self.workspace_diags.write().await;
             if only_if_changed && *stored == map {
                 drop(stored);
@@ -1503,49 +1581,53 @@ impl State {
                 self.send_summary(summary).await;
                 return;
             }
-            std::mem::replace(&mut *stored, map.clone())
-        };
+            stored.clone_from(&map);
+        }
         let repo = self.repo.read().await.clone();
         let live = match repo.as_ref() {
             Some(r) => self.current_live(r).await,
             None => WorkspaceMap::new(),
         };
-        let old_live = std::mem::replace(&mut *self.live_staleness.write().await, live.clone());
-        let mut published = BTreeSet::new();
-        for doc in self.store.snapshot_all() {
-            let Ok(uri) = Url::parse(&doc.uri) else {
-                continue;
-            };
-            let root = self.repo_root.get().map(PathBuf::as_path);
-            let path = finding_path(repo.as_deref(), root, &map, &uri);
-            let workspace = with_live(
-                path.as_ref()
-                    .and_then(|p| map.get(p))
-                    .map_or(&[][..], Vec::as_slice),
-                path.as_ref().and_then(|p| live.get(p)),
-            );
+        self.live_staleness.write().await.clone_from(&live);
+        let entries = |path: &PathBuf| {
+            with_live(map.get(path).map_or(&[][..], Vec::as_slice), live.get(path))
+        };
+
+        let root = self.repo_root.get().map(PathBuf::as_path);
+        let open: Vec<(Url, Arc<Document>, Option<PathBuf>)> = (self.store.snapshot_all())
+            .into_iter()
+            .filter_map(|doc| {
+                let uri = Url::parse(&doc.uri).ok()?;
+                let path = finding_path(repo.as_deref(), root, &map, &uri);
+                Some((uri, doc, path))
+            })
+            .collect();
+        let open_paths: BTreeSet<&PathBuf> =
+            open.iter().filter_map(|(.., path)| path.as_ref()).collect();
+        let closed: BTreeMap<Url, &PathBuf> = (map.keys().chain(live.keys()))
+            .filter(|path| !open_paths.contains(path))
+            .filter_map(|path| Some((self.client_uri(path)?, path)))
+            .collect();
+
+        // First, as `clear` says.
+        let shown = self.shown.lock().await.clone();
+        for uri in &shown {
+            if !closed.contains_key(uri) && !open.iter().any(|(open, ..)| open == uri) {
+                self.clear(uri).await;
+            }
+        }
+        for (uri, doc, path) in open {
+            let workspace = path.as_ref().map_or_else(Vec::new, entries);
             let buffer = match repo.as_ref() {
                 Some(r) => Some(buffer_diagnostics_async(r, &uri, &doc.text).await),
                 None => None,
             };
             self.publish(uri, wsd::merge(&workspace, buffer), Some(doc.version))
                 .await;
-            published.extend(path);
         }
-        for path in old
-            .keys()
-            .chain(map.keys())
-            .chain(old_live.keys())
-            .chain(live.keys())
-        {
-            if !published.insert(path.clone()) {
-                continue;
-            }
-            let Some(uri) = self.client_uri(path) else {
-                continue;
-            };
-            let workspace = with_live(map.get(path).map_or(&[][..], Vec::as_slice), live.get(path));
-            self.publish(uri, wsd::merge(&workspace, None), None).await;
+        for (uri, path) in closed {
+            self.publish(uri, wsd::merge(&entries(path), None), None)
+                .await;
         }
         self.send_summary(summary).await;
     }
@@ -1853,25 +1935,39 @@ impl LanguageServer for LidServer {
         tracing::debug!(uri = %uri, "did_close");
         self.update_document(&uri, None).await;
         // Back to the saved file's workspace findings, the buffer-owned
-        // checks included.
+        // checks included, under the URI of the closed file.
         let _publishing = self.publish_lock.lock().await;
         let repo = self.repo.read().await.clone();
         let root = self.repo_root.get().map(PathBuf::as_path);
-        let path = finding_path(
-            repo.as_deref(),
-            root,
-            &*self.workspace_diags.read().await,
-            &uri,
-        );
+        let (path, still_open) = {
+            let stored = self.workspace_diags.read().await;
+            let path = finding_path(repo.as_deref(), root, &stored, &uri);
+            let still_open = (path.as_ref())
+                .is_some_and(|p| !self.open_at(repo.as_deref(), &stored, p).is_empty());
+            (path, still_open)
+        };
+        // None while another document has the file open: it shows them.
+        let target = (path.as_ref())
+            .filter(|_| !still_open)
+            .and_then(|p| self.client_uri(p));
+        // Even when it shows nothing: a client may wait for it.
+        if target.as_ref() != Some(&uri) {
+            self.publish(uri.clone(), Vec::new(), None).await;
+        }
         let live = match &repo {
-            Some(r) => self.refresh_live(r, path.as_deref()).await,
+            Some(r) => self.refresh_live(r, target.as_ref()).await,
             None => WorkspaceMap::new(),
         };
-        let workspace = match &path {
-            Some(p) => with_live(&self.workspace_entries(p).await, live.get(p)),
-            None => Vec::new(),
+        let (Some(path), Some(target)) = (path, target) else {
+            return;
         };
-        self.publish(uri, wsd::merge(&workspace, None), None).await;
+        let workspace = with_live(&self.workspace_entries(&path).await, live.get(&path));
+        let diagnostics = wsd::merge(&workspace, None);
+        if target == uri || !diagnostics.is_empty() {
+            self.publish(target, diagnostics, None).await;
+        } else {
+            self.clear(&target).await;
+        }
     }
 
     /// On save: reload the repo from disk (debounced) so changes to spec
@@ -4889,6 +4985,381 @@ mod tests {
             .inner()
             .did_close(DidCloseTextDocumentParams { text_document })
             .await;
+    }
+
+    /// Which URIs show the findings of a file.
+    #[cfg(unix)]
+    mod shown_uris {
+        use super::*;
+
+        const TWICE: &str = "# auth\n\n- [ ] **AUTH-001**: The system shall log in.\n\
+                             - [ ] **AUTH-001**: The system shall log in.\n";
+        const ONCE: &str = "# auth\n\n- [ ] **AUTH-001**: The system shall log in.\n";
+        const SPECS: &str = "docs/intent/auth/auth-specs.md";
+
+        /// The URI and the codes of each `publishDiagnostics`, in order.
+        type Publishes = Vec<(Url, Vec<String>)>;
+
+        /// A client whose workspace root is spelled `spelled`, and what
+        /// it was sent.
+        struct Client {
+            service: tower_lsp::LspService<LidServer>,
+            state: Arc<State>,
+            sent: Arc<StdMutex<Publishes>>,
+        }
+
+        impl Client {
+            async fn start(spelled: &Path) -> Self {
+                use futures::StreamExt;
+                use tower::Service;
+
+                let (mut service, mut socket) = tower_lsp::LspService::new(LidServer::new);
+                let state = Arc::clone(&service.inner().state);
+                let sent = Arc::new(StdMutex::new(Vec::new()));
+                tokio::spawn({
+                    let sent = Arc::clone(&sent);
+                    async move {
+                        while let Some(message) = socket.next().await {
+                            if message.method() != "textDocument/publishDiagnostics" {
+                                continue;
+                            }
+                            let params = message.params().unwrap();
+                            let codes = params["diagnostics"].as_array().unwrap().iter();
+                            sent.lock().unwrap().push((
+                                Url::parse(params["uri"].as_str().unwrap()).unwrap(),
+                                codes
+                                    .map(|d| d["code"].as_str().unwrap_or_default().to_owned())
+                                    .collect(),
+                            ));
+                        }
+                    }
+                });
+                std::future::poll_fn(|cx| service.poll_ready(cx))
+                    .await
+                    .unwrap();
+                let root = Url::from_file_path(spelled).unwrap();
+                let initialize = tower_lsp::jsonrpc::Request::build("initialize")
+                    .params(serde_json::json!({ "capabilities": {}, "rootUri": root }))
+                    .id(1)
+                    .finish();
+                service.call(initialize).await.unwrap();
+                let found = state.discover_and_store(spelled.to_path_buf()).await;
+                assert!(found.is_some());
+                Self {
+                    service,
+                    state,
+                    sent,
+                }
+            }
+
+            /// Open or change the document `uri`.
+            async fn edit(&self, uri: &Url, text: &str) {
+                let _ = (self.state.store).upsert(uri.as_str(), text.to_owned(), 1);
+                self.state.publish_diagnostics_for(uri.clone()).await;
+            }
+
+            async fn close(&self, uri: &Url) {
+                close(&self.service, uri.clone()).await;
+            }
+
+            async fn reload(&self) {
+                let generation = self.state.reload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                assert_eq!(self.state.reload_now(generation).await, Reload::Applied);
+            }
+
+            async fn sent(&self) -> Publishes {
+                Harness::settle().await;
+                self.sent.lock().unwrap().clone()
+            }
+
+            /// The URIs whose last publish has the finding `code`.
+            async fn showing(&self, code: &str) -> Vec<Url> {
+                let last: BTreeMap<Url, Vec<String>> = self.sent().await.into_iter().collect();
+                last.into_iter()
+                    .filter(|(_, codes)| codes.iter().any(|c| c == code))
+                    .map(|(uri, _)| uri)
+                    .collect()
+            }
+
+            /// As [`Self::showing`], for a client that takes URIs that differ
+            /// only in escaping as one.
+            async fn showing_decoded(&self, code: &str) -> Vec<PathBuf> {
+                let last: BTreeMap<PathBuf, Vec<String>> = (self.sent().await.into_iter())
+                    .map(|(uri, codes)| (uri.to_file_path().unwrap(), codes))
+                    .collect();
+                last.into_iter()
+                    .filter(|(_, codes)| codes.iter().any(|c| c == code))
+                    .map(|(path, _)| path)
+                    .collect()
+            }
+        }
+
+        /// A project whose spec file is `text`, and a link to its root.
+        fn linked_project(text: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+            let (dir, root) = stamped_project();
+            std::fs::write(root.join(SPECS), text).unwrap();
+            let link = root.join("link-to-the-root");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            (dir, root, link)
+        }
+
+        fn uri(root: &Path, file: &str) -> Url {
+            Url::from_file_path(root.join(file)).unwrap()
+        }
+
+        const FORMAT: &str = "spec-id-format";
+
+        // @spec XS-029
+        #[tokio::test]
+        async fn a_file_opened_by_another_path_shows_its_findings_there_until_it_is_closed() {
+            let (_dir, root, link) = linked_project(TWICE);
+            let (closed, open) = (uri(&link, SPECS), uri(&root, SPECS));
+            let c = Client::start(&link).await;
+            assert_eq!(
+                c.showing(FORMAT).await,
+                std::slice::from_ref(&closed),
+                "at the start"
+            );
+            c.edit(&open, TWICE).await;
+            assert_eq!(c.showing(FORMAT).await, std::slice::from_ref(&open), "open");
+            c.reload().await;
+            assert_eq!(
+                c.showing(FORMAT).await,
+                std::slice::from_ref(&open),
+                "reloaded"
+            );
+            c.close(&open).await;
+            assert_eq!(c.showing(FORMAT).await, [closed], "closed");
+        }
+
+        // @spec XS-029
+        #[tokio::test]
+        async fn a_finding_corrected_in_a_file_opened_by_another_path_is_gone() {
+            let (_dir, root, link) = linked_project(TWICE);
+            let open = uri(&root, SPECS);
+            let c = Client::start(&link).await;
+            c.edit(&open, TWICE).await;
+            c.edit(&open, ONCE).await;
+            std::fs::write(root.join(SPECS), ONCE).unwrap();
+            c.reload().await;
+            assert!(c.showing(FORMAT).await.is_empty(), "saved");
+            c.close(&open).await;
+            assert!(c.showing(FORMAT).await.is_empty(), "closed");
+        }
+
+        // @spec XS-029
+        #[tokio::test]
+        async fn a_file_open_under_two_uris_shows_its_findings_under_both() {
+            let (_dir, root, link) = linked_project(TWICE);
+            let uris = [uri(&link, SPECS), uri(&root, SPECS)];
+            for (first, other) in [(0, 1), (1, 0)] {
+                let c = Client::start(&link).await;
+                for uri in &uris {
+                    c.edit(uri, TWICE).await;
+                }
+                assert_eq!(c.showing(FORMAT).await.len(), 2);
+                c.reload().await;
+                assert_eq!(c.showing(FORMAT).await.len(), 2, "reloaded");
+                c.close(&uris[first]).await;
+                assert_eq!(c.showing(FORMAT).await, [uris[other].clone()]);
+                c.close(&uris[other]).await;
+                assert_eq!(c.showing(FORMAT).await, [uris[0].clone()]);
+            }
+        }
+
+        /// A project whose root has an `@`, which a client may escape.
+        fn escaped_project() -> (tempfile::TempDir, PathBuf) {
+            let (dir, project) = stamped_project();
+            std::fs::write(project.join(SPECS), TWICE).unwrap();
+            let root = project.join("li@nk");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::rename(project.join("docs"), root.join("docs")).unwrap();
+            (dir, root)
+        }
+
+        fn escaped(uri: &Url) -> Url {
+            Url::parse(&uri.as_str().replace("li@nk", "li%40nk")).unwrap()
+        }
+
+        /// A client may take the two URIs as one, so the one that is left is
+        /// cleared before the findings are published under the other.
+        // @spec XS-029
+        #[tokio::test]
+        async fn uris_that_differ_only_in_escaping_show_a_finding_once() {
+            let (_dir, root) = escaped_project();
+            let closed = uri(&root, SPECS);
+            let open = escaped(&closed);
+            assert_ne!(open, closed);
+            let path = root.join(SPECS);
+            let c = Client::start(&root).await;
+            assert_eq!(
+                c.showing(FORMAT).await,
+                std::slice::from_ref(&closed),
+                "at the start"
+            );
+            c.edit(&open, TWICE).await;
+            assert_eq!(c.showing(FORMAT).await, std::slice::from_ref(&open), "open");
+            assert_eq!(
+                c.showing_decoded(FORMAT).await,
+                std::slice::from_ref(&path),
+                "open"
+            );
+            c.reload().await;
+            assert_eq!(
+                c.showing(FORMAT).await,
+                std::slice::from_ref(&open),
+                "reloaded"
+            );
+            assert_eq!(
+                c.showing_decoded(FORMAT).await,
+                std::slice::from_ref(&path),
+                "reloaded"
+            );
+            c.close(&open).await;
+            assert_eq!(c.showing(FORMAT).await, [closed], "closed");
+            assert_eq!(c.showing_decoded(FORMAT).await, [path], "closed");
+        }
+
+        /// The document is in the store, and a reload comes before its publish.
+        // @spec XS-029
+        #[tokio::test]
+        async fn a_reload_clears_the_uri_a_finding_leaves_first() {
+            let (_dir, root) = escaped_project();
+            let open = escaped(&uri(&root, SPECS));
+            let c = Client::start(&root).await;
+            let _ = (c.state.store).upsert(open.as_str(), TWICE.to_owned(), 1);
+            c.reload().await;
+            assert_eq!(c.showing(FORMAT).await, [open]);
+            assert_eq!(c.showing_decoded(FORMAT).await, [root.join(SPECS)]);
+        }
+
+        /// The text of the spec file that `stamped_project` stamps.
+        const STAMPED: &str = "# auth\n\n- [x] **AUTH-001**: The system shall log in.\n";
+        const CHANGED: &str = "# auth\n\n- [x] **AUTH-001**: The system shall log out.\n";
+
+        // @spec XS-032
+        #[tokio::test]
+        async fn an_edit_under_either_uri_shows_staleness_under_both() {
+            let (_dir, root, link) = linked_project(STAMPED);
+            let uris = [uri(&link, SPECS), uri(&root, SPECS)];
+            let c = Client::start(&link).await;
+            for uri in &uris {
+                c.edit(uri, STAMPED).await;
+            }
+            for uri in &uris {
+                c.edit(uri, CHANGED).await;
+                assert_eq!(c.showing("staleness").await.len(), 2, "edited {uri}");
+                c.edit(uri, STAMPED).await;
+                assert_eq!(c.showing("staleness").await, [], "undone {uri}");
+            }
+        }
+
+        // @spec XS-032
+        #[tokio::test]
+        async fn a_change_in_the_test_shows_staleness_under_both_uris_of_the_spec_file() {
+            let (_dir, root, link) = linked_project(STAMPED);
+            let c = Client::start(&link).await;
+            for root in [&link, &root] {
+                c.edit(&uri(root, SPECS), STAMPED).await;
+            }
+            let test = uri(&link, "tests/a.rs");
+            c.edit(&test, &STAMPED_TEST.replace("true", "false")).await;
+            assert_eq!(c.showing("staleness").await.len(), 2, "edited");
+            c.close(&test).await;
+            assert_eq!(c.showing("staleness").await, [], "closed");
+        }
+
+        // @spec XS-032
+        #[tokio::test]
+        async fn closing_the_changed_document_clears_the_warning_under_the_other_uri() {
+            let (_dir, root, link) = linked_project(STAMPED);
+            let uris = [uri(&link, SPECS), uri(&root, SPECS)];
+            for (changed, other) in [(0, 1), (1, 0)] {
+                let c = Client::start(&link).await;
+                c.edit(&uris[other], STAMPED).await;
+                c.edit(&uris[changed], CHANGED).await;
+                assert_eq!(c.showing("staleness").await.len(), 2);
+                c.close(&uris[changed]).await;
+                assert_eq!(c.showing("staleness").await, []);
+            }
+        }
+
+        /// The text that counts for the spec file open as `docs`, whatever
+        /// their order.
+        fn counting_text(repo: &LidRepo, docs: &[(&Url, &str)]) -> Option<String> {
+            let store = DocStore::new();
+            for (uri, text) in docs {
+                let _ = store.upsert(uri.as_str(), (*text).to_owned(), 1);
+            }
+            let mut docs = store.snapshot_all();
+            let one = buffers_by_path(repo, &docs);
+            docs.reverse();
+            assert_eq!(buffers_by_path(repo, &docs), one);
+            one.get(&repo.root.join(SPECS)).cloned()
+        }
+
+        // @spec XS-032
+        #[test]
+        fn one_buffer_of_a_file_open_under_two_uris_counts() {
+            let (_dir, root, link) = linked_project(STAMPED);
+            let repo = LidRepo::discover(&root).unwrap();
+            let (first, second) = (uri(&root, SPECS), uri(&link, SPECS));
+            assert!(first < second);
+            let text = |docs: &[(&Url, &str)]| counting_text(&repo, docs);
+            let both = [(&first, "a"), (&second, "b")];
+            assert_eq!(text(&both).as_deref(), Some("a"), "both changed");
+            let one = [(&first, STAMPED), (&second, "b")];
+            assert_eq!(text(&one).as_deref(), Some("b"), "one changed");
+            let old = Url::parse(&first.as_str().replace("file:", "git:")).unwrap();
+            assert_eq!(text(&[(&old, "old")]), None, "an old revision");
+            assert_eq!(
+                text(&[(&old, "old"), (&second, STAMPED)]).as_deref(),
+                Some(STAMPED)
+            );
+            std::fs::remove_file(root.join(SPECS)).unwrap();
+            assert_eq!(text(&both).as_deref(), Some("a"), "not on disk");
+            let one = [(&first, STAMPED), (&second, "b")];
+            assert_eq!(text(&one).as_deref(), Some(STAMPED), "not on disk");
+        }
+
+        #[tokio::test]
+        async fn an_edit_sends_one_publish_when_the_other_uri_shows_nothing() {
+            let (_dir, root, link) = linked_project(ONCE);
+            let open = uri(&root, SPECS);
+            let c = Client::start(&link).await;
+            c.edit(&open, ONCE).await;
+            let before = c.sent().await.len();
+            c.edit(&open, TWICE).await;
+            let sent = c.sent().await;
+            let uris: Vec<&Url> = sent[before..].iter().map(|(uri, _)| uri).collect();
+            assert_eq!(uris, [&open]);
+        }
+
+        // @spec XS-029
+        #[tokio::test]
+        async fn an_old_revision_does_not_count_as_the_open_file() {
+            let (_dir, _root, link) = linked_project(TWICE);
+            let file = uri(&link, SPECS);
+            let old = Url::parse(&file.as_str().replace("file:", "git:")).unwrap();
+            let c = Client::start(&link).await;
+            c.edit(&old, ONCE).await;
+            assert_eq!(c.showing(FORMAT).await, std::slice::from_ref(&file), "open");
+            c.reload().await;
+            assert_eq!(
+                c.showing(FORMAT).await,
+                std::slice::from_ref(&file),
+                "reloaded"
+            );
+            c.edit(&file, TWICE).await;
+            c.close(&file).await;
+            assert_eq!(
+                c.showing(FORMAT).await,
+                std::slice::from_ref(&file),
+                "file closed"
+            );
+            c.close(&old).await;
+            assert_eq!(c.showing(FORMAT).await, [file], "closed");
+        }
     }
 
     /// Panics while the project has a file named `panic`.
